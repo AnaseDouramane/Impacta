@@ -6,7 +6,12 @@ authors = [
     { name = "Anase Douramane", email = "267314763+AnaseDouramane@users.noreply.github.com" },
 ]
 requires-python = ">=3.11"
-dependencies = []
+dependencies = [
+    "typer>=0.29.3",
+]
+
+[project.scripts]
+impacta = "impacta.cli:app"
 
 [build-system]
 requires = ["hatchling"]
