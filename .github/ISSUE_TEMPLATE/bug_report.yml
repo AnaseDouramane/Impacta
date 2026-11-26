@@ -1,0 +1,42 @@
+name: Bug report
+description: Something does not work as expected
+labels: [bug]
+body:
+  - type: textarea
+    id: what-happened
+    attributes:
+      label: What happened?
+      description: What did you run, and what did you see?
+    validations:
+      required: true
+  - type: textarea
+    id: expected
+    attributes:
+      label: What did you expect?
+    validations:
+      required: true
+  - type: textarea
+    id: reproduction
+    attributes:
+      label: How can we reproduce it?
+      description: A minimal project or diff is ideal.
+  - type: dropdown
+    id: missed-test
+    attributes:
+      label: Did Impacta skip a test that would have failed?
+      options:
+        - "No"
+        - "Yes"
+    validations:
+      required: true
+  - type: input
+    id: version
+    attributes:
+      label: Impacta version
+      description: Output of `impacta --version`
+    validations:
+      required: true
+  - type: input
+    id: python
+    attributes:
+      label: Python and pytest versions
