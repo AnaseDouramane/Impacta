@@ -1,0 +1,44 @@
+{
+  "notes": "Edges are explicit imports inside the project. Importing a submodule also runs its parent packages' __init__ files; those implicit edges are not listed.",
+  "modules": {
+    "shop": [],
+    "shop.money": [],
+    "shop.utils": ["shop.utils.strings"],
+    "shop.utils.strings": [],
+    "shop.catalog": ["shop.money", "shop.utils"],
+    "shop.discounts": ["shop.money"],
+    "shop.cart": ["shop.catalog", "shop.discounts"],
+    "shop.config": [],
+    "shop.checkout": ["shop.config", "shop.money"]
+  },
+  "type_checking_imports": {
+    "shop.checkout": ["shop.cart"]
+  },
+  "data_files": {
+    "src/shop/data/tax_rates.json": ["shop.config"]
+  },
+  "tests": {
+    "tests/test_money.py": ["shop.money"],
+    "tests/test_strings.py": ["shop.utils.strings"],
+    "tests/test_catalog.py": ["shop.catalog", "shop.money", "shop.utils", "shop.utils.strings"],
+    "tests/test_discounts.py": ["shop.discounts", "shop.money"],
+    "tests/test_cart.py": [
+      "shop.cart",
+      "shop.catalog",
+      "shop.discounts",
+      "shop.money",
+      "shop.utils",
+      "shop.utils.strings"
+    ],
+    "tests/test_checkout.py": [
+      "shop.cart",
+      "shop.catalog",
+      "shop.checkout",
+      "shop.config",
+      "shop.discounts",
+      "shop.money",
+      "shop.utils",
+      "shop.utils.strings"
+    ]
+  }
+}
