@@ -55,8 +55,8 @@ files = ["src"]
 minversion = "8.0"
 testpaths = ["tests"]
 addopts = ["-ra", "--strict-markers", "--strict-config"]
-# The sample projects under tests/fixtures have their own test suites.
-norecursedirs = ["tests/fixtures"]
+# Sample projects under tests/fixtures have their own test suites.
+norecursedirs = [".*", "__pycache__", "fixtures"]
 
 [tool.coverage.run]
 source = ["impacta"]
