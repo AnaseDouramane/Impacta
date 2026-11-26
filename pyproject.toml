@@ -2,6 +2,7 @@
 name = "impacta"
 version = "0.0.1"
 description = "Run only the tests your change affects."
+readme = "README.md"
 authors = [
     { name = "Anase Douramane", email = "267314763+AnaseDouramane@users.noreply.github.com" },
 ]
