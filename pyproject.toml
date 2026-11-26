@@ -19,6 +19,8 @@ packages = ["src/impacta"]
 dev = [
     "mypy>=2.4.1",
     "pre-commit>=4.7.0",
+    "pytest>=9.2.0",
+    "pytest-cov>=7.1.0",
     "ruff>=0.17.6",
 ]
 
@@ -48,3 +50,18 @@ python_version = "3.11"
 strict = true
 warn_unreachable = true
 files = ["src"]
+
+[tool.pytest.ini_options]
+minversion = "8.0"
+testpaths = ["tests"]
+addopts = ["-ra", "--strict-markers", "--strict-config"]
+# The sample projects under tests/fixtures have their own test suites.
+norecursedirs = ["tests/fixtures"]
+
+[tool.coverage.run]
+source = ["impacta"]
+branch = true
+
+[tool.coverage.report]
+show_missing = true
+skip_covered = true
