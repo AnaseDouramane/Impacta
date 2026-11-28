@@ -23,7 +23,8 @@ def test_level_for(verbosity: int, quiet: bool, expected: int) -> None:
 def test_configure_logging_is_idempotent() -> None:
     logger = configure_logging(1, stream=io.StringIO())
     configure_logging(2, stream=io.StringIO())
-    assert len(logger.handlers) == 1
+    ours = [handler for handler in logger.handlers if handler.get_name() == "impacta-rich"]
+    assert len(ours) == 1
     assert logger.level == logging.DEBUG
 
 
