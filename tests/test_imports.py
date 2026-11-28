@@ -1,7 +1,9 @@
 import textwrap
 from pathlib import Path
 
-from impacta.imports import ImportStatement, extract_imports, parse_file
+import pytest
+
+from impacta.imports import ImportStatement, absolute_module, extract_imports, parse_file
 
 
 def _imports(source: str) -> list[ImportStatement]:
@@ -64,3 +66,24 @@ def test_parse_file_tolerates_syntax_errors(tmp_path: Path) -> None:
 
 def test_parse_file_tolerates_missing_files(tmp_path: Path) -> None:
     assert parse_file(tmp_path / "missing.py") == []
+
+
+@pytest.mark.parametrize(
+    ("module", "level", "current", "is_package", "expected"),
+    [
+        ("shop.money", 0, "shop.cart", False, "shop.money"),
+        ("money", 1, "shop.discounts", False, "shop.money"),
+        ("", 1, "shop.discounts", False, "shop"),
+        ("strings", 1, "shop.utils", True, "shop.utils.strings"),
+        ("money", 2, "shop.utils.strings", False, "shop.money"),
+        ("", 2, "shop.utils.strings", False, "shop"),
+        ("money", 1, "shop", True, "shop.money"),
+        ("x", 2, "shop.money", False, None),
+        ("x", 1, "top_level", False, None),
+    ],
+)
+def test_absolute_module(
+    module: str, level: int, current: str, is_package: bool, expected: str | None
+) -> None:
+    statement = ImportStatement(module, level=level)
+    assert absolute_module(statement, current, is_package=is_package) == expected

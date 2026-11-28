@@ -43,6 +43,29 @@ def extract_imports(source: str, filename: str = "<source>") -> list[ImportState
     return sorted(collector.imports, key=lambda statement: statement.lineno)
 
 
+def absolute_module(
+    statement: ImportStatement, current_module: str, *, is_package: bool = False
+) -> str | None:
+    """Return the absolute name of the module an import refers to.
+
+    Relative imports are resolved against ``current_module``, the module that
+    contains the statement. ``from .money import x`` inside ``shop.discounts``
+    refers to ``shop.money``; inside the package ``shop`` itself (its
+    ``__init__``) it refers to ``shop.money`` as well. Returns ``None`` when the
+    import climbs above the top-level package.
+    """
+    if not statement.is_relative:
+        return statement.module
+    package_parts = current_module.split(".") if is_package else current_module.split(".")[:-1]
+    climb = statement.level - 1
+    if climb > len(package_parts) - 1 or not package_parts:
+        return None
+    base = package_parts[: len(package_parts) - climb]
+    if statement.module:
+        base = [*base, statement.module]
+    return ".".join(base)
+
+
 def parse_file(path: Path) -> list[ImportStatement]:
     """Extract imports from a file. Unreadable or invalid files yield no imports."""
     try:
