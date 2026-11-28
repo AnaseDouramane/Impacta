@@ -3,7 +3,14 @@ from typing import Any
 
 import pytest
 
-from impacta.discovery import Module, discover_modules, module_for_path, module_name
+from impacta.discovery import (
+    Module,
+    discover_modules,
+    discover_test_files,
+    is_test_file,
+    module_for_path,
+    module_name,
+)
 
 
 @pytest.mark.parametrize(
@@ -57,3 +64,34 @@ def test_missing_source_path_is_ignored(tmp_path: Path) -> None:
 )
 def test_module_for_path(path: str, sources: list[str], expected: str | None) -> None:
     assert module_for_path(path, sources) == expected
+
+
+@pytest.mark.parametrize(
+    ("name", "expected"),
+    [
+        ("test_money.py", True),
+        ("money_test.py", True),
+        ("conftest.py", False),
+        ("money.py", False),
+        ("test_data.json", False),
+        ("testing.py", False),
+    ],
+)
+def test_is_test_file(name: str, expected: bool) -> None:
+    assert is_test_file(PurePosixPath("tests") / name) is expected
+
+
+def test_discovers_sample_project_tests(
+    sample_project: Path, expected_graph: dict[str, Any]
+) -> None:
+    tests = discover_test_files(sample_project, ["tests"])
+    assert [str(test) for test in tests] == sorted(expected_graph["tests"])
+
+
+def test_discovers_nested_and_single_file_test_paths(tmp_path: Path) -> None:
+    for path in ["tests/unit/test_a.py", "tests/unit/helpers.py", "checks/smoke_test.py"]:
+        file = tmp_path / path
+        file.parent.mkdir(parents=True, exist_ok=True)
+        file.write_text("")
+    tests = discover_test_files(tmp_path, ["tests", "checks/smoke_test.py", "missing"])
+    assert tests == [PurePosixPath("checks/smoke_test.py"), PurePosixPath("tests/unit/test_a.py")]

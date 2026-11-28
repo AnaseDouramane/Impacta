@@ -63,6 +63,27 @@ def module_for_path(path: str, source_paths: Iterable[str]) -> str | None:
     return None
 
 
+def is_test_file(path: PurePosixPath | Path) -> bool:
+    """Whether pytest collects this file by default (``test_*.py`` or ``*_test.py``)."""
+    name = path.name
+    return name.endswith(".py") and (name.startswith("test_") or name.endswith("_test.py"))
+
+
+def discover_test_files(root: Path, test_paths: Iterable[str]) -> list[PurePosixPath]:
+    """List test files under the test paths, relative to the project root."""
+    found: set[PurePosixPath] = set()
+    for test_path in test_paths:
+        target = root / test_path
+        if target.is_file():
+            candidates: Iterable[Path] = [target]
+        else:
+            candidates = _iter_python_files(target)
+        for file in candidates:
+            if is_test_file(file):
+                found.add(PurePosixPath(file.relative_to(root).as_posix()))
+    return sorted(found)
+
+
 def _iter_python_files(directory: Path) -> Iterator[Path]:
     if not directory.is_dir():
         return
