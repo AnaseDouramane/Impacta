@@ -6,8 +6,8 @@
 ![Python](https://img.shields.io/badge/python-3.11%20%7C%203.12%20%7C%203.13-blue)
 ![Status](https://img.shields.io/badge/status-early%20development-orange)
 
-> Impacta is in early development. The commands below describe where the
-> project is going; most of them do not exist yet.
+> Impacta is in early development. `impacta graph` works today; the other
+> commands below describe where the project is going.
 
 ## The problem
 
@@ -54,10 +54,11 @@ Python version is solid.
 ```bash
 pip install impacta
 
-impacta map build       # record which code each test exercises
-impacta select          # list the tests affected by your current changes
-impacta run             # run them and keep the map up to date
-impacta mcp             # start the MCP server for coding agents
+impacta graph shop.money   # what a module imports, what depends on it, which tests reach it
+impacta map build          # record which code each test exercises
+impacta select             # list the tests affected by your current changes
+impacta run                # run them and keep the map up to date
+impacta mcp                # start the MCP server for coding agents
 ```
 
 Settings live in `pyproject.toml`:

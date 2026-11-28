@@ -1,5 +1,7 @@
+import json
 import subprocess
 import sys
+from pathlib import Path
 
 from typer.testing import CliRunner
 
@@ -41,3 +43,41 @@ def test_module_entrypoint() -> None:
 def test_verbosity_flags_are_accepted() -> None:
     assert runner.invoke(app, ["-vv", "--version"]).exit_code == 0
     assert runner.invoke(app, ["--quiet", "--version"]).exit_code == 0
+
+
+def test_graph_command_json(sample_project: Path) -> None:
+    result = runner.invoke(app, ["graph", "shop.money", "--project", str(sample_project), "--json"])
+    assert result.exit_code == 0, result.output
+    report = json.loads(result.output)
+    assert report["module"] == "shop.money"
+    assert report["imported_by"] == ["shop.catalog", "shop.checkout", "shop.discounts"]
+    assert report["tests"] == [
+        "tests/test_cart.py",
+        "tests/test_catalog.py",
+        "tests/test_checkout.py",
+        "tests/test_discounts.py",
+        "tests/test_money.py",
+    ]
+
+
+def test_graph_command_accepts_file_paths(sample_project: Path) -> None:
+    result = runner.invoke(
+        app, ["graph", "src/shop/checkout.py", "--project", str(sample_project), "--json"]
+    )
+    assert result.exit_code == 0, result.output
+    report = json.loads(result.output)
+    assert report["module"] == "shop.checkout"
+    assert report["type_checking_imports"] == ["shop.cart"]
+
+
+def test_graph_command_human_output(sample_project: Path) -> None:
+    result = runner.invoke(app, ["graph", "shop.config", "--project", str(sample_project)])
+    assert result.exit_code == 0, result.output
+    assert "Imported by (1)" in result.output
+    assert "tests/test_checkout.py" in result.output
+
+
+def test_graph_command_suggests_close_matches(sample_project: Path) -> None:
+    result = runner.invoke(app, ["graph", "shop.mony", "--project", str(sample_project)])
+    assert result.exit_code == 2
+    assert "shop.money" in result.output
