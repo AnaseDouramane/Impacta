@@ -93,3 +93,52 @@ def test_self_imports_are_ignored(tmp_path: Path) -> None:
     (package / "__init__.py").write_text("from pkg import VERSION\nVERSION = '1'\n")
     graph = DependencyGraph.build(tmp_path, discover_modules(tmp_path, ["."]))
     assert graph.imports_of("pkg") == set()
+
+
+@pytest.mark.parametrize(
+    ("changed", "expected"),
+    [
+        (
+            ["shop.money"],
+            {"shop.money", "shop.catalog", "shop.discounts", "shop.cart", "shop.checkout"},
+        ),
+        (["shop.utils.strings"], {"shop.utils.strings", "shop.utils", "shop.catalog", "shop.cart"}),
+        (["shop.config"], {"shop.config", "shop.checkout"}),
+        # checkout only imports cart under TYPE_CHECKING, so it is not affected at runtime.
+        (["shop.cart"], {"shop.cart"}),
+        (["shop.checkout", "shop.config"], {"shop.checkout", "shop.config"}),
+        (["not.a.module"], set()),
+        ([], set()),
+    ],
+)
+def test_affected_by(sample_graph: DependencyGraph, changed: list[str], expected: set[str]) -> None:
+    assert sample_graph.affected_by(changed) == expected
+
+
+def test_package_init_change_affects_whole_package(sample_graph: DependencyGraph) -> None:
+    assert sample_graph.affected_by(["shop"]) == set(sample_graph.modules)
+    assert sample_graph.affected_by(["shop.utils"]) == {
+        "shop.utils",
+        "shop.utils.strings",
+        "shop.catalog",
+        "shop.cart",
+    }
+
+
+def test_reachable_from_includes_parent_packages(sample_graph: DependencyGraph) -> None:
+    assert sample_graph.reachable_from(["shop.catalog"]) == {
+        "shop",
+        "shop.catalog",
+        "shop.money",
+        "shop.utils",
+        "shop.utils.strings",
+    }
+
+
+def test_cycles_terminate(tmp_path: Path) -> None:
+    (tmp_path / "a.py").write_text("import b\n")
+    (tmp_path / "b.py").write_text("import a\n")
+    (tmp_path / "c.py").write_text("import a\n")
+    graph = DependencyGraph.build(tmp_path, discover_modules(tmp_path, ["."]))
+    assert graph.affected_by(["a"]) == {"a", "b", "c"}
+    assert graph.reachable_from(["c"]) == {"a", "b", "c"}

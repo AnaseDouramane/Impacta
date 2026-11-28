@@ -2,8 +2,8 @@
 
 from __future__ import annotations
 
-from collections import defaultdict
-from collections.abc import Callable, Collection, Mapping
+from collections import defaultdict, deque
+from collections.abc import Callable, Collection, Iterable, Mapping
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -53,6 +53,43 @@ class DependencyGraph:
     def dependents_of(self, module: str) -> set[str]:
         """Modules that import ``module`` directly."""
         return set(self.dependents.get(module, ()))
+
+    def affected_by(self, changed: Iterable[str]) -> set[str]:
+        """Every module whose behaviour can change when ``changed`` modules change.
+
+        Walks the reverse edges transitively. A change to a package's
+        ``__init__`` also affects every module inside the package, because
+        importing any of them runs that ``__init__`` first.
+        """
+        pending = deque(module for module in changed if module in self.modules)
+        affected: set[str] = set()
+        while pending:
+            module = pending.popleft()
+            if module in affected:
+                continue
+            affected.add(module)
+            pending.extend(self.dependents_of(module) - affected)
+            if self.modules[module].is_package:
+                prefix = f"{module}."
+                pending.extend(
+                    name
+                    for name in self.modules
+                    if name.startswith(prefix) and name not in affected
+                )
+        return affected
+
+    def reachable_from(self, modules: Iterable[str]) -> set[str]:
+        """Every module that runs when ``modules`` are imported, including parent packages."""
+        pending = deque(module for module in modules if module in self.modules)
+        reached: set[str] = set()
+        while pending:
+            module = pending.popleft()
+            if module in reached:
+                continue
+            reached.add(module)
+            pending.extend(self.imports_of(module) - reached)
+            pending.extend(p for p in parent_packages(module, self.modules) if p not in reached)
+        return reached
 
 
 def resolve_import(
