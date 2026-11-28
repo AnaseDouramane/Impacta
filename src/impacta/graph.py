@@ -2,9 +2,57 @@
 
 from __future__ import annotations
 
-from collections.abc import Collection
+from collections import defaultdict
+from collections.abc import Callable, Collection, Mapping
+from dataclasses import dataclass, field
+from pathlib import Path
 
-from impacta.imports import ImportStatement, absolute_module
+from impacta.discovery import Module
+from impacta.imports import ImportStatement, absolute_module, parse_file
+
+Parser = Callable[[Path], list[ImportStatement]]
+
+
+@dataclass
+class DependencyGraph:
+    """Which project modules import which, in both directions.
+
+    Only imports that run are edges. Imports under ``if TYPE_CHECKING:`` are
+    kept apart in ``type_checking_imports``, since changing their target
+    cannot break the importing module at runtime.
+    """
+
+    modules: dict[str, Module]
+    imports: dict[str, set[str]] = field(default_factory=dict)
+    type_checking_imports: dict[str, set[str]] = field(default_factory=dict)
+    dependents: dict[str, set[str]] = field(default_factory=dict)
+
+    @classmethod
+    def build(
+        cls, root: Path, modules: Mapping[str, Module], parse: Parser = parse_file
+    ) -> DependencyGraph:
+        graph = cls(modules=dict(modules))
+        for name, module in graph.modules.items():
+            runtime: set[str] = set()
+            typing_only: set[str] = set()
+            for statement in parse(root / module.path):
+                targets = resolve_import(
+                    statement, name, graph.modules, is_package=module.is_package
+                )
+                (typing_only if statement.type_checking else runtime).update(targets)
+            runtime.discard(name)
+            graph.imports[name] = runtime
+            graph.type_checking_imports[name] = typing_only - runtime - {name}
+        graph.dependents = _reverse(graph.imports, graph.modules)
+        return graph
+
+    def imports_of(self, module: str) -> set[str]:
+        """Modules that ``module`` imports directly."""
+        return set(self.imports.get(module, ()))
+
+    def dependents_of(self, module: str) -> set[str]:
+        """Modules that import ``module`` directly."""
+        return set(self.dependents.get(module, ()))
 
 
 def resolve_import(
@@ -57,3 +105,11 @@ def _longest_known_prefix(name: str, known_modules: Collection[str]) -> str | No
         if candidate in known_modules:
             return candidate
     return None
+
+
+def _reverse(edges: Mapping[str, set[str]], nodes: Collection[str]) -> dict[str, set[str]]:
+    reverse: dict[str, set[str]] = defaultdict(set)
+    for source, targets in edges.items():
+        for target in targets:
+            reverse[target].add(source)
+    return {node: reverse.get(node, set()) for node in nodes}
