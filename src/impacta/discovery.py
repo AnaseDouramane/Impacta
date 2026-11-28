@@ -1,0 +1,75 @@
+"""Find the Python modules and test files of a project."""
+
+from __future__ import annotations
+
+from collections.abc import Iterable, Iterator
+from dataclasses import dataclass
+from pathlib import Path, PurePosixPath
+
+_SKIPPED_DIRS = {"__pycache__", "node_modules", "site-packages", "build", "dist"}
+
+
+@dataclass(frozen=True)
+class Module:
+    """A Python module that belongs to the project."""
+
+    name: str
+    path: PurePosixPath  # relative to the project root
+    is_package: bool = False
+
+
+def module_name(relative_path: PurePosixPath) -> str | None:
+    """Return the dotted module name for a path relative to a source root.
+
+    ``shop/money.py`` becomes ``shop.money`` and ``shop/__init__.py`` becomes
+    ``shop``. Returns ``None`` for files that cannot be imported by name.
+    """
+    if relative_path.suffix != ".py":
+        return None
+    parts = [*relative_path.parent.parts, relative_path.stem]
+    if parts[-1] == "__init__":
+        parts.pop()
+    if not parts or not all(part.isidentifier() for part in parts):
+        return None
+    return ".".join(parts)
+
+
+def discover_modules(root: Path, source_paths: Iterable[str]) -> dict[str, Module]:
+    """Map every importable module under the source paths to its file."""
+    modules: dict[str, Module] = {}
+    for source in source_paths:
+        source_root = root / source
+        for file in _iter_python_files(source_root):
+            name = module_name(PurePosixPath(file.relative_to(source_root).as_posix()))
+            if name is None or name in modules:
+                continue
+            modules[name] = Module(
+                name=name,
+                path=PurePosixPath(file.relative_to(root).as_posix()),
+                is_package=file.name == "__init__.py",
+            )
+    return dict(sorted(modules.items()))
+
+
+def module_for_path(path: str, source_paths: Iterable[str]) -> str | None:
+    """Return the module name for a path relative to the project root, if any."""
+    file = PurePosixPath(path)
+    for source in source_paths:
+        source_root = PurePosixPath(source)
+        if source_root == PurePosixPath("."):
+            return module_name(file)
+        if file.is_relative_to(source_root):
+            return module_name(file.relative_to(source_root))
+    return None
+
+
+def _iter_python_files(directory: Path) -> Iterator[Path]:
+    if not directory.is_dir():
+        return
+    for entry in sorted(directory.iterdir()):
+        if entry.is_dir():
+            if entry.name.startswith(".") or entry.name in _SKIPPED_DIRS:
+                continue
+            yield from _iter_python_files(entry)
+        elif entry.suffix == ".py":
+            yield entry
