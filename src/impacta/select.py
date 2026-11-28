@@ -6,10 +6,11 @@ from collections.abc import Iterable
 from dataclasses import dataclass, field
 from pathlib import Path, PurePosixPath
 
+from impacta.cache import ImportCache
 from impacta.config import Config
 from impacta.discovery import discover_modules, discover_test_files, is_test_file, module_for_path
 from impacta.git import ChangedFile
-from impacta.graph import DependencyGraph, resolve_import
+from impacta.graph import DependencyGraph, Parser, resolve_import
 from impacta.imports import parse_file
 
 
@@ -40,22 +41,30 @@ class Selection:
         return bool(self.full_suite_reasons)
 
 
-def reach_of_test_file(root: Path, test_file: PurePosixPath, graph: DependencyGraph) -> set[str]:
+def reach_of_test_file(
+    root: Path, test_file: PurePosixPath, graph: DependencyGraph, parse: Parser = parse_file
+) -> set[str]:
     """Project modules that run when ``test_file`` is imported."""
     current = ".".join(test_file.with_suffix("").parts)
     direct: set[str] = set()
-    for statement in parse_file(root / test_file):
+    for statement in parse(root / test_file):
         direct |= resolve_import(statement, current, graph.modules)
     return graph.reachable_from(direct)
 
 
 def select_tests(
-    config: Config, changes: Iterable[ChangedFile], graph: DependencyGraph | None = None
+    config: Config,
+    changes: Iterable[ChangedFile],
+    graph: DependencyGraph | None = None,
+    *,
+    use_cache: bool = True,
 ) -> Selection:
     """Choose the test files that depend, directly or not, on the changed files."""
     root = config.root
+    cache = ImportCache(config.store_path / "imports.json") if use_cache else None
+    parse: Parser = cache.parse if cache is not None else parse_file
     if graph is None:
-        graph = DependencyGraph.build(root, discover_modules(root, config.source_paths))
+        graph = DependencyGraph.build(root, discover_modules(root, config.source_paths), parse)
     test_files = discover_test_files(root, config.test_paths)
     test_file_names = {str(path) for path in test_files}
 
@@ -86,10 +95,12 @@ def select_tests(
         reasons: list[str] = []
         if path in changed_tests:
             reasons.append("test file changed")
-        reach = reach_of_test_file(root, test_file, graph)
+        reach = reach_of_test_file(root, test_file, graph, parse)
         reasons.extend(
             f"depends on {module}" for module in sorted(reach & selection.changed_modules)
         )
         if reasons:
             selection.tests.append(SelectedTest(path=path, reasons=tuple(reasons)))
+    if cache is not None:
+        cache.save()
     return selection
