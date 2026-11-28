@@ -57,6 +57,22 @@ def changed_files(root: Path, base: str, head: str = "HEAD") -> list[ChangedFile
     return sorted(parse_name_status(output), key=lambda change: change.path)
 
 
+def working_tree_changes(root: Path, base: str = "HEAD") -> list[ChangedFile]:
+    """List changes between ``base`` and the working tree, sorted by path.
+
+    Includes staged changes, unstaged changes and untracked files that are not
+    ignored by ``.gitignore``.
+    """
+    tracked = parse_name_status(
+        run_git(root, "diff", "--name-status", "-z", "--find-renames", base)
+    )
+    untracked = run_git(root, "ls-files", "--others", "--exclude-standard", "-z")
+    changes = {change.path: change for change in tracked}
+    for path in filter(None, untracked.split("\0")):
+        changes.setdefault(path, ChangedFile(path=path, status="added"))
+    return sorted(changes.values(), key=lambda change: change.path)
+
+
 def parse_name_status(output: str) -> list[ChangedFile]:
     """Parse the output of ``git diff --name-status -z``."""
     fields = output.split("\0")

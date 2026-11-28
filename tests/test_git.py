@@ -3,7 +3,13 @@ from pathlib import Path
 import pytest
 
 from helpers import GitRepo
-from impacta.git import ChangedFile, GitError, changed_files, parse_name_status
+from impacta.git import (
+    ChangedFile,
+    GitError,
+    changed_files,
+    parse_name_status,
+    working_tree_changes,
+)
 
 
 @pytest.fixture
@@ -85,3 +91,41 @@ def test_parse_name_status_handles_copies() -> None:
 def test_parse_name_status_rejects_unknown_codes() -> None:
     with pytest.raises(GitError, match="unexpected"):
         parse_name_status("X\0a.py\0")
+
+
+def test_working_tree_includes_unstaged_changes(repo: GitRepo) -> None:
+    repo.write("src/app/core.py", "VALUE = 3\n")
+    assert working_tree_changes(repo.root) == [ChangedFile("src/app/core.py", "modified")]
+
+
+def test_working_tree_includes_staged_changes(repo: GitRepo) -> None:
+    repo.write("src/app/staged.py", "STAGED = True\n")
+    repo.git("add", "src/app/staged.py")
+    assert working_tree_changes(repo.root) == [ChangedFile("src/app/staged.py", "added")]
+
+
+def test_working_tree_includes_untracked_files(repo: GitRepo) -> None:
+    repo.write("src/app/untracked.py", "NEW = True\n")
+    assert working_tree_changes(repo.root) == [ChangedFile("src/app/untracked.py", "added")]
+
+
+def test_working_tree_skips_ignored_files(repo: GitRepo) -> None:
+    repo.write(".gitignore", "*.log\n")
+    repo.commit("ignore logs")
+    repo.write("debug.log", "noise\n")
+    assert working_tree_changes(repo.root) == []
+
+
+def test_working_tree_against_older_base(repo: GitRepo) -> None:
+    base = repo.git("rev-parse", "HEAD")
+    repo.write("src/app/committed.py", "A = 1\n")
+    repo.commit()
+    repo.write("src/app/core.py", "VALUE = 4\n")
+    assert working_tree_changes(repo.root, base) == [
+        ChangedFile("src/app/committed.py", "added"),
+        ChangedFile("src/app/core.py", "modified"),
+    ]
+
+
+def test_working_tree_clean(repo: GitRepo) -> None:
+    assert working_tree_changes(repo.root) == []
