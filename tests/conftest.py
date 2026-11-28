@@ -7,6 +7,8 @@ from typing import Any
 
 import pytest
 
+from helpers import GitRepo
+
 FIXTURES_DIR = Path(__file__).parent / "fixtures"
 SAMPLE_PROJECT_DIR = FIXTURES_DIR / "sample_project"
 
@@ -34,3 +36,11 @@ def expected_graph() -> dict[str, Any]:
     """Ground truth for the sample project's internal imports and test reach."""
     data: dict[str, Any] = json.loads((SAMPLE_PROJECT_DIR / "expected_graph.json").read_text())
     return data
+
+
+@pytest.fixture
+def git_repo(tmp_path: Path) -> GitRepo:
+    """An empty git repository in a temporary directory."""
+    root = tmp_path / "repo"
+    root.mkdir()
+    return GitRepo(root)
