@@ -24,6 +24,7 @@ def build_parser() -> argparse.ArgumentParser:
     run.add_argument("--commits", type=int, default=8, help="Commits sampled per repository.")
     run.add_argument("--mutants", type=int, default=3, help="Mutants per commit.")
     run.add_argument("--seed", type=int, default=0)
+    run.add_argument("--jobs", type=int, default=1, help="Repositories benchmarked in parallel.")
 
     commands.add_parser("report", help="Summarize results into a report.")
     return parser
@@ -33,5 +34,16 @@ def main(argv: Sequence[str] | None = None) -> int:
     args = build_parser().parse_args(argv)
     args.work_dir.mkdir(parents=True, exist_ok=True)
     args.results_dir.mkdir(parents=True, exist_ok=True)
+    if args.command == "run":
+        from impacta_bench.manifest import load_manifest, select_specs
+        from impacta_bench.orchestrate import run_many
+
+        specs = select_specs(load_manifest(), args.repo)
+        paths = run_many(
+            specs, args.work_dir, args.results_dir, args.commits, args.mutants, args.seed, args.jobs
+        )
+        for path in paths:
+            print(f"results: {path}")
+        return 0
     print(f"{args.command}: not implemented yet")
     return 0
