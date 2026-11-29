@@ -22,7 +22,7 @@ from impacta.log import event, get_logger
 
 logger = get_logger("store")
 
-SCHEMA_VERSION = 2
+SCHEMA_VERSION = 3
 MAP_FILENAME = "map.sqlite"
 
 _SCHEMA = """
@@ -32,11 +32,14 @@ CREATE TABLE IF NOT EXISTS meta (
 );
 
 -- One row per measured source file. sha is the hash of the content the
--- coverage was recorded against.
+-- coverage was recorded against. stale is set when a partial run saw a new
+-- version of the file but some tests covering it did not run again, so
+-- their line numbers may no longer match.
 CREATE TABLE IF NOT EXISTS file (
-    id   INTEGER PRIMARY KEY,
-    path TEXT NOT NULL UNIQUE,
-    sha  TEXT NOT NULL
+    id    INTEGER PRIMARY KEY,
+    path  TEXT NOT NULL UNIQUE,
+    sha   TEXT NOT NULL,
+    stale INTEGER NOT NULL DEFAULT 0
 );
 
 -- One row per test, identified by its pytest node id.
@@ -243,6 +246,83 @@ class CoverageMap:
         """Content hash of every file, as it was when its coverage was recorded."""
         rows = self.connection.execute("SELECT path, sha FROM file ORDER BY path")
         return {str(path): str(sha) for path, sha in rows}
+
+    def update(
+        self,
+        snapshot: CoverageSnapshot,
+        root: Path,
+        results: Mapping[str, TestResult] | None = None,
+    ) -> MapStats:
+        """Merge the coverage of a partial run into the map.
+
+        The tests that ran replace their previous coverage. When a file's
+        content changed but some tests covering it did not run again, the
+        file is marked stale: their line numbers may be off, so selection
+        falls back to file level for it until the next full build.
+        """
+        results = results or {}
+        ran = set(snapshot.by_test) | set(results)
+        with self.connection:
+            test_ids = {nodeid: self._upsert_test(nodeid, results.get(nodeid)) for nodeid in ran}
+            for test_id in test_ids.values():
+                self.connection.execute("DELETE FROM coverage WHERE test_id = ?", (test_id,))
+            file_ids = {path: self._refresh_file(path, root, ran) for path in snapshot.files}
+            for nodeid, per_file in snapshot.by_test.items():
+                for path, lines in per_file.items():
+                    self.connection.execute(
+                        "INSERT INTO coverage (test_id, file_id, numbits) VALUES (?, ?, ?)",
+                        (test_ids[nodeid], file_ids[path], nums_to_numbits(lines)),
+                    )
+            for path, lines in snapshot.import_time.items():
+                self.connection.execute(
+                    "INSERT INTO import_time (file_id, numbits) VALUES (?, ?) "
+                    "ON CONFLICT (file_id) DO UPDATE SET numbits = excluded.numbits",
+                    (file_ids[path], nums_to_numbits(lines)),
+                )
+        return self.stats()
+
+    def stale_files(self) -> set[str]:
+        """Files whose coverage is partly out of date after a partial run."""
+        rows = self.connection.execute("SELECT path FROM file WHERE stale = 1")
+        return {str(row[0]) for row in rows}
+
+    def _upsert_test(self, nodeid: str, result: TestResult | None) -> int:
+        row = self.connection.execute(
+            "INSERT INTO test (nodeid, path, duration, outcome) VALUES (?, ?, ?, ?) "
+            "ON CONFLICT (nodeid) DO UPDATE SET "
+            "duration = COALESCE(excluded.duration, duration), "
+            "outcome = COALESCE(excluded.outcome, outcome) "
+            "RETURNING id",
+            (
+                nodeid,
+                nodeid.split("::", 1)[0],
+                result.duration if result else None,
+                result.outcome if result else None,
+            ),
+        ).fetchone()
+        return int(row[0])
+
+    def _refresh_file(self, path: str, root: Path, ran: set[str]) -> int:
+        sha = file_sha(root / path)
+        row = self.connection.execute("SELECT id, sha FROM file WHERE path = ?", (path,)).fetchone()
+        if row is None:
+            cursor = self.connection.execute(
+                "INSERT INTO file (path, sha) VALUES (?, ?)", (path, sha)
+            )
+            return int(cursor.lastrowid or 0)
+        file_id, old_sha = int(row[0]), str(row[1])
+        if old_sha != sha:
+            others = self.connection.execute(
+                "SELECT test.nodeid FROM coverage JOIN test ON test.id = coverage.test_id "
+                "WHERE coverage.file_id = ?",
+                (file_id,),
+            )
+            stale = any(str(nodeid) not in ran for (nodeid,) in others)
+            self.connection.execute(
+                "UPDATE file SET sha = ?, stale = MAX(stale, ?) WHERE id = ?",
+                (sha, int(stale), file_id),
+            )
+        return file_id
 
     def test_results(self) -> dict[str, TestResult]:
         """Last known outcome and duration of every test that has one."""

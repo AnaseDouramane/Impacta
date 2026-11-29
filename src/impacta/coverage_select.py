@@ -28,6 +28,7 @@ class CoverageSelection:
 def select_by_coverage(store: CoverageMap, changes: Iterable[FileLineChanges]) -> CoverageSelection:
     """Pick the tests that execute at least one changed line."""
     selection = CoverageSelection()
+    stale = store.stale_files()
     for change in changes:
         if change.old_path is None:
             selection.fallback[change.new_path or ""] = "new file"
@@ -38,6 +39,8 @@ def select_by_coverage(store: CoverageMap, changes: Iterable[FileLineChanges]) -
         if not store.has_file(change.old_path):
             selection.fallback[change.old_path] = "not in the coverage map"
             continue
+        if change.old_path in stale:
+            selection.fallback[change.old_path] = "coverage of this file is out of date"
         at_import = change.old_lines & store.import_time_lines(change.old_path)
         if at_import:
             selection.fallback[change.old_path] = (
