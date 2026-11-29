@@ -6,13 +6,16 @@ import hashlib
 import sqlite3
 from collections import defaultdict
 from dataclasses import dataclass
+from datetime import UTC, datetime
 from pathlib import Path
 from types import TracebackType
 
 import coverage
 from coverage.numbits import nums_to_numbits, register_sqlite_functions
 
+from impacta import __version__
 from impacta.config import Config
+from impacta.git import GitError, run_git, working_tree_changes
 from impacta.log import event, get_logger
 
 logger = get_logger("store")
@@ -198,6 +201,28 @@ class CoverageMap:
                     (file_ids[path], nums_to_numbits(lines)),
                 )
         return self.stats()
+
+    def stamp(self, root: Path) -> None:
+        """Record the commit and time the map was built against."""
+        try:
+            commit = run_git(root, "rev-parse", "HEAD").strip()
+            dirty = bool(working_tree_changes(root))
+        except GitError:
+            commit, dirty = "", False
+        self.set_meta("commit", commit)
+        self.set_meta("dirty", "1" if dirty else "0")
+        self.set_meta("built_at", datetime.now(UTC).isoformat(timespec="seconds"))
+        self.set_meta("impacta_version", __version__)
+
+    @property
+    def commit(self) -> str | None:
+        """The commit the map was built against, if known."""
+        return self.get_meta("commit") or None
+
+    def file_hashes(self) -> dict[str, str]:
+        """Content hash of every file, as it was when its coverage was recorded."""
+        rows = self.connection.execute("SELECT path, sha FROM file ORDER BY path")
+        return {str(path): str(sha) for path, sha in rows}
 
     def clear(self) -> None:
         """Remove all recorded coverage, keeping the schema."""
