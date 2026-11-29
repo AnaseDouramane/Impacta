@@ -11,7 +11,7 @@ from pathlib import Path
 from types import TracebackType
 
 import coverage
-from coverage.numbits import nums_to_numbits, register_sqlite_functions
+from coverage.numbits import numbits_to_nums, nums_to_numbits, register_sqlite_functions
 
 from impacta import __version__
 from impacta.config import Config
@@ -223,6 +223,32 @@ class CoverageMap:
         """Content hash of every file, as it was when its coverage was recorded."""
         rows = self.connection.execute("SELECT path, sha FROM file ORDER BY path")
         return {str(path): str(sha) for path, sha in rows}
+
+    def has_file(self, path: str) -> bool:
+        row = self.connection.execute("SELECT 1 FROM file WHERE path = ?", (path,)).fetchone()
+        return row is not None
+
+    def tests_covering(self, path: str, lines: set[int]) -> dict[str, set[int]]:
+        """Tests that execute any of ``lines`` in ``path``, with the lines each one runs."""
+        if not lines:
+            return {}
+        rows = self.connection.execute(
+            "SELECT test.nodeid, coverage.numbits FROM coverage "
+            "JOIN test ON test.id = coverage.test_id "
+            "JOIN file ON file.id = coverage.file_id "
+            "WHERE file.path = ? AND numbits_any_intersection(coverage.numbits, ?)",
+            (path, nums_to_numbits(lines)),
+        )
+        return {str(nodeid): set(numbits_to_nums(numbits)) & lines for nodeid, numbits in rows}
+
+    def import_time_lines(self, path: str) -> set[int]:
+        """Lines of ``path`` that run when it is imported, outside any test."""
+        row = self.connection.execute(
+            "SELECT import_time.numbits FROM import_time "
+            "JOIN file ON file.id = import_time.file_id WHERE file.path = ?",
+            (path,),
+        ).fetchone()
+        return set(numbits_to_nums(row[0])) if row else set()
 
     def clear(self) -> None:
         """Remove all recorded coverage, keeping the schema."""
