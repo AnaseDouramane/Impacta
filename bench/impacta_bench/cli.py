@@ -45,5 +45,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         for path in paths:
             print(f"results: {path}")
         return 0
-    print(f"{args.command}: not implemented yet")
+    from impacta_bench.summary import write_summary
+
+    print(f"summary: {write_summary(args.results_dir)}")
     return 0
