@@ -229,9 +229,17 @@ BaseOption = Annotated[
 ]
 
 
-def _select_or_exit(config: Config, base: str) -> EngineSelection:
+BudgetOption = Annotated[
+    float | None,
+    typer.Option(
+        "--budget", help="Time budget in seconds; keeps the riskiest tests that fit.", min=0
+    ),
+]
+
+
+def _select_or_exit(config: Config, base: str, budget: float | None = None) -> EngineSelection:
     try:
-        return select_affected(config, base=base)
+        return select_affected(config, base=base, budget_seconds=budget)
     except GitError as exc:
         raise typer.BadParameter(str(exc)) from exc
 
@@ -240,6 +248,7 @@ def _select_or_exit(config: Config, base: str) -> EngineSelection:
 def select(
     project: ProjectOption = Path(),
     base: BaseOption = "HEAD",
+    budget: BudgetOption = None,
     as_json: Annotated[bool, typer.Option("--json", help="Print machine-readable JSON.")] = False,
     paths_only: Annotated[
         bool, typer.Option("--paths-only", help="Print only node ids, one per line.")
@@ -247,7 +256,7 @@ def select(
 ) -> None:
     """List the tests affected by changes since --base, and why."""
     config = _load(project)
-    selection = _select_or_exit(config, base)
+    selection = _select_or_exit(config, base, budget)
     if as_json:
         typer.echo(json.dumps(selection.to_dict(), indent=2))
         return
@@ -283,6 +292,11 @@ def _print_selection(selection: EngineSelection) -> None:
         )
     if selection.ignored_files:
         console.print(f"[dim]Ignored by config: {', '.join(selection.ignored_files)}[/dim]")
+    if selection.dropped_by_budget:
+        console.print(
+            f"[yellow]{len(selection.dropped_by_budget)} lower-risk test(s) left out to fit "
+            f"the budget (about {selection.estimated_seconds:.1f}s kept).[/yellow]"
+        )
 
 
 @app.command(context_settings={"allow_extra_args": True, "ignore_unknown_options": True})
@@ -290,6 +304,7 @@ def run(
     ctx: typer.Context,
     project: ProjectOption = Path(),
     base: BaseOption = "HEAD",
+    budget: BudgetOption = None,
     python: Annotated[
         str, typer.Option(help="Python interpreter that runs the tests.", show_default=False)
     ] = sys.executable,
@@ -300,7 +315,7 @@ def run(
     """
     config = _load(project)
     console = Console(highlight=False, soft_wrap=True)
-    selection = _select_or_exit(config, base)
+    selection = _select_or_exit(config, base, budget)
     if not selection.needs_full_suite and not selection.tests:
         console.print(f"No tests affected by changes since {base}.")
         return

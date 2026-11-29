@@ -6,6 +6,7 @@ from dataclasses import dataclass, field
 from fnmatch import fnmatch
 from pathlib import Path
 
+from impacta.budget import apply_budget
 from impacta.cache import ImportCache
 from impacta.config import Config
 from impacta.coverage import TestResult
@@ -41,6 +42,8 @@ class EngineSelection:
     ignored_files: list[str] = field(default_factory=list)
     full_suite_reasons: list[str] = field(default_factory=list)
     flaky_tests: list[str] = field(default_factory=list)
+    dropped_by_budget: list[str] = field(default_factory=list)
+    estimated_seconds: float | None = None
 
     @property
     def nodeids(self) -> list[str]:
@@ -70,11 +73,19 @@ class EngineSelection:
             "fallback_files": self.fallback_files,
             "ignored_files": self.ignored_files,
             "flaky_tests": self.flaky_tests,
+            "dropped_by_budget": self.dropped_by_budget,
+            "estimated_seconds": self.estimated_seconds,
             "tests": [{"nodeid": t.path, "reasons": list(t.reasons)} for t in self.tests],
         }
 
 
-def select(config: Config, base: str = "HEAD", *, use_map: bool = True) -> EngineSelection:
+def select(
+    config: Config,
+    base: str = "HEAD",
+    *,
+    use_map: bool = True,
+    budget_seconds: float | None = None,
+) -> EngineSelection:
     """Select the tests affected by the changes between ``base`` and the working tree.
 
     With a usable coverage map, changed lines select individual tests, and
@@ -134,6 +145,11 @@ def select(config: Config, base: str = "HEAD", *, use_map: bool = True) -> Engin
     _apply_rules(selection, changes, config)
     results, flaky = _history(config)
     selection.tests = order_tests(selection.tests, results)
+    if budget_seconds is not None and not selection.needs_full_suite:
+        fitted = apply_budget(selection.tests, results, budget_seconds, flaky)
+        selection.tests = fitted.kept
+        selection.dropped_by_budget = [test.path for test in fitted.dropped]
+        selection.estimated_seconds = round(fitted.estimated_seconds, 3)
     selection.flaky_tests = [
         test.path
         for test in selection.tests
