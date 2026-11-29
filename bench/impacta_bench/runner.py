@@ -2,14 +2,23 @@
 
 from __future__ import annotations
 
+import os
+import subprocess
+import tempfile
 import time
 from dataclasses import dataclass, field
+from pathlib import Path
 
 from impacta.config import Config
-from impacta.coverage import run_with_coverage
+from impacta.coverage import TestResult, read_results, run_with_coverage
+from impacta.coverage_plugin import ENV_REPORT
+from impacta.git import changed_lines
 from impacta.store import MAP_FILENAME, CoverageMap, read_coverage_data
 from impacta_bench.env import RepoEnv, checkout
+from impacta_bench.mutation import Mutant, choose, find_mutants
 from impacta_bench.sampling import SampledCommit
+
+SUITE_TIMEOUT = 900  # seconds; mutants can create infinite loops
 
 
 @dataclass
@@ -56,3 +65,89 @@ def build_parent_map(env: RepoEnv, commit: SampledCommit) -> MapBuild:
         seconds=time.perf_counter() - started,
         failing={nodeid for nodeid, r in run.results.items() if r.outcome == "failed"},
     )
+
+
+@dataclass
+class SuiteRun:
+    """Outcome of running the whole suite once, without coverage."""
+
+    results: dict[str, TestResult]
+    seconds: float
+    timed_out: bool = False
+
+    @property
+    def failing(self) -> set[str]:
+        return {nodeid for nodeid, r in self.results.items() if r.outcome == "failed"}
+
+
+def run_suite(env: RepoEnv) -> SuiteRun:
+    """Run every test and record each one's outcome and duration."""
+    with tempfile.TemporaryDirectory(prefix="impacta-bench-") as tmp:
+        report = Path(tmp) / "results.json"
+        environment = os.environ.copy()
+        environment[ENV_REPORT] = str(report)
+        command = [
+            str(env.python),
+            "-m",
+            "pytest",
+            "-q",
+            "-p",
+            "impacta.coverage_plugin",
+            "-p",
+            "no:cacheprovider",
+            *env.spec.pytest_args,
+            *env.spec.test_paths,
+        ]
+        started = time.perf_counter()
+        try:
+            subprocess.run(
+                command,
+                cwd=env.root,
+                env=environment,
+                capture_output=True,
+                text=True,
+                timeout=SUITE_TIMEOUT,
+                check=False,
+            )
+        except subprocess.TimeoutExpired:
+            return SuiteRun({}, time.perf_counter() - started, timed_out=True)
+        return SuiteRun(read_results(report), time.perf_counter() - started)
+
+
+def commit_mutants(env: RepoEnv, commit: SampledCommit, count: int, seed: int) -> list[Mutant]:
+    """Mutants on the lines the commit added or changed in its source files."""
+    checkout(env.root, commit.sha)
+    candidates: list[Mutant] = []
+    for change in changed_lines(env.root, commit.parent, commit.sha):
+        path = change.new_path
+        if path is None or path not in commit.source_files:
+            continue
+        source = (env.root / path).read_text(encoding="utf-8")
+        candidates.extend(find_mutants(source, path, change.new_lines))
+    return choose(candidates, count, seed)
+
+
+@dataclass
+class GroundTruth:
+    """What the full suite says about one mutant."""
+
+    status: str  # "killed", "survived" or "timeout"
+    killers: set[str]
+    suite: SuiteRun
+
+
+def ground_truth(
+    env: RepoEnv, commit: SampledCommit, mutant: Mutant, baseline_failures: set[str]
+) -> GroundTruth:
+    """Apply the mutant on top of the commit and run the full suite.
+
+    Tests that already fail without the mutant are not counted as killers.
+    """
+    checkout(env.root, commit.sha)
+    target = env.root / mutant.path
+    target.write_text(mutant.apply(target.read_text(encoding="utf-8")), encoding="utf-8")
+    suite = run_suite(env)
+    if suite.timed_out:
+        return GroundTruth("timeout", set(), suite)
+    killers = suite.failing - baseline_failures
+    return GroundTruth("killed" if killers else "survived", killers, suite)
