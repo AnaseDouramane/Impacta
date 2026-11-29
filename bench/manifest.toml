@@ -1,0 +1,28 @@
+# Repositories the benchmark replays. Each one is pinned to an exact commit so
+# results are reproducible; commits are sampled from the history behind it.
+
+[[repo]]
+name = "itsdangerous"
+url = "https://github.com/pallets/itsdangerous.git"
+ref = "672971d66a2ef9f85151e53283113f33d642dabd"
+source-paths = ["src"]
+test-paths = ["tests"]
+install = ["pytest", "freezegun"]
+
+[[repo]]
+name = "humanize"
+url = "https://github.com/python-humanize/humanize.git"
+ref = "74f1c4ab64388a8e3449b7004f2b4c9b30f61e6d"
+source-paths = ["src"]
+test-paths = ["tests"]
+install = ["pytest", "freezegun"]
+# Benchmarks of the library's own speed need extra plugins and test nothing new.
+pytest-args = ["--ignore=tests/test_benchmarks.py", "-p", "no:doctest"]
+
+[[repo]]
+name = "click"
+url = "https://github.com/pallets/click.git"
+ref = "08b803cf32ceb2ae6a772c62d5da42757a897d44"
+source-paths = ["src"]
+test-paths = ["tests"]
+install = ["pytest"]
