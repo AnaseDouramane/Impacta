@@ -6,6 +6,8 @@ import pytest
 from helpers import GitRepo, copy_sample_project
 from impacta.config import load_config
 from impacta.coverage import run_with_coverage
+from impacta.coverage_select import select_by_coverage
+from impacta.git import FileLineChanges
 from impacta.store import (
     MAP_FILENAME,
     SCHEMA_VERSION,
@@ -156,3 +158,90 @@ def test_file_hashes(tmp_path: Path, sample_snapshot: tuple[Path, CoverageSnapsh
         hashes = store.file_hashes()
     assert set(hashes) == snapshot.files
     assert hashes["src/shop/cart.py"] == file_sha(project / "src/shop/cart.py")
+
+
+def _build(project: Path, store: CoverageMap) -> None:
+    run = run_with_coverage(load_config(project))
+    store.replace_all(read_coverage_data(run.data_file, project), project, run.results)
+
+
+def _partial(project: Path, store: CoverageMap, tests: list[str]) -> None:
+    run = run_with_coverage(load_config(project), tests)
+    store.update(read_coverage_data(run.data_file, project), project, run.results)
+
+
+def test_partial_run_replaces_only_its_tests(tmp_path: Path) -> None:
+    project = copy_sample_project(tmp_path / "sample_project")
+    with CoverageMap(tmp_path / "map.sqlite") as store:
+        _build(project, store)
+        before = store.stats()
+        _partial(project, store, ["tests/test_money.py"])
+        assert store.stats() == before
+        assert store.stale_files() == set()
+        assert set(store.tests_covering("src/shop/money.py", {6})) == {
+            "tests/test_money.py::test_format_price",
+            "tests/test_checkout.py::test_receipt",
+        }
+
+
+def test_partial_run_on_changed_file_marks_it_stale(tmp_path: Path) -> None:
+    project = copy_sample_project(tmp_path / "sample_project")
+    with CoverageMap(tmp_path / "map.sqlite") as store:
+        _build(project, store)
+        money = project / "src/shop/money.py"
+        money.write_text("# moved down one line\n" + money.read_text())
+        _partial(project, store, ["tests/test_money.py"])
+        # test_checkout also covers money.py but did not run again.
+        assert store.stale_files() == {"src/shop/money.py"}
+        hashes = store.file_hashes()
+        assert hashes["src/shop/money.py"] == file_sha(money)
+
+
+def test_rerunning_every_covering_test_keeps_file_fresh(tmp_path: Path) -> None:
+    project = copy_sample_project(tmp_path / "sample_project")
+    with CoverageMap(tmp_path / "map.sqlite") as store:
+        _build(project, store)
+        strings = project / "src/shop/utils/strings.py"
+        strings.write_text(strings.read_text() + "\n\nEMPTY = ''\n")
+        covering = sorted(
+            {n.split("::")[0] for n in store.tests_covering("src/shop/utils/strings.py", {5})}
+        )
+        _partial(project, store, covering)
+        assert "src/shop/utils/strings.py" not in store.stale_files()
+
+
+def test_new_tests_are_added_by_partial_runs(tmp_path: Path) -> None:
+    project = copy_sample_project(tmp_path / "sample_project")
+    with CoverageMap(tmp_path / "map.sqlite") as store:
+        _build(project, store)
+        (project / "tests/test_extra.py").write_text(
+            "from shop.money import to_cents\n\n\ndef test_extra() -> None:\n"
+            "    assert to_cents(1) == 100\n"
+        )
+        _partial(project, store, ["tests/test_extra.py"])
+        assert "tests/test_extra.py::test_extra" in store.tests_covering("src/shop/money.py", {2})
+        assert store.stats().tests == 12
+
+
+def test_full_build_clears_stale_flags(tmp_path: Path) -> None:
+    project = copy_sample_project(tmp_path / "sample_project")
+    with CoverageMap(tmp_path / "map.sqlite") as store:
+        _build(project, store)
+        money = project / "src/shop/money.py"
+        money.write_text("# shift\n" + money.read_text())
+        _partial(project, store, ["tests/test_money.py"])
+        assert store.stale_files()
+        _build(project, store)
+        assert store.stale_files() == set()
+
+
+def test_stale_files_fall_back_in_coverage_selection(tmp_path: Path) -> None:
+    project = copy_sample_project(tmp_path / "sample_project")
+    with CoverageMap(tmp_path / "map.sqlite") as store:
+        _build(project, store)
+        money = project / "src/shop/money.py"
+        money.write_text("# shift\n" + money.read_text())
+        _partial(project, store, ["tests/test_money.py"])
+        change = FileLineChanges("src/shop/money.py", "src/shop/money.py", {3}, {3})
+        selection = select_by_coverage(store, [change])
+    assert selection.fallback == {"src/shop/money.py": "coverage of this file is out of date"}
