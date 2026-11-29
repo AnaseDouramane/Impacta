@@ -32,6 +32,13 @@ def pytest_addoption(parser: pytest.Parser) -> None:
         metavar="REF",
         help="Git ref to compare the working tree against (default: HEAD).",
     )
+    group.addoption(
+        "--impacta-budget",
+        type=float,
+        default=None,
+        metavar="SECONDS",
+        help="Keep only the riskiest affected tests that fit in this many seconds.",
+    )
 
 
 def pytest_collection_modifyitems(
@@ -43,7 +50,11 @@ def pytest_collection_modifyitems(
     from impacta.engine import select
 
     project = load_config(config.rootpath)
-    selection = select(project, base=config.getoption("impacta_base"))
+    selection = select(
+        project,
+        base=config.getoption("impacta_base"),
+        budget_seconds=config.getoption("impacta_budget"),
+    )
     config.stash[_SELECTION_KEY] = selection
     if selection.needs_full_suite:
         return
@@ -68,10 +79,13 @@ def pytest_report_collectionfinish(config: pytest.Config) -> list[str]:
         lines = ["impacta: running the full suite"]
         lines += [f"  {reason}" for reason in selection.full_suite_reasons]
         return lines
-    return [
+    lines = [
         f"impacta: {len(selection.tests)} selected from {len(selection.changed_files)} "
         f"changed file(s) since {selection.base} ({selection.strategy})"
     ]
+    if selection.dropped_by_budget:
+        lines.append(f"impacta: {len(selection.dropped_by_budget)} left out by the time budget")
+    return lines
 
 
 def _project_nodeid(item: pytest.Item, root: Path) -> str:

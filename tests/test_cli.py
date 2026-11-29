@@ -188,3 +188,11 @@ def test_run_command_full_suite_rebuilds_map(git_repo: GitRepo) -> None:
     assert result.exit_code == 0, result.output
     assert "Running the full suite" in result.output
     assert "11 passed" in result.output
+
+
+def test_select_command_with_budget(git_repo: GitRepo) -> None:
+    repo = sample_repo_with_map(git_repo)
+    edit_line(repo.root / "src/shop/money.py", 2, "    return int(amount * 100)")
+    result = runner.invoke(app, ["select", "--project", str(repo.root), "--budget", "0"])
+    assert result.exit_code == 0, result.output
+    assert "left out to fit the budget" in result.output
