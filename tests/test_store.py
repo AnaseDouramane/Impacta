@@ -197,17 +197,15 @@ def test_partial_run_on_changed_file_marks_it_stale(tmp_path: Path) -> None:
         assert hashes["src/shop/money.py"] == file_sha(money)
 
 
-def test_rerunning_every_covering_test_keeps_file_fresh(tmp_path: Path) -> None:
+def test_changed_file_is_stale_even_when_all_its_tests_reran(tmp_path: Path) -> None:
     project = copy_sample_project(tmp_path / "sample_project")
     with CoverageMap(tmp_path / "map.sqlite") as store:
         _build(project, store)
         strings = project / "src/shop/utils/strings.py"
-        strings.write_text(strings.read_text() + "\n\nEMPTY = ''\n")
-        covering = sorted(
-            {n.split("::")[0] for n in store.tests_covering("src/shop/utils/strings.py", {5})}
-        )
-        _partial(project, store, covering)
-        assert "src/shop/utils/strings.py" not in store.stale_files()
+        strings.write_text("# shift\n" + strings.read_text())
+        _partial(project, store, ["tests"])
+        # Line numbers now follow the new content, not the map's commit.
+        assert "src/shop/utils/strings.py" in store.stale_files()
 
 
 def test_new_tests_are_added_by_partial_runs(tmp_path: Path) -> None:

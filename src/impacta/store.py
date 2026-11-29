@@ -256,9 +256,9 @@ class CoverageMap:
         """Merge the coverage of a partial run into the map.
 
         The tests that ran replace their previous coverage. When a file's
-        content changed but some tests covering it did not run again, the
-        file is marked stale: their line numbers may be off, so selection
-        falls back to file level for it until the next full build.
+        content changed since it was recorded, it is marked stale: its line
+        numbers no longer match the map's commit, so selection falls back to
+        file level for it until the next full build.
         """
         results = results or {}
         ran = set(snapshot.by_test) | set(results)
@@ -266,7 +266,7 @@ class CoverageMap:
             test_ids = {nodeid: self._upsert_test(nodeid, results.get(nodeid)) for nodeid in ran}
             for test_id in test_ids.values():
                 self.connection.execute("DELETE FROM coverage WHERE test_id = ?", (test_id,))
-            file_ids = {path: self._refresh_file(path, root, ran) for path in snapshot.files}
+            file_ids = {path: self._refresh_file(path, root) for path in snapshot.files}
             for nodeid, per_file in snapshot.by_test.items():
                 for path, lines in per_file.items():
                     self.connection.execute(
@@ -302,7 +302,7 @@ class CoverageMap:
         ).fetchone()
         return int(row[0])
 
-    def _refresh_file(self, path: str, root: Path, ran: set[str]) -> int:
+    def _refresh_file(self, path: str, root: Path) -> int:
         sha = file_sha(root / path)
         row = self.connection.execute("SELECT id, sha FROM file WHERE path = ?", (path,)).fetchone()
         if row is None:
@@ -312,15 +312,12 @@ class CoverageMap:
             return int(cursor.lastrowid or 0)
         file_id, old_sha = int(row[0]), str(row[1])
         if old_sha != sha:
-            others = self.connection.execute(
-                "SELECT test.nodeid FROM coverage JOIN test ON test.id = coverage.test_id "
-                "WHERE coverage.file_id = ?",
-                (file_id,),
-            )
-            stale = any(str(nodeid) not in ran for (nodeid,) in others)
+            # Line numbers recorded now belong to the new content, while the
+            # rest of the map (and any diff against the map's commit) uses the
+            # old numbering. Mixing them is unsafe, so the file is stale until
+            # the next full build.
             self.connection.execute(
-                "UPDATE file SET sha = ?, stale = MAX(stale, ?) WHERE id = ?",
-                (sha, int(stale), file_id),
+                "UPDATE file SET sha = ?, stale = 1 WHERE id = ?", (sha, file_id)
             )
         return file_id
 
