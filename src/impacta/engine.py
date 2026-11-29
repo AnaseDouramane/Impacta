@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass, field
+from fnmatch import fnmatch
 from pathlib import Path
 
 from impacta.cache import ImportCache
@@ -35,6 +36,7 @@ class EngineSelection:
     changed_files: list[str] = field(default_factory=list)
     unmapped_files: list[str] = field(default_factory=list)
     fallback_files: dict[str, str] = field(default_factory=dict)
+    ignored_files: list[str] = field(default_factory=list)
     full_suite_reasons: list[str] = field(default_factory=list)
 
     @property
@@ -63,6 +65,7 @@ class EngineSelection:
             "changed_files": self.changed_files,
             "unmapped_files": self.unmapped_files,
             "fallback_files": self.fallback_files,
+            "ignored_files": self.ignored_files,
             "tests": [{"nodeid": t.path, "reasons": list(t.reasons)} for t in self.tests],
         }
 
@@ -78,8 +81,8 @@ def select(config: Config, base: str = "HEAD", *, use_map: bool = True) -> Engin
     root = config.root
     cache = ImportCache(config.store_path / "imports.json")
     graph = DependencyGraph.build(root, discover_modules(root, config.source_paths), cache.parse)
-    changes = working_tree_changes(root, base)
     selection = EngineSelection(base=base)
+    changes = _drop_ignored(working_tree_changes(root, base), config, selection)
 
     store = _open_usable_map(config) if use_map else None
     try:
@@ -93,6 +96,12 @@ def select(config: Config, base: str = "HEAD", *, use_map: bool = True) -> Engin
             selection.map_commit = store.commit
             map_commit = store.commit or "HEAD"
             changes, line_changes = _changes_since_map(root, base, map_commit, changes)
+            changes = _drop_ignored(changes, config, selection)
+            line_changes = [
+                c
+                for c in line_changes
+                if not is_ignored(c.new_path or c.old_path or "", config.ignore)
+            ]
             context = SelectionContext(
                 config=config,
                 changes=changes,
@@ -122,13 +131,33 @@ def select(config: Config, base: str = "HEAD", *, use_map: bool = True) -> Engin
     return selection
 
 
+def is_ignored(path: str, patterns: tuple[str, ...]) -> bool:
+    """Whether ``path`` matches one of the configured ``ignore`` globs."""
+    return any(fnmatch(path, pattern) for pattern in patterns)
+
+
+def _drop_ignored(
+    changes: list[ChangedFile], config: Config, selection: EngineSelection
+) -> list[ChangedFile]:
+    kept = []
+    for change in changes:
+        if is_ignored(change.path, config.ignore):
+            if change.path not in selection.ignored_files:
+                selection.ignored_files.append(change.path)
+        else:
+            kept.append(change)
+    selection.ignored_files.sort()
+    return kept
+
+
 def _apply_rules(selection: EngineSelection, changes: list[ChangedFile], config: Config) -> None:
-    """Widen the selection for changes the strategies cannot trace."""
+    """Widen the selection for changes the strategies cannot trace, and add always-run tests."""
     selection.full_suite_reasons.extend(full_suite_reasons(changes))
-    scopes = conftest_scopes(changes)
-    if not scopes:
-        return
     selected = {test.path: list(test.reasons) for test in selection.tests}
+    if changes or selection.tests:
+        for nodeid in config.always_run:
+            selected.setdefault(nodeid, []).append("always run (configured)")
+    scopes = conftest_scopes(changes)
     for test_file in discover_test_files(config.root, config.test_paths):
         path = str(test_file)
         for directory, conftest in sorted(scopes.items()):

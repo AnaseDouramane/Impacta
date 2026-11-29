@@ -112,3 +112,32 @@ def test_to_dict_is_json_ready(repo: GitRepo) -> None:
     assert json.loads(json.dumps(data)) == data
     assert data["strategy"] == "coverage+static"
     assert data["tests"][0]["reasons"]
+
+
+def _configure(repo: GitRepo, body: str) -> None:
+    pyproject = repo.root / "pyproject.toml"
+    pyproject.write_text(pyproject.read_text() + "\n[tool.impacta]\n" + body)
+    repo.commit("configure impacta")
+    build_map(repo)
+
+
+def test_ignored_files_are_skipped(repo: GitRepo) -> None:
+    _configure(repo, 'ignore = ["docs/*", "src/shop/data/*"]\n')
+    repo.write("docs/guide.md", "# guide\n")
+    repo.write("src/shop/data/tax_rates.json", '{"IT": 22, "FR": 20, "DE": 19, "ES": 21}\n')
+    selection = select(load_config(repo.root))
+    assert selection.ignored_files == ["docs/guide.md", "src/shop/data/tax_rates.json"]
+    assert selection.unmapped_files == []
+    assert selection.tests == []
+
+
+def test_always_run_tests_are_added(repo: GitRepo) -> None:
+    _configure(repo, 'always-run = ["tests/test_strings.py::test_slugify"]\n')
+    edit_line(repo.root / "src/shop/discounts.py", 9, "    return 0")
+    selection = select(load_config(repo.root))
+    assert selection.explain("tests/test_strings.py::test_slugify") == ("always run (configured)",)
+
+
+def test_always_run_needs_a_change(repo: GitRepo) -> None:
+    _configure(repo, 'always-run = ["tests/test_strings.py"]\n')
+    assert select(load_config(repo.root)).tests == []
