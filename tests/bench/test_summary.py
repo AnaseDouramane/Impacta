@@ -1,0 +1,59 @@
+import json
+from pathlib import Path
+
+from impacta_bench.cli import main
+from impacta_bench.summary import build_summary
+
+
+def _record(repo: str, commit: str, status: str, caught: bool) -> dict[str, object]:
+    return {
+        "type": "mutant",
+        "repo": repo,
+        "commit": commit,
+        "status": status,
+        "map": {"tests": 40, "files": 3, "seconds": 1.0},
+        "selections": [
+            {
+                "strategy": "impacta",
+                "caught": caught,
+                "selected_tests": 4,
+                "total_tests": 40,
+                "selected_seconds": 0.4,
+                "total_seconds": 4.0,
+                "full_suite": False,
+            }
+        ],
+    }
+
+
+def _write(results: Path) -> None:
+    lines = [
+        _record("click", "c1", "killed", True),
+        _record("click", "c1", "killed", False),
+        _record("click", "c2", "survived", False),
+        {"type": "commit-done", "commit": "c1"},
+    ]
+    (results / "click.jsonl").write_text("\n".join(json.dumps(line) for line in lines) + "\n")
+
+
+def test_build_summary(tmp_path: Path) -> None:
+    _write(tmp_path)
+    summary = build_summary(tmp_path)
+    click = summary["repos"]["click"]
+    assert click["commits"] == 2
+    assert click["mutants"] == 3
+    assert click["killed"] == 2
+    assert click["survived"] == 1
+    assert click["ref"]
+    (impacta,) = click["strategies"]
+    assert impacta["safety"] == 0.5
+    assert impacta["mean_selection_ratio"] == 0.1
+    assert summary["overall"]["mutants"] == 3
+
+
+def test_report_command_writes_summary(tmp_path: Path) -> None:
+    results = tmp_path / "results"
+    results.mkdir()
+    _write(results)
+    assert main(["--work-dir", str(tmp_path / "w"), "--results-dir", str(results), "report"]) == 0
+    assert json.loads((results / "summary.json").read_text())["overall"]["killed"] == 2
