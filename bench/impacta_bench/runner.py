@@ -151,3 +151,65 @@ def ground_truth(
         return GroundTruth("timeout", set(), suite)
     killers = suite.failing - baseline_failures
     return GroundTruth("killed" if killers else "survived", killers, suite)
+
+
+@dataclass
+class SelectionOutcome:
+    """What a selection strategy picked for one mutant, and whether that was enough."""
+
+    strategy: str
+    caught: bool
+    selected_tests: int  # individual tests, after expanding whole files
+    full_suite: bool
+    seconds: float
+    selected: list[str] = field(default_factory=list)
+    fallback_files: dict[str, str] = field(default_factory=dict)
+
+
+def covers(selected: str, nodeid: str) -> bool:
+    """Whether a selected node id (a file or a test) includes ``nodeid``."""
+    return nodeid == selected or nodeid.startswith(f"{selected}::")
+
+
+def evaluate(
+    name: str, selected: list[str], full_suite: bool, truth: GroundTruth, seconds: float = 0.0
+) -> SelectionOutcome:
+    """Score a selection against the ground truth of a mutant."""
+    all_tests = list(truth.suite.results)
+    if full_suite:
+        chosen = all_tests
+    else:
+        chosen = [n for n in all_tests if any(covers(s, n) for s in selected)]
+    caught = full_suite or any(any(covers(s, k) for s in selected) for k in truth.killers)
+    return SelectionOutcome(
+        strategy=name,
+        caught=caught,
+        selected_tests=len(chosen),
+        full_suite=full_suite,
+        seconds=seconds,
+        selected=sorted(selected),
+    )
+
+
+def impacta_selection(
+    env: RepoEnv, commit: SampledCommit, truth: GroundTruth, *, use_map: bool = True
+) -> SelectionOutcome:
+    """Ask Impacta which tests to run for the mutated working tree.
+
+    The working tree holds the commit plus the mutant; the map was recorded
+    at the commit's parent, which is also the base of the comparison.
+    """
+    from impacta.engine import select
+
+    started = time.perf_counter()
+    selection = select(bench_config(env), base=commit.parent, use_map=use_map)
+    elapsed = time.perf_counter() - started
+    outcome = evaluate(
+        "impacta" if use_map else "impacta-static",
+        selection.nodeids,
+        selection.needs_full_suite,
+        truth,
+        elapsed,
+    )
+    outcome.fallback_files = dict(selection.fallback_files)
+    return outcome
