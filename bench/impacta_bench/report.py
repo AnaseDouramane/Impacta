@@ -115,21 +115,29 @@ def render_charts(summary: dict[str, Any], out_dir: Path) -> list[str]:
     names = [n for n in ORDER if n in by_name]
     if names:
         fig, ax = plt.subplots(figsize=(6.4, 4.2))
+        # Strategies that land on the same point share one label.
+        points: dict[tuple[float, float], list[str]] = {}
         for name in names:
             s = by_name[name]
-            x, y = s["mean_selection_ratio"] * 100, s["safety"] * 100
-            colour = ACCENT if name == "impacta" else INK if name == "run-all" else MUTED
+            key = (round(s["mean_selection_ratio"] * 100, 1), round(s["safety"] * 100, 1))
+            points.setdefault(key, []).append(name)
+        for (x, y), group in points.items():
+            colour = ACCENT if "impacta" in group else INK if "run-all" in group else MUTED
             ax.scatter([x], [y], s=60, color=colour, zorder=3)
+            right_side = x > 70
+            above = not right_side and y > 90  # keeps clear of labels along the top edge
             ax.annotate(
-                STRATEGY_LABELS[name],
+                "\n".join(STRATEGY_LABELS[n] for n in group),
                 (x, y),
-                xytext=(6, -3),
+                xytext=(-8, -4) if right_side else (8, 6) if above else (8, -4),
                 textcoords="offset points",
+                ha="right" if right_side else "left",
+                va="bottom" if above else "top",
                 color=colour,
                 fontsize=9,
             )
         ax.set_xlim(0, 110)
-        ax.set_ylim(0, 105)
+        ax.set_ylim(0, 112)
         ax.set_xlabel("Tests run per change (% of suite, mean)")
         ax.set_ylabel("Injected bugs caught (%)")
         ax.set_title("Fewer tests, same safety: the top-left corner is best", loc="left")

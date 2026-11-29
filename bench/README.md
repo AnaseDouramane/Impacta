@@ -1,0 +1,93 @@
+# Benchmark
+
+The benchmark answers two questions about Impacta on real code:
+
+1. **How many tests does it skip?** The share of the suite it selects per change.
+2. **What does skipping cost?** How many real bugs the selected tests would miss.
+
+The second number is the one test selection tools rarely publish. Merged commits
+almost always pass their tests, so replaying history alone says nothing about
+missed failures. The benchmark therefore injects bugs.
+
+## Method
+
+For each repository in [`manifest.toml`](manifest.toml), pinned to an exact commit:
+
+1. **Sample commits.** Non-merge commits behind the pinned ref that modify at most
+   six existing Python source files, spread evenly over the last 400 commits.
+2. **Record the coverage map at the parent commit**, the way a developer would have
+   it before making the change: the full suite runs once with per-test coverage.
+3. **Inject bugs into the lines the commit changed.** Each mutant changes one
+   expression on one line: an inverted comparison, an operator swap, an
+   off-by-one constant, `and`/`or` swapped, a dropped `not`, or `return None`.
+   Up to three mutants per commit, chosen reproducibly and spread over different
+   lines and kinds of change. Commits whose changes contain nothing to mutate
+   (version bumps, messages, annotations) are skipped.
+4. **Ground truth.** With the commit and the mutant applied, the full suite runs.
+   Tests that already fail without the mutant are ignored. The mutant is
+   *detected* if any other test fails; those tests are its *killers*.
+5. **Selection.** Each strategy picks tests for the change from the parent to the
+   mutated working tree. A strategy *catches* the mutant if it selects at least one
+   killer. Only detected mutants count: no selection can be blamed for a bug the
+   whole suite misses.
+
+### Strategies compared
+
+| Strategy | What it runs |
+| --- | --- |
+| Impacta | Line-level selection from the coverage map, with the import graph for what the map cannot answer |
+| Impacta, imports only | File-level selection from the import graph alone (no coverage map) |
+| Filename match | Test files whose name contains a changed module's name, e.g. `test_core.py` for `core.py` |
+| Random | As many tests as Impacta selected, picked at random |
+| Run everything | The full suite |
+
+The random baseline checks that Impacta is safe because it picks the *right*
+tests, not just many of them.
+
+### Metrics
+
+- **Bugs caught**: detected mutants whose killers were selected, over all detected mutants.
+- **Tests run**: selected tests over all tests, averaged per mutant (mean and median).
+- **Test time**: summed durations of the selected tests over the whole suite's, averaged per mutant.
+- **Full suite**: how often the strategy fell back to running everything.
+
+### Why a selection misses
+
+`analyze` rebuilds the parent's coverage map for each miss and puts it in one of
+these categories:
+
+- **unknown test**: the killing test did not exist, or had another id, at the parent commit.
+- **file not run**: the killing test never ran the mutated file at the parent commit;
+  it reaches the new code through a path the commit added.
+- **lines not run**: the killing test ran the file, but none of the changed lines;
+  the commit added a branch that only this test exercises.
+- **graph gap**: the change fell back to the import graph, and the killing test does not
+  import the changed module (dynamic import, plugin or fixture).
+
+## Limits
+
+- Mutants are a proxy for real bugs. They are small, single-line and syntactically
+  valid, which matches many agent mistakes but not design errors.
+- Durations come from one machine and include noise; ratios are more stable than seconds.
+- Old commits are tested with today's versions of pytest and other test dependencies.
+  Commits whose suite no longer runs are skipped and listed in the results.
+- Three repositories, all pure Python libraries with fast suites. Applications with
+  databases, network calls or heavy fixtures are not covered yet.
+
+## Reproduce
+
+Requires [uv](https://docs.astral.sh/uv/) and network access to GitHub and PyPI.
+
+```bash
+uv run python bench/run_benchmark.py run --commits 8 --mutants 3 --jobs 3
+uv run python bench/run_benchmark.py analyze
+uv run python bench/run_benchmark.py report
+```
+
+Repositories and virtual environments are created under `bench/.work/`. Results go
+to `bench/results/`: one JSON line per mutant in `<repo>.jsonl`, the aggregate in
+`summary.json`, and the readable report in [`REPORT.md`](results/REPORT.md).
+An interrupted `run` resumes where it stopped.
+
+To add a repository, append an entry to `manifest.toml` with its URL, a full commit
+sha, its source and test paths, and the packages its tests need.
