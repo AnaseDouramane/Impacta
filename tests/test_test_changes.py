@@ -1,0 +1,67 @@
+import textwrap
+
+from helpers import GitRepo, edit_line, sample_repo_with_map
+from impacta.config import load_config
+from impacta.engine import select
+from impacta.test_changes import changed_tests
+
+SOURCE = textwrap.dedent(
+    """\
+    import pytest
+
+    LIMIT = 3
+
+
+    @pytest.fixture
+    def value() -> int:
+        return 1
+
+
+    @pytest.mark.parametrize("n", [1, 2])
+    def test_one(n: int) -> None:
+        assert n < LIMIT
+
+
+    class TestGroup:
+        def helper(self) -> int:
+            return 2
+
+        def test_two(self) -> None:
+            assert self.helper() == 2
+    """
+)
+
+
+def test_changes_inside_tests() -> None:
+    assert changed_tests(SOURCE, "t.py", {13}) == ["t.py::test_one"]
+    assert changed_tests(SOURCE, "t.py", {11, 21}) == [
+        "t.py::test_one",
+        "t.py::TestGroup::test_two",
+    ]
+
+
+def test_changes_outside_tests_need_the_whole_file() -> None:
+    assert changed_tests(SOURCE, "t.py", {3}) is None  # module constant
+    assert changed_tests(SOURCE, "t.py", {8}) is None  # fixture
+    assert changed_tests(SOURCE, "t.py", {18}) is None  # helper method
+    assert changed_tests("def broken(:\n", "t.py", {1}) is None
+
+
+def test_engine_runs_only_the_edited_test(git_repo: GitRepo) -> None:
+    repo = sample_repo_with_map(git_repo)
+    edit_line(
+        repo.root / "tests/test_money.py", 9, '    assert format_price(1250) == "€12.50"  # edited'
+    )
+    selection = select(load_config(repo.root))
+    assert selection.nodeids == ["tests/test_money.py::test_format_price"]
+    assert selection.explain("tests/test_money.py::test_format_price") == ("test changed",)
+
+
+def test_engine_runs_whole_file_for_import_changes(git_repo: GitRepo) -> None:
+    repo = sample_repo_with_map(git_repo)
+    edit_line(
+        repo.root / "tests/test_money.py",
+        1,
+        "from shop.money import format_price, to_cents  # noqa",
+    )
+    assert select(load_config(repo.root)).nodeids == ["tests/test_money.py"]

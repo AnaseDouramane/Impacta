@@ -65,7 +65,8 @@ def pytest_collection_modifyitems(
     for item in items:
         nodeid = _project_nodeid(item, project.root)
         file = nodeid.split("::", 1)[0]
-        (keep if nodeid in wanted or file in wanted else drop).append(item)
+        function = nodeid.split("[", 1)[0]  # parametrized tests share their function's id
+        (keep if wanted & {nodeid, file, function} else drop).append(item)
     if drop:
         config.hook.pytest_deselected(items=drop)
         items[:] = keep

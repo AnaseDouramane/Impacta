@@ -171,7 +171,11 @@ class SelectionOutcome:
 
 def covers(selected: str, nodeid: str) -> bool:
     """Whether a selected node id (a file or a test) includes ``nodeid``."""
-    return nodeid == selected or nodeid.startswith(f"{selected}::")
+    return (
+        nodeid == selected
+        or nodeid.startswith(f"{selected}::")
+        or nodeid.startswith(f"{selected}[")
+    )
 
 
 def evaluate(
