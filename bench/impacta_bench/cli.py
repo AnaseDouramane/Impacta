@@ -27,6 +27,8 @@ def build_parser() -> argparse.ArgumentParser:
     run.add_argument("--jobs", type=int, default=1, help="Repositories benchmarked in parallel.")
 
     commands.add_parser("report", help="Summarize results into a report.")
+    analyze = commands.add_parser("analyze", help="Explain why selections missed bugs.")
+    analyze.add_argument("--repo", action="append", help="Only these repositories (repeatable).")
     return parser
 
 
@@ -45,6 +47,19 @@ def main(argv: Sequence[str] | None = None) -> int:
         for path in paths:
             print(f"results: {path}")
         return 0
+    if args.command == "analyze":
+        from impacta_bench.env import prepare
+        from impacta_bench.manifest import load_manifest, select_specs
+        from impacta_bench.misses import annotate_file
+        from impacta_bench.orchestrate import results_path
+
+        for spec in select_specs(load_manifest(), args.repo):
+            path = results_path(args.results_dir, spec)
+            if path.exists():
+                misses = annotate_file(path, prepare(spec, args.work_dir))
+                print(f"[{spec.name}] {misses} missed selection(s) explained")
+        return 0
+
     import json
 
     from impacta_bench.report import write_report
