@@ -53,3 +53,33 @@ class GitRepo:
         self.git("add", "--all")
         self.git("commit", "--quiet", "--allow-empty", "-m", message)
         return self.git("rev-parse", "HEAD")
+
+
+def sample_repo_with_map(repo: GitRepo) -> GitRepo:
+    """Put the sample project in ``repo``, commit it and build a coverage map."""
+    copy_sample_project(repo.root / "_sample")
+    for item in (repo.root / "_sample").iterdir():
+        item.rename(repo.root / item.name)
+    (repo.root / "_sample").rmdir()
+    repo.write(".gitignore", ".impacta/\n__pycache__/\n")
+    repo.commit("sample project")
+    build_map(repo)
+    return repo
+
+
+def build_map(repo: GitRepo) -> None:
+    from impacta.config import load_config
+    from impacta.coverage import run_with_coverage
+    from impacta.store import CoverageMap, read_coverage_data
+
+    config = load_config(repo.root)
+    run = run_with_coverage(config)
+    with CoverageMap.open(config) as store:
+        store.replace_all(read_coverage_data(run.data_file, repo.root), repo.root, run.results)
+        store.stamp(repo.root)
+
+
+def edit_line(path: Path, number: int, text: str) -> None:
+    lines = path.read_text().splitlines()
+    lines[number - 1] = text
+    path.write_text("\n".join(lines) + "\n")
