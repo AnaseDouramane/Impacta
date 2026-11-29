@@ -3,7 +3,7 @@ from pathlib import Path
 
 import pytest
 
-from helpers import copy_sample_project
+from helpers import GitRepo, copy_sample_project
 from impacta.config import load_config
 from impacta.coverage import run_with_coverage
 from impacta.store import (
@@ -114,3 +114,32 @@ def test_replace_all_stores_everything(
 
 def test_file_sha_of_missing_file_is_empty(tmp_path: Path) -> None:
     assert file_sha(tmp_path / "missing.py") == ""
+
+
+def test_stamp_records_commit_and_cleanliness(git_repo: GitRepo, tmp_path: Path) -> None:
+    git_repo.write("app.py", "X = 1\n")
+    sha = git_repo.commit()
+    with CoverageMap(tmp_path / "map.sqlite") as store:
+        store.stamp(git_repo.root)
+        assert store.commit == sha
+        assert store.get_meta("dirty") == "0"
+        assert store.get_meta("impacta_version")
+        assert store.get_meta("built_at")
+        git_repo.write("app.py", "X = 2\n")
+        store.stamp(git_repo.root)
+        assert store.get_meta("dirty") == "1"
+
+
+def test_stamp_outside_git_leaves_commit_empty(tmp_path: Path) -> None:
+    with CoverageMap(tmp_path / "map.sqlite") as store:
+        store.stamp(tmp_path)
+        assert store.commit is None
+
+
+def test_file_hashes(tmp_path: Path, sample_snapshot: tuple[Path, CoverageSnapshot]) -> None:
+    project, snapshot = sample_snapshot
+    with CoverageMap(tmp_path / "map.sqlite") as store:
+        store.replace_all(snapshot, project)
+        hashes = store.file_hashes()
+    assert set(hashes) == snapshot.files
+    assert hashes["src/shop/cart.py"] == file_sha(project / "src/shop/cart.py")
