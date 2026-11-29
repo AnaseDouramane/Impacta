@@ -4,7 +4,10 @@ from impacta_bench.runner import (
     bench_config,
     build_parent_map,
     commit_mutants,
+    covers,
+    evaluate,
     ground_truth,
+    impacta_selection,
     run_suite,
 )
 from impacta_bench.sampling import sample_commits
@@ -63,3 +66,46 @@ def test_baseline_failures_are_not_killers(tiny_env: RepoEnv) -> None:
         tiny_env, commit, arithmetic, baseline_failures={"tests/test_add.py::test_add"}
     )
     assert truth.status == "survived"
+
+
+def test_covers() -> None:
+    assert covers("tests/test_a.py", "tests/test_a.py::test_x")
+    assert covers("tests/test_a.py::test_x", "tests/test_a.py::test_x")
+    assert not covers("tests/test_a.py", "tests/test_ab.py::test_x")
+    assert not covers("tests/test_a.py::test_x", "tests/test_a.py::test_xy")
+
+
+def test_impacta_catches_a_mutant_with_few_tests(tiny_env: RepoEnv) -> None:
+    (commit,) = sample_commits(tiny_env.root, tiny_env.spec, 5)
+    build_parent_map(tiny_env, commit)
+    mutant = next(m for m in commit_mutants(tiny_env, commit, 10, 0) if m.operator == "arithmetic")
+    truth = ground_truth(tiny_env, commit, mutant, baseline_failures=set())
+
+    precise = impacta_selection(tiny_env, commit, truth)
+    assert precise.caught
+    assert precise.selected == ["tests/test_add.py::test_add"]
+    assert precise.selected_tests == 1
+
+    static = impacta_selection(tiny_env, commit, truth, use_map=False)
+    assert static.caught
+    # File level: both test files import calc.ops.
+    assert static.selected_tests == 3
+
+
+def test_evaluate_counts_misses() -> None:
+    from impacta.coverage import TestResult
+    from impacta_bench.runner import GroundTruth, SuiteRun
+
+    suite = SuiteRun(
+        {
+            "tests/test_a.py::t1": TestResult("failed", 1),
+            "tests/test_b.py::t2": TestResult("passed", 1),
+        },
+        2.0,
+    )
+    truth = GroundTruth("killed", {"tests/test_a.py::t1"}, suite)
+    assert not evaluate("x", ["tests/test_b.py"], False, truth).caught
+    assert evaluate("x", ["tests/test_a.py"], False, truth).selected_tests == 1
+    everything = evaluate("x", [], True, truth)
+    assert everything.caught
+    assert everything.selected_tests == 2
