@@ -41,7 +41,7 @@ dev = [
 [tool.ruff]
 line-length = 100
 target-version = "py311"
-src = ["src", "tests"]
+src = ["src", "tests", "bench"]
 
 [tool.ruff.lint]
 select = [
@@ -63,11 +63,13 @@ docstring-code-format = true
 python_version = "3.11"
 strict = true
 warn_unreachable = true
-files = ["src"]
+files = ["src", "bench/impacta_bench"]
+mypy_path = "bench"
 
 [tool.pytest.ini_options]
 minversion = "8.0"
 testpaths = ["tests"]
+pythonpath = ["bench"]
 addopts = ["-ra", "--strict-markers", "--strict-config"]
 # Sample projects under tests/fixtures have their own test suites.
 norecursedirs = [".*", "__pycache__", "fixtures"]
