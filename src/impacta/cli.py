@@ -17,7 +17,9 @@ from impacta.cache import ImportCache
 from impacta.config import Config, ConfigError, load_config
 from impacta.coverage import CoverageRunError, run_with_coverage
 from impacta.discovery import discover_modules, module_for_path
-from impacta.git import ChangedFile
+from impacta.engine import EngineSelection
+from impacta.engine import select as select_affected
+from impacta.git import ChangedFile, GitError
 from impacta.graph import DependencyGraph
 from impacta.log import configure_logging
 from impacta.select import select_tests
@@ -219,3 +221,62 @@ def map_status_command(
             console.print(f"{title} ({len(items)}): {', '.join(items[:10])}")
     verdict = "[green]usable[/green]" if status.usable else "[red]rebuild recommended[/red]"
     console.print(f"Line-level selection: {verdict}")
+
+
+BaseOption = Annotated[
+    str, typer.Option("--base", "-b", help="Git ref to compare the working tree against.")
+]
+
+
+def _select_or_exit(config: Config, base: str) -> EngineSelection:
+    try:
+        return select_affected(config, base=base)
+    except GitError as exc:
+        raise typer.BadParameter(str(exc)) from exc
+
+
+@app.command()
+def select(
+    project: ProjectOption = Path(),
+    base: BaseOption = "HEAD",
+    as_json: Annotated[bool, typer.Option("--json", help="Print machine-readable JSON.")] = False,
+    paths_only: Annotated[
+        bool, typer.Option("--paths-only", help="Print only node ids, one per line.")
+    ] = False,
+) -> None:
+    """List the tests affected by changes since --base, and why."""
+    config = _load(project)
+    selection = _select_or_exit(config, base)
+    if as_json:
+        typer.echo(json.dumps(selection.to_dict(), indent=2))
+        return
+    if paths_only:
+        for nodeid in [] if selection.needs_full_suite else selection.nodeids:
+            typer.echo(nodeid)
+        return
+    _print_selection(selection)
+
+
+def _print_selection(selection: EngineSelection) -> None:
+    console = Console(highlight=False, soft_wrap=True)
+    console.print(
+        f"[bold]{len(selection.changed_files)}[/bold] changed file(s) since {selection.base}, "
+        f"strategy: {selection.strategy}"
+    )
+    if selection.needs_full_suite:
+        console.print("[yellow]Run the full suite:[/yellow]")
+        for reason in selection.full_suite_reasons:
+            console.print(f"  {reason}")
+        return
+    if not selection.tests:
+        console.print("No tests affected.")
+    else:
+        console.print(f"[bold]{len(selection.tests)}[/bold] test(s) to run:")
+        for test in selection.tests:
+            console.print(f"  {test.path}  [dim]{'; '.join(test.reasons)}[/dim]")
+    if selection.unmapped_files:
+        console.print(
+            f"[dim]Not traced (no Python imports): {', '.join(selection.unmapped_files)}[/dim]"
+        )
+    if selection.ignored_files:
+        console.print(f"[dim]Ignored by config: {', '.join(selection.ignored_files)}[/dim]")

@@ -5,6 +5,7 @@ from pathlib import Path
 
 from typer.testing import CliRunner
 
+from helpers import GitRepo, edit_line, sample_repo_with_map
 from impacta import __version__
 from impacta.cli import app
 
@@ -115,3 +116,36 @@ def test_map_status_human_output(sample_project: Path) -> None:
     money.write_text(money.read_text() + "\n")
     result = runner.invoke(app, ["map", "status", "--project", str(sample_project)])
     assert "Changed since the map was built (1): src/shop/money.py" in result.output
+
+
+def test_select_command(git_repo: GitRepo) -> None:
+    repo = sample_repo_with_map(git_repo)
+    edit_line(repo.root / "src/shop/discounts.py", 9, "    return 0")
+    args = ["select", "--project", str(repo.root)]
+
+    human = runner.invoke(app, args)
+    assert human.exit_code == 0, human.output
+    assert "1 test(s) to run" in human.output
+    assert "runs src/shop/discounts.py:9" in human.output
+
+    paths = runner.invoke(app, [*args, "--paths-only"])
+    assert paths.output.split() == ["tests/test_discounts.py::test_apply_fixed_never_negative"]
+
+    data = json.loads(runner.invoke(app, [*args, "--json"]).output)
+    assert data["strategy"] == "coverage+static"
+    assert data["changed_files"] == ["src/shop/discounts.py"]
+
+
+def test_select_command_full_suite(git_repo: GitRepo) -> None:
+    repo = sample_repo_with_map(git_repo)
+    repo.write("requirements.txt", "requests\n")
+    result = runner.invoke(app, ["select", "--project", str(repo.root)])
+    assert "Run the full suite" in result.output
+    paths = runner.invoke(app, ["select", "--project", str(repo.root), "--paths-only"])
+    assert paths.output == ""
+
+
+def test_select_command_bad_base(git_repo: GitRepo) -> None:
+    repo = sample_repo_with_map(git_repo)
+    result = runner.invoke(app, ["select", "--project", str(repo.root), "--base", "nope"])
+    assert result.exit_code == 2
