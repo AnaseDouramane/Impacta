@@ -15,7 +15,7 @@ def test_without_map_selection_is_static(git_repo: GitRepo) -> None:
     edit_line(repo.root / "src/shop/discounts.py", 9, "    return max(1, cents - to_cents(amount))")
     selection = select(load_config(repo.root), use_map=False)
     assert selection.strategy == "static"
-    assert selection.nodeids == [
+    assert sorted(selection.nodeids) == [
         "tests/test_cart.py",
         "tests/test_checkout.py",
         "tests/test_discounts.py",
@@ -26,7 +26,7 @@ def test_body_change_selects_single_tests(repo: GitRepo) -> None:
     edit_line(repo.root / "src/shop/discounts.py", 9, "    return max(1, cents - to_cents(amount))")
     selection = select(load_config(repo.root))
     assert selection.strategy == "coverage+static"
-    assert selection.nodeids == ["tests/test_discounts.py::test_apply_fixed_never_negative"]
+    assert sorted(selection.nodeids) == ["tests/test_discounts.py::test_apply_fixed_never_negative"]
     assert selection.tests[0].reasons == ("runs src/shop/discounts.py:9",)
 
 
@@ -39,7 +39,7 @@ def test_import_time_change_falls_back_to_the_graph(repo: GitRepo) -> None:
     selection = select(load_config(repo.root))
     assert "import time" in selection.fallback_files["src/shop/discounts.py"]
     # The import graph takes over at file level, absorbing single-test hits.
-    assert selection.nodeids == [
+    assert sorted(selection.nodeids) == [
         "tests/test_cart.py",
         "tests/test_checkout.py",
         "tests/test_discounts.py",
@@ -56,7 +56,7 @@ def test_new_files_are_handled_by_the_graph(repo: GitRepo) -> None:
         "from shop.tax import vat\n\n\ndef test_vat() -> None:\n    assert vat(1) == 1\n",
     )
     selection = select(load_config(repo.root))
-    assert selection.nodeids == ["tests/test_tax.py"]
+    assert sorted(selection.nodeids) == ["tests/test_tax.py"]
 
 
 def test_commits_after_the_map_are_included(repo: GitRepo) -> None:
@@ -64,7 +64,7 @@ def test_commits_after_the_map_are_included(repo: GitRepo) -> None:
     repo.commit("change format")
     # Nothing changed since HEAD, but the map predates the commit.
     selection = select(load_config(repo.root), base="HEAD")
-    assert selection.nodeids == [
+    assert sorted(selection.nodeids) == [
         "tests/test_checkout.py::test_receipt",
         "tests/test_money.py::test_format_price",
     ]
@@ -77,7 +77,7 @@ def test_base_older_than_the_map(repo: GitRepo) -> None:
     build_map(repo)
     # Clean tree, map built on the new commit: the change since base is already in the map.
     selection = select(load_config(repo.root), base=base)
-    assert selection.nodeids == ["tests/test_discounts.py::test_apply_fixed_never_negative"]
+    assert sorted(selection.nodeids) == ["tests/test_discounts.py::test_apply_fixed_never_negative"]
 
 
 def test_diverged_map_falls_back_to_static(repo: GitRepo) -> None:

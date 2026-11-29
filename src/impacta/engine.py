@@ -8,6 +8,7 @@ from pathlib import Path
 
 from impacta.cache import ImportCache
 from impacta.config import Config
+from impacta.coverage import TestResult
 from impacta.discovery import discover_modules, discover_test_files, module_for_path
 from impacta.git import (
     ChangedFile,
@@ -18,6 +19,7 @@ from impacta.git import (
     working_tree_changes,
 )
 from impacta.graph import DependencyGraph
+from impacta.ordering import order_tests
 from impacta.rules import conftest_scopes, full_suite_reasons, is_in_scope
 from impacta.select import SelectedTest
 from impacta.selectors import CoverageSelector, SelectionContext, SelectorResult, StaticSelector
@@ -128,7 +130,15 @@ def select(config: Config, base: str = "HEAD", *, use_map: bool = True) -> Engin
         cache.save()
     selection.changed_files = sorted({change.path for change in changes})
     _apply_rules(selection, changes, config)
+    selection.tests = order_tests(selection.tests, _known_results(config))
     return selection
+
+
+def _known_results(config: Config) -> dict[str, TestResult]:
+    if not (config.store_path / MAP_FILENAME).is_file():
+        return {}
+    with CoverageMap.open(config) as store:
+        return store.test_results()
 
 
 def is_ignored(path: str, patterns: tuple[str, ...]) -> bool:
