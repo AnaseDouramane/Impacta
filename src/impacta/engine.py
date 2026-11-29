@@ -26,6 +26,7 @@ from impacta.select import SelectedTest
 from impacta.selectors import CoverageSelector, SelectionContext, SelectorResult, StaticSelector
 from impacta.status import map_status
 from impacta.store import MAP_FILENAME, CoverageMap
+from impacta.test_changes import changed_tests
 
 
 @dataclass
@@ -136,6 +137,7 @@ def select(
             static = StaticSelector().select(context)
             selection.fallback_files = dict(coverage.fallback_files)
             _explain_fallbacks(static, coverage.fallback_files, config)
+            _narrow_changed_test_files(static, line_changes, root)
             _merge(selection, static, coverage=coverage)
     finally:
         if store is not None:
@@ -269,6 +271,26 @@ def _is_strict_ancestor(root: Path, older: str, newer: str) -> bool:
     except GitError:
         return False
     return True
+
+
+def _narrow_changed_test_files(
+    static: SelectorResult, line_changes: list[FileLineChanges], root: Path
+) -> None:
+    """Run only the edited tests of a test file that was selected just for being edited."""
+    lines_by_file = {c.new_path: c.new_lines for c in line_changes if c.new_path and c.old_path}
+    for nodeid, reasons in list(static.tests.items()):
+        if reasons != ["test file changed"] or nodeid not in lines_by_file:
+            continue
+        try:
+            source = (root / nodeid).read_text(encoding="utf-8")
+        except OSError:
+            continue
+        narrowed = changed_tests(source, nodeid, lines_by_file[nodeid])
+        if narrowed is None:
+            continue
+        del static.tests[nodeid]
+        for test in narrowed:
+            static.add(test, "test changed")
 
 
 def _explain_fallbacks(

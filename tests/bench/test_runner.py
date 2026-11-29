@@ -73,6 +73,7 @@ def test_covers() -> None:
     assert covers("tests/test_a.py::test_x", "tests/test_a.py::test_x")
     assert not covers("tests/test_a.py", "tests/test_ab.py::test_x")
     assert not covers("tests/test_a.py::test_x", "tests/test_a.py::test_xy")
+    assert covers("tests/test_a.py::test_x", "tests/test_a.py::test_x[1-2]")
 
 
 def test_impacta_catches_a_mutant_with_few_tests(tiny_env: RepoEnv) -> None:
