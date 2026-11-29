@@ -1,4 +1,3 @@
-
 import pytest
 
 from helpers import copy_sample_project
@@ -56,3 +55,31 @@ def test_import_time_lines(store: CoverageMap) -> None:
     assert store.import_time_lines("src/unknown.py") == set()
     assert store.has_file("src/shop/money.py")
     assert not store.has_file("src/unknown.py")
+
+
+def test_new_file_falls_back(store: CoverageMap) -> None:
+    change = FileLineChanges(old_path=None, new_path="src/shop/new.py", new_lines={1})
+    selection = select_by_coverage(store, [change])
+    assert selection.fallback == {"src/shop/new.py": "new file"}
+    assert selection.tests == {}
+
+
+def test_deleted_file_falls_back(store: CoverageMap) -> None:
+    change = FileLineChanges(old_path="src/shop/money.py", new_path=None, old_lines={1, 2})
+    assert select_by_coverage(store, [change]).fallback == {"src/shop/money.py": "file deleted"}
+
+
+def test_file_missing_from_map_falls_back(store: CoverageMap) -> None:
+    selection = select_by_coverage(store, [_change("src/shop/data/tax_rates.json", {2})])
+    assert selection.fallback == {"src/shop/data/tax_rates.json": "not in the coverage map"}
+
+
+def test_import_time_change_falls_back_and_keeps_line_hits(store: CoverageMap) -> None:
+    # Line 5 is "def format_price" (runs at import), line 6 is its body.
+    selection = select_by_coverage(store, [_change("src/shop/money.py", {5, 6})])
+    assert "import time" in selection.fallback["src/shop/money.py"]
+    assert "tests/test_money.py::test_format_price" in selection.tests
+
+
+def test_body_only_change_needs_no_fallback(store: CoverageMap) -> None:
+    assert select_by_coverage(store, [_change("src/shop/money.py", {6})]).fallback == {}
