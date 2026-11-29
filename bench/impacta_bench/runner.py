@@ -161,7 +161,10 @@ class SelectionOutcome:
     caught: bool
     selected_tests: int  # individual tests, after expanding whole files
     full_suite: bool
-    seconds: float
+    seconds: float  # time spent choosing
+    selected_seconds: float = 0.0  # time the chosen tests take to run
+    total_tests: int = 0
+    total_seconds: float = 0.0
     selected: list[str] = field(default_factory=list)
     fallback_files: dict[str, str] = field(default_factory=dict)
 
@@ -181,12 +184,16 @@ def evaluate(
     else:
         chosen = [n for n in all_tests if any(covers(s, n) for s in selected)]
     caught = full_suite or any(any(covers(s, k) for s in selected) for k in truth.killers)
+    results = truth.suite.results
     return SelectionOutcome(
         strategy=name,
         caught=caught,
         selected_tests=len(chosen),
         full_suite=full_suite,
         seconds=seconds,
+        selected_seconds=sum(results[n].duration for n in chosen),
+        total_tests=len(all_tests),
+        total_seconds=sum(r.duration for r in results.values()),
         selected=sorted(selected),
     )
 
