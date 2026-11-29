@@ -7,7 +7,7 @@ from pathlib import Path
 
 from impacta.cache import ImportCache
 from impacta.config import Config
-from impacta.discovery import discover_modules
+from impacta.discovery import discover_modules, module_for_path
 from impacta.git import (
     ChangedFile,
     FileLineChanges,
@@ -43,6 +43,27 @@ class EngineSelection:
     @property
     def needs_full_suite(self) -> bool:
         return bool(self.full_suite_reasons)
+
+    def explain(self, nodeid: str) -> tuple[str, ...]:
+        """Why a test was selected (empty if it was not)."""
+        for test in self.tests:
+            if test.path == nodeid:
+                return test.reasons
+        return ()
+
+    def to_dict(self) -> dict[str, object]:
+        """A JSON-friendly view of the selection."""
+        return {
+            "base": self.base,
+            "strategy": self.strategy,
+            "map_commit": self.map_commit,
+            "full_suite": self.needs_full_suite,
+            "full_suite_reasons": self.full_suite_reasons,
+            "changed_files": self.changed_files,
+            "unmapped_files": self.unmapped_files,
+            "fallback_files": self.fallback_files,
+            "tests": [{"nodeid": t.path, "reasons": list(t.reasons)} for t in self.tests],
+        }
 
 
 def select(config: Config, base: str = "HEAD", *, use_map: bool = True) -> EngineSelection:
@@ -89,6 +110,7 @@ def select(config: Config, base: str = "HEAD", *, use_map: bool = True) -> Engin
             context.changes = needs_static
             static = StaticSelector().select(context)
             selection.fallback_files = dict(coverage.fallback_files)
+            _explain_fallbacks(static, coverage.fallback_files, config)
             _merge(selection, static, coverage=coverage)
     finally:
         if store is not None:
@@ -151,6 +173,22 @@ def _is_strict_ancestor(root: Path, older: str, newer: str) -> bool:
     return True
 
 
+def _explain_fallbacks(
+    static: SelectorResult, fallback_files: dict[str, str], config: Config
+) -> None:
+    """Say why a file was handled at file level instead of line level."""
+    why_by_module: dict[str, str] = {}
+    for path, why in fallback_files.items():
+        module = module_for_path(path, config.source_paths)
+        if module is not None:
+            why_by_module[module] = why
+    for reasons in static.tests.values():
+        for index, reason in enumerate(reasons):
+            module = reason.removeprefix("depends on ")
+            if reason.startswith("depends on ") and module in why_by_module:
+                reasons[index] = f"{reason} (file level: {why_by_module[module]})"
+
+
 def _merge(
     selection: EngineSelection, static: SelectorResult, coverage: SelectorResult | None
 ) -> None:
@@ -168,5 +206,8 @@ def _merge(
         SelectedTest(path=nodeid, reasons=tuple(dict.fromkeys(why)))
         for nodeid, why in sorted(reasons.items())
     ]
+    unexplained = [test.path for test in selection.tests if not test.reasons]
+    if unexplained:  # pragma: no cover - every strategy gives reasons
+        raise AssertionError(f"tests selected without a reason: {unexplained}")
     selection.unmapped_files = sorted(set(static.unmapped_files))
     selection.full_suite_reasons = list(static.full_suite_reasons)

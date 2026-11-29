@@ -44,8 +44,9 @@ def test_import_time_change_falls_back_to_the_graph(repo: GitRepo) -> None:
         "tests/test_checkout.py",
         "tests/test_discounts.py",
     ]
-    reasons = dict((t.path, t.reasons) for t in selection.tests)
-    assert "depends on shop.discounts" in reasons["tests/test_discounts.py"]
+    assert selection.explain("tests/test_discounts.py")[0] == (
+        "depends on shop.discounts (file level: changes code that runs at import time (line 8))"
+    )
 
 
 def test_new_files_are_handled_by_the_graph(repo: GitRepo) -> None:
@@ -91,3 +92,23 @@ def test_no_changes_selects_nothing(repo: GitRepo) -> None:
     selection = select(load_config(repo.root))
     assert selection.tests == []
     assert selection.changed_files == []
+
+
+def test_every_selected_test_has_a_reason(repo: GitRepo) -> None:
+    edit_line(repo.root / "src/shop/money.py", 2, "    return int(amount * 100)")
+    repo.write("tests/test_new.py", "def test_new() -> None:\n    pass\n")
+    selection = select(load_config(repo.root))
+    assert selection.tests
+    assert all(test.reasons for test in selection.tests)
+    assert selection.explain("tests/test_new.py") == ("test file changed",)
+    assert selection.explain("tests/not_selected.py") == ()
+
+
+def test_to_dict_is_json_ready(repo: GitRepo) -> None:
+    import json
+
+    edit_line(repo.root / "src/shop/money.py", 6, "    return str(cents)")
+    data = select(load_config(repo.root)).to_dict()
+    assert json.loads(json.dumps(data)) == data
+    assert data["strategy"] == "coverage+static"
+    assert data["tests"][0]["reasons"]
