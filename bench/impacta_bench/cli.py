@@ -1,0 +1,37 @@
+"""Command line entry point: ``python -m impacta_bench``."""
+
+from __future__ import annotations
+
+import argparse
+from collections.abc import Sequence
+from pathlib import Path
+
+BENCH_DIR = Path(__file__).resolve().parent.parent
+DEFAULT_WORK_DIR = BENCH_DIR / ".work"
+DEFAULT_RESULTS_DIR = BENCH_DIR / "results"
+
+
+def build_parser() -> argparse.ArgumentParser:
+    parser = argparse.ArgumentParser(
+        prog="impacta_bench", description="Benchmark Impacta on real commit histories."
+    )
+    parser.add_argument("--work-dir", type=Path, default=DEFAULT_WORK_DIR)
+    parser.add_argument("--results-dir", type=Path, default=DEFAULT_RESULTS_DIR)
+    commands = parser.add_subparsers(dest="command", required=True)
+
+    run = commands.add_parser("run", help="Run the benchmark.")
+    run.add_argument("--repo", action="append", help="Only these repositories (repeatable).")
+    run.add_argument("--commits", type=int, default=8, help="Commits sampled per repository.")
+    run.add_argument("--mutants", type=int, default=3, help="Mutants per commit.")
+    run.add_argument("--seed", type=int, default=0)
+
+    commands.add_parser("report", help="Summarize results into a report.")
+    return parser
+
+
+def main(argv: Sequence[str] | None = None) -> int:
+    args = build_parser().parse_args(argv)
+    args.work_dir.mkdir(parents=True, exist_ok=True)
+    args.results_dir.mkdir(parents=True, exist_ok=True)
+    print(f"{args.command}: not implemented yet")
+    return 0
