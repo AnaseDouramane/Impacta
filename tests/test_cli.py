@@ -81,3 +81,37 @@ def test_graph_command_suggests_close_matches(sample_project: Path) -> None:
     result = runner.invoke(app, ["graph", "shop.mony", "--project", str(sample_project)])
     assert result.exit_code == 2
     assert "shop.money" in result.output
+
+
+def test_map_build_and_status(sample_project: Path) -> None:
+    result = runner.invoke(app, ["map", "build", "--project", str(sample_project)])
+    assert result.exit_code == 0, result.output
+    assert "11 tests" in result.output
+
+    status = runner.invoke(app, ["map", "status", "--project", str(sample_project), "--json"])
+    assert status.exit_code == 0, status.output
+    report = json.loads(status.output)
+    assert report["tests"] == 11
+    assert report["modified_files"] == []
+
+
+def test_map_build_passes_extra_arguments_to_pytest(sample_project: Path) -> None:
+    result = runner.invoke(
+        app, ["map", "build", "--project", str(sample_project), "--", "-k", "money"]
+    )
+    assert result.exit_code == 0, result.output
+    assert "2 tests" in result.output
+
+
+def test_map_status_without_map(sample_project: Path) -> None:
+    result = runner.invoke(app, ["map", "status", "--project", str(sample_project)])
+    assert result.exit_code == 1
+    assert "impacta map build" in result.output
+
+
+def test_map_status_human_output(sample_project: Path) -> None:
+    runner.invoke(app, ["map", "build", "--project", str(sample_project)])
+    money = sample_project / "src/shop/money.py"
+    money.write_text(money.read_text() + "\n")
+    result = runner.invoke(app, ["map", "status", "--project", str(sample_project)])
+    assert "Changed since the map was built (1): src/shop/money.py" in result.output
