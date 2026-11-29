@@ -40,7 +40,20 @@ def strategy_table(section: dict[str, Any]) -> str:
     return "\n".join(rows)
 
 
-def render_markdown(summary: dict[str, Any], charts: list[str]) -> str:
+def miss_section(misses: list[tuple[str, int]]) -> list[str]:
+    """Markdown explaining Impacta's misses by cause."""
+    from impacta_bench.misses import CATEGORIES
+
+    if not misses:
+        return ["Impacta missed no injected bug that the full suite detects.", ""]
+    lines = ["| Why the killing test was not selected | Misses |", "| --- | ---: |"]
+    lines += [f"| {CATEGORIES.get(name, name)} | {count} |" for name, count in misses]
+    return [*lines, ""]
+
+
+def render_markdown(
+    summary: dict[str, Any], charts: list[str], misses: list[tuple[str, int]] | None = None
+) -> str:
     overall = summary["overall"]
     lines = [
         "# Impacta benchmark results",
@@ -60,6 +73,8 @@ def render_markdown(summary: dict[str, Any], charts: list[str]) -> str:
     ]
     for chart in charts:
         lines += [f"![{Path(chart).stem}]({chart})", ""]
+    if misses is not None:
+        lines += ["## Why Impacta missed", "", *miss_section(misses)]
     lines += ["## Per repository", ""]
     for name, section in summary["repos"].items():
         lines += [
@@ -128,7 +143,11 @@ def render_charts(summary: dict[str, Any], out_dir: Path) -> list[str]:
 
 
 def write_report(summary: dict[str, Any], results_dir: Path) -> Path:
+    from impacta_bench.misses import miss_table
+    from impacta_bench.summary import load_results
+
+    records = [r for rs in load_results(results_dir).values() for r in rs]
     charts = render_charts(summary, results_dir)
     path = results_dir / "REPORT.md"
-    path.write_text(render_markdown(summary, charts), encoding="utf-8")
+    path.write_text(render_markdown(summary, charts, miss_table(records)), encoding="utf-8")
     return path
