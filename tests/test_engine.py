@@ -31,11 +31,7 @@ def test_body_change_selects_single_tests(repo: GitRepo) -> None:
 
 
 def test_import_time_change_falls_back_to_the_graph(repo: GitRepo) -> None:
-    edit_line(
-        repo.root / "src/shop/discounts.py",
-        8,
-        "def apply_fixed(cents: int, amount: float = 0) -> int:",
-    )
+    edit_line(repo.root / "src/shop/discounts.py", 1, "from .money import format_price, to_cents")
     selection = select(load_config(repo.root))
     assert "import time" in selection.fallback_files["src/shop/discounts.py"]
     # The import graph takes over at file level, absorbing single-test hits.
@@ -45,8 +41,19 @@ def test_import_time_change_falls_back_to_the_graph(repo: GitRepo) -> None:
         "tests/test_discounts.py",
     ]
     assert selection.explain("tests/test_discounts.py")[0] == (
-        "depends on shop.discounts (file level: changes code that runs at import time (line 8))"
+        "depends on shop.discounts (file level: changes code that runs at import time (line 1))"
     )
+
+
+def test_signature_change_selects_callers_only(repo: GitRepo) -> None:
+    edit_line(
+        repo.root / "src/shop/discounts.py",
+        8,
+        "def apply_fixed(cents: int, amount: float = 0) -> int:",
+    )
+    selection = select(load_config(repo.root))
+    assert selection.fallback_files == {}
+    assert selection.nodeids == ["tests/test_discounts.py::test_apply_fixed_never_negative"]
 
 
 def test_new_files_are_handled_by_the_graph(repo: GitRepo) -> None:

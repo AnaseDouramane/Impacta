@@ -1,9 +1,11 @@
+from pathlib import Path
+
 import pytest
 
 from helpers import copy_sample_project
 from impacta.config import load_config
 from impacta.coverage import run_with_coverage
-from impacta.coverage_select import select_by_coverage
+from impacta.coverage_select import function_spans, select_by_coverage
 from impacta.git import FileLineChanges
 from impacta.store import CoverageMap, read_coverage_data
 
@@ -83,3 +85,59 @@ def test_import_time_change_falls_back_and_keeps_line_hits(store: CoverageMap) -
 
 def test_body_only_change_needs_no_fallback(store: CoverageMap) -> None:
     assert select_by_coverage(store, [_change("src/shop/money.py", {6})]).fallback == {}
+
+
+SPAN_SOURCE = """\
+import functools
+
+
+@functools.cache
+def area(
+    width: int,
+    height: int = 1,
+) -> int:
+    "Docstring."
+    return width * height
+
+
+def one_liner(): return 1
+
+
+class Box:
+    def volume(self, depth: int) -> int:
+        return depth
+"""
+
+
+def test_function_spans() -> None:
+    spans = {span.name: span for span in function_spans(SPAN_SOURCE)}
+    assert spans["area"].signature == frozenset({5, 6, 7, 8})
+    assert spans["area"].body == frozenset({9, 10})
+    assert spans["volume"].signature == frozenset({17})
+    assert "one_liner" not in spans
+    assert function_spans("def broken(:\\n") == []
+
+
+def test_signature_change_selects_tests_that_run_the_body(store: CoverageMap) -> None:
+    source = (Path(__file__).parent / "fixtures/sample_project/src/shop/discounts.py").read_text()
+    # Line 8 is "def apply_fixed(...)": runs at import, but only matters through calls.
+    selection = select_by_coverage(
+        store, [_change("src/shop/discounts.py", {8})], read_source=lambda _: source
+    )
+    assert selection.fallback == {}
+    assert selection.tests == {
+        "tests/test_discounts.py::test_apply_fixed_never_negative": [
+            "calls apply_fixed(), whose signature changed (line 8)"
+        ]
+    }
+
+
+def test_module_level_change_still_falls_back(store: CoverageMap) -> None:
+    source = (Path(__file__).parent / "fixtures/sample_project/src/shop/discounts.py").read_text()
+    # Line 1 is an import: every importer can be affected.
+    selection = select_by_coverage(
+        store, [_change("src/shop/discounts.py", {1, 8})], read_source=lambda _: source
+    )
+    assert selection.fallback == {
+        "src/shop/discounts.py": "changes code that runs at import time (line 1)"
+    }
