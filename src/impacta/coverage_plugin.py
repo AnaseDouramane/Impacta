@@ -32,6 +32,9 @@ def _start() -> None:
     sources = [path for path in os.environ.get(ENV_SOURCES, "").split(os.pathsep) if path]
     _coverage = coverage.Coverage(
         data_file=data_file,
+        # One data file per process, so pytest-xdist workers do not overwrite
+        # each other. Impacta combines them after the run.
+        data_suffix=True,
         source=sources or None,
         config_file=False,
         branch=False,
@@ -74,7 +77,9 @@ def pytest_unconfigure(config: pytest.Config) -> None:
     global _coverage
     report_path = os.environ.get(ENV_REPORT)
     if report_path and _results:
-        Path(report_path).write_text(json.dumps(_results, sort_keys=True), encoding="utf-8")
+        # With pytest-xdist, the controller and every worker write their own file.
+        target = Path(f"{report_path}.{os.getpid()}")
+        target.write_text(json.dumps(_results, sort_keys=True), encoding="utf-8")
     if _coverage is None:
         return
     _coverage.stop()

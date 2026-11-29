@@ -73,3 +73,13 @@ def test_skipped_tests_are_reported(sample_project: Path) -> None:
 
 def test_read_results_tolerates_missing_file(tmp_path: Path) -> None:
     assert read_results(tmp_path / "missing.json") == {}
+
+
+def test_works_with_pytest_xdist(sample_project: Path) -> None:
+    run = run_with_coverage(load_config(sample_project), pytest_args=["-n", "2"])
+    assert run.returncode == 0
+    assert len(run.results) == 11
+    lines = _contexts_by_line(run.data_file, sample_project / "src/shop/money.py")
+    assert "tests/test_money.py::test_to_cents_rounds" in lines[2]
+    assert "tests/test_catalog.py::test_make_product_converts_price" in lines[2]
+    assert not list(run.data_file.parent.glob(".coverage.*"))
