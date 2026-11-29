@@ -9,6 +9,7 @@ from dataclasses import asdict
 from pathlib import Path
 from typing import Any
 
+from impacta.coverage import CoverageRunError
 from impacta_bench.baselines import filename_match, random_same_size, run_all
 from impacta_bench.env import RepoEnv, checkout, prepare
 from impacta_bench.manifest import RepoSpec
@@ -79,7 +80,14 @@ def run_repo(
             _append(path, {"type": "commit-skipped", "commit": commit.sha, "reason": "no mutants"})
             continue
         log(f"[{spec.name}] {commit.sha[:10]} {commit.subject[:60]}")
-        build = build_parent_map(env, commit)
+        try:
+            build = build_parent_map(env, commit)
+        except CoverageRunError as exc:
+            # Old commits can fail to collect with today's pytest or dependencies.
+            reason = str(exc).splitlines()[0]
+            _append(path, {"type": "commit-skipped", "commit": commit.sha, "reason": reason})
+            log(f"[{spec.name}] skipped {commit.sha[:10]}: {reason}")
+            continue
         checkout(env.root, commit.sha)
         baseline = run_suite(env)
         for mutant in chosen:
@@ -145,5 +153,8 @@ def run_many(
             for spec in specs
         }
         for future in as_completed(futures):
-            paths.append(future.result())
+            try:
+                paths.append(future.result())
+            except Exception as exc:  # one repository failing must not stop the others
+                print(f"[{futures[future].name}] failed: {type(exc).__name__}: {exc}")
     return sorted(paths)

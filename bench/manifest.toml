@@ -17,7 +17,11 @@ source-paths = ["src"]
 test-paths = ["tests"]
 install = ["pytest", "freezegun"]
 # Benchmarks of the library's own speed need extra plugins and test nothing new.
-pytest-args = ["--ignore=tests/test_benchmarks.py", "-p", "no:doctest"]
+pytest-args = [
+    "--ignore=tests/test_benchmarks.py",
+    "-p", "no:doctest",
+    "-W", "ignore::pytest.PytestRemovedIn10Warning",
+]
 
 [[repo]]
 name = "click"
@@ -26,3 +30,5 @@ ref = "08b803cf32ceb2ae6a772c62d5da42757a897d44"
 source-paths = ["src"]
 test-paths = ["tests"]
 install = ["pytest"]
+# Older commits use pytest features deprecated since; the projects run with warnings as errors.
+pytest-args = ["-W", "ignore::pytest.PytestRemovedIn10Warning", "-m", "not stress"]
