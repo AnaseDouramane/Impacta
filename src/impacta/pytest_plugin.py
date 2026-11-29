@@ -1,0 +1,82 @@
+"""Pytest plugin: ``pytest --impacta`` runs only the tests affected by your changes.
+
+Installed through the ``pytest11`` entry point, so it is available wherever
+Impacta is installed. It does nothing unless ``--impacta`` is passed.
+"""
+
+from __future__ import annotations
+
+import contextlib
+from pathlib import Path
+from typing import TYPE_CHECKING
+
+import pytest
+
+if TYPE_CHECKING:
+    from impacta.engine import EngineSelection
+
+_SELECTION_KEY: pytest.StashKey[EngineSelection] = pytest.StashKey()
+
+
+def pytest_addoption(parser: pytest.Parser) -> None:
+    group = parser.getgroup("impacta", "Impacta test selection")
+    group.addoption(
+        "--impacta",
+        action="store_true",
+        default=False,
+        help="Run only the tests affected by changes since --impacta-base.",
+    )
+    group.addoption(
+        "--impacta-base",
+        default="HEAD",
+        metavar="REF",
+        help="Git ref to compare the working tree against (default: HEAD).",
+    )
+
+
+def pytest_collection_modifyitems(
+    session: pytest.Session, config: pytest.Config, items: list[pytest.Item]
+) -> None:
+    if not config.getoption("impacta"):
+        return
+    from impacta.config import load_config
+    from impacta.engine import select
+
+    project = load_config(config.rootpath)
+    selection = select(project, base=config.getoption("impacta_base"))
+    config.stash[_SELECTION_KEY] = selection
+    if selection.needs_full_suite:
+        return
+
+    wanted = set(selection.nodeids)
+    keep: list[pytest.Item] = []
+    drop: list[pytest.Item] = []
+    for item in items:
+        nodeid = _project_nodeid(item, project.root)
+        file = nodeid.split("::", 1)[0]
+        (keep if nodeid in wanted or file in wanted else drop).append(item)
+    if drop:
+        config.hook.pytest_deselected(items=drop)
+        items[:] = keep
+
+
+def pytest_report_collectionfinish(config: pytest.Config) -> list[str]:
+    selection = config.stash.get(_SELECTION_KEY, None)
+    if selection is None:
+        return []
+    if selection.needs_full_suite:
+        lines = ["impacta: running the full suite"]
+        lines += [f"  {reason}" for reason in selection.full_suite_reasons]
+        return lines
+    return [
+        f"impacta: {len(selection.tests)} selected from {len(selection.changed_files)} "
+        f"changed file(s) since {selection.base} ({selection.strategy})"
+    ]
+
+
+def _project_nodeid(item: pytest.Item, root: Path) -> str:
+    """The item's node id relative to the project root, whatever pytest's rootdir is."""
+    file, _, rest = item.nodeid.partition("::")
+    with contextlib.suppress(ValueError):
+        file = item.path.resolve().relative_to(root.resolve()).as_posix()
+    return f"{file}::{rest}" if rest else file
