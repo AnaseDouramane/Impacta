@@ -2,8 +2,9 @@
 
 from __future__ import annotations
 
+import re
 import subprocess
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Literal
 
@@ -92,3 +93,69 @@ def parse_name_status(output: str) -> list[ChangedFile]:
             changes.append(ChangedFile(path=fields[index + 1], status=status))
             index += 2
     return changes
+
+
+_HUNK = re.compile(r"^@@ -(\d+)(?:,(\d+))? \+(\d+)(?:,(\d+))? @@")
+
+
+@dataclass
+class FileLineChanges:
+    """Lines touched in one file.
+
+    ``old_lines`` use the numbering of the file before the change, which is
+    what a coverage map recorded at the base commit refers to. A pure
+    insertion touches no old line, so the lines around it are used instead:
+    code inserted into a function body runs whenever its neighbours run.
+    """
+
+    old_path: str | None
+    new_path: str | None
+    old_lines: set[int] = field(default_factory=set)
+    new_lines: set[int] = field(default_factory=set)
+
+
+def changed_lines(root: Path, base: str, head: str | None = None) -> list[FileLineChanges]:
+    """Lines changed between ``base`` and ``head`` (the working tree when ``head`` is None)."""
+    args = ["-c", "core.quotePath=false", "diff", "-U0", "--no-color", "--no-ext-diff"]
+    args += ["--find-renames", base]
+    if head is not None:
+        args.append(head)
+    return parse_unified_diff(run_git(root, *args))
+
+
+def parse_unified_diff(diff: str) -> list[FileLineChanges]:
+    """Parse ``git diff -U0`` output into per-file line changes."""
+    files: list[FileLineChanges] = []
+    current: FileLineChanges | None = None
+    for line in diff.splitlines():
+        if line.startswith("diff --git "):
+            current = FileLineChanges(old_path=None, new_path=None)
+            files.append(current)
+        elif current is None:
+            continue
+        elif line.startswith("--- "):
+            current.old_path = _diff_path(line[4:], "a/")
+        elif line.startswith("+++ "):
+            current.new_path = _diff_path(line[4:], "b/")
+        elif line.startswith("rename from "):
+            current.old_path = line[len("rename from ") :]
+        elif line.startswith("rename to "):
+            current.new_path = line[len("rename to ") :]
+        elif match := _HUNK.match(line):
+            old_start, old_count = int(match[1]), int(match[2] or 1)
+            new_start, new_count = int(match[3]), int(match[4] or 1)
+            if old_count:
+                current.old_lines.update(range(old_start, old_start + old_count))
+            else:
+                current.old_lines.update(n for n in (old_start, old_start + 1) if n > 0)
+            current.new_lines.update(range(new_start, new_start + new_count))
+    return [change for change in files if change.old_path or change.new_path]
+
+
+def _diff_path(raw: str, prefix: str) -> str | None:
+    raw = raw.rstrip("\t")
+    if raw == "/dev/null":
+        return None
+    if raw.startswith('"') and raw.endswith('"'):
+        raw = raw[1:-1].encode("latin-1", "backslashreplace").decode("unicode_escape")
+    return raw[len(prefix) :] if raw.startswith(prefix) else raw

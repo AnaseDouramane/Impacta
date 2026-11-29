@@ -7,6 +7,7 @@ from impacta.git import (
     ChangedFile,
     GitError,
     changed_files,
+    changed_lines,
     parse_name_status,
     working_tree_changes,
 )
@@ -129,3 +130,84 @@ def test_working_tree_against_older_base(repo: GitRepo) -> None:
 
 def test_working_tree_clean(repo: GitRepo) -> None:
     assert working_tree_changes(repo.root) == []
+
+
+def _lines(repo: GitRepo, base: str) -> dict[str, tuple[set[int], set[int]]]:
+    return {
+        (change.old_path or change.new_path or ""): (change.old_lines, change.new_lines)
+        for change in changed_lines(repo.root, base)
+    }
+
+
+@pytest.fixture
+def numbered(git_repo: GitRepo) -> GitRepo:
+    git_repo.write("mod.py", "".join(f"line{n} = {n}\n" for n in range(1, 11)))
+    git_repo.commit("numbered lines")
+    return git_repo
+
+
+def _edit(
+    repo: GitRepo, transform: dict[int, str | None], insert: dict[int, str] | None = None
+) -> None:
+    lines = (repo.root / "mod.py").read_text().splitlines()
+    out: list[str] = []
+    for number, text in enumerate(lines, start=1):
+        if insert and number in insert:
+            out.append(insert[number])
+        replacement = transform.get(number, text)
+        if replacement is not None:
+            out.append(replacement)
+    (repo.root / "mod.py").write_text("\n".join(out) + "\n")
+
+
+def test_modified_lines_use_old_numbering(numbered: GitRepo) -> None:
+    _edit(numbered, {3: "line3 = 'changed'", 7: "line7 = 'changed'"})
+    assert _lines(numbered, "HEAD") == {"mod.py": ({3, 7}, {3, 7})}
+
+
+def test_deleted_lines(numbered: GitRepo) -> None:
+    _edit(numbered, {4: None, 5: None})
+    old, new = _lines(numbered, "HEAD")["mod.py"]
+    assert old == {4, 5}
+    assert new == set()
+
+
+def test_inserted_lines_touch_their_neighbours(numbered: GitRepo) -> None:
+    _edit(numbered, {}, insert={6: "inserted = True"})
+    old, new = _lines(numbered, "HEAD")["mod.py"]
+    assert old == {5, 6}
+    assert new == {6}
+
+
+def test_insertion_at_top_of_file(numbered: GitRepo) -> None:
+    _edit(numbered, {}, insert={1: "import os"})
+    old, _ = _lines(numbered, "HEAD")["mod.py"]
+    assert old == {1}
+
+
+def test_new_and_deleted_files(numbered: GitRepo) -> None:
+    base = numbered.git("rev-parse", "HEAD")
+    numbered.write("new.py", "a = 1\nb = 2\n")
+    numbered.remove("mod.py")
+    numbered.commit()
+    changes = {(c.old_path, c.new_path): c for c in changed_lines(numbered.root, base, "HEAD")}
+    assert changes[(None, "new.py")].new_lines == {1, 2}
+    assert changes[("mod.py", None)].old_lines == set(range(1, 11))
+
+
+def test_renamed_file_with_edit(numbered: GitRepo) -> None:
+    base = numbered.git("rev-parse", "HEAD")
+    _edit(numbered, {2: "line2 = 'renamed'"})
+    numbered.rename("mod.py", "pkg/renamed.py")
+    numbered.commit()
+    (change,) = changed_lines(numbered.root, base, "HEAD")
+    assert (change.old_path, change.new_path) == ("mod.py", "pkg/renamed.py")
+    assert change.old_lines == {2}
+
+
+def test_paths_with_spaces_and_unicode(numbered: GitRepo) -> None:
+    base = numbered.git("rev-parse", "HEAD")
+    numbered.write("dir name/caffè.py", "x = 1\n")
+    numbered.commit()
+    (change,) = changed_lines(numbered.root, base, "HEAD")
+    assert change.new_path == "dir name/caffè.py"
