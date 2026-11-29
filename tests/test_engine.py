@@ -59,15 +59,17 @@ def test_new_files_are_handled_by_the_graph(repo: GitRepo) -> None:
     assert sorted(selection.nodeids) == ["tests/test_tax.py"]
 
 
-def test_commits_after_the_map_are_included(repo: GitRepo) -> None:
+def test_map_older_than_base_uses_changes_since_base(repo: GitRepo) -> None:
     edit_line(repo.root / "src/shop/money.py", 6, '    return f"EUR {cents / 100:.2f}"')
     repo.commit("change format")
-    # Nothing changed since HEAD, but the map predates the commit.
-    selection = select(load_config(repo.root), base="HEAD")
-    assert sorted(selection.nodeids) == [
+    # The map predates the commit; its line numbers still come from the map's commit.
+    since_parent = select(load_config(repo.root), base="HEAD~1")
+    assert sorted(since_parent.nodeids) == [
         "tests/test_checkout.py::test_receipt",
         "tests/test_money.py::test_format_price",
     ]
+    # Nothing changed since HEAD itself, so nothing needs to run.
+    assert select(load_config(repo.root), base="HEAD").tests == []
 
 
 def test_base_older_than_the_map(repo: GitRepo) -> None:
