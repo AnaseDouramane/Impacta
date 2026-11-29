@@ -9,15 +9,19 @@ under the empty context.
 
 from __future__ import annotations
 
+import json
 import os
+from pathlib import Path
 
 import coverage
 import pytest
 
 ENV_DATA_FILE = "IMPACTA_COVERAGE_DATA"
 ENV_SOURCES = "IMPACTA_COVERAGE_SOURCES"
+ENV_REPORT = "IMPACTA_REPORT"
 
 _coverage: coverage.Coverage | None = None
+_results: dict[str, dict[str, object]] = {}
 
 
 def _start() -> None:
@@ -56,9 +60,21 @@ def pytest_runtest_protocol(item: pytest.Item, nextitem: pytest.Item | None) -> 
             _coverage.switch_context("")
 
 
+def pytest_runtest_logreport(report: pytest.TestReport) -> None:
+    result = _results.setdefault(report.nodeid, {"outcome": "passed", "duration": 0.0})
+    result["duration"] = float(str(result["duration"])) + report.duration
+    if report.failed:
+        result["outcome"] = "failed"
+    elif report.skipped and result["outcome"] == "passed":
+        result["outcome"] = "skipped"
+
+
 @pytest.hookimpl(trylast=True)
 def pytest_unconfigure(config: pytest.Config) -> None:
     global _coverage
+    report_path = os.environ.get(ENV_REPORT)
+    if report_path and _results:
+        Path(report_path).write_text(json.dumps(_results, sort_keys=True), encoding="utf-8")
     if _coverage is None:
         return
     _coverage.stop()
