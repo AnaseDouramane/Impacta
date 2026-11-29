@@ -1,0 +1,66 @@
+"""Pytest plugin that records which lines each test executes.
+
+Impacta loads it with ``-p impacta.coverage_plugin`` and passes its settings
+through environment variables. Lines run while a test executes are recorded
+under a coverage *context* named after the test's node id. Lines run outside
+any test, such as module-level code executed at import time, are recorded
+under the empty context.
+"""
+
+from __future__ import annotations
+
+import os
+
+import coverage
+import pytest
+
+ENV_DATA_FILE = "IMPACTA_COVERAGE_DATA"
+ENV_SOURCES = "IMPACTA_COVERAGE_SOURCES"
+
+_coverage: coverage.Coverage | None = None
+
+
+def _start() -> None:
+    global _coverage
+    data_file = os.environ.get(ENV_DATA_FILE)
+    if _coverage is not None or not data_file:
+        return
+    sources = [path for path in os.environ.get(ENV_SOURCES, "").split(os.pathsep) if path]
+    _coverage = coverage.Coverage(
+        data_file=data_file,
+        source=sources or None,
+        config_file=False,
+        branch=False,
+    )
+    _coverage.start()
+
+
+@pytest.hookimpl(tryfirst=True)
+def pytest_load_initial_conftests(early_config: pytest.Config) -> None:
+    # Start before conftest files are imported, so their imports are measured too.
+    _start()
+
+
+def pytest_configure(config: pytest.Config) -> None:
+    _start()
+
+
+@pytest.hookimpl(wrapper=True)
+def pytest_runtest_protocol(item: pytest.Item, nextitem: pytest.Item | None) -> object:
+    if _coverage is not None:
+        _coverage.switch_context(item.nodeid)
+    try:
+        return (yield)
+    finally:
+        if _coverage is not None:
+            _coverage.switch_context("")
+
+
+@pytest.hookimpl(trylast=True)
+def pytest_unconfigure(config: pytest.Config) -> None:
+    global _coverage
+    if _coverage is None:
+        return
+    _coverage.stop()
+    _coverage.save()
+    _coverage = None
