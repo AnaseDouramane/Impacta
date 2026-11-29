@@ -59,6 +59,9 @@ CREATE TABLE IF NOT EXISTS coverage (
     PRIMARY KEY (test_id, file_id)
 );
 
+-- Selection looks coverage up by file, so index that direction too.
+CREATE INDEX IF NOT EXISTS coverage_by_file ON coverage (file_id);
+
 -- Lines executed outside any test, mostly module-level code run at import.
 CREATE TABLE IF NOT EXISTS import_time (
     file_id INTEGER PRIMARY KEY REFERENCES file (id) ON DELETE CASCADE,
@@ -137,6 +140,8 @@ class CoverageMap:
         except sqlite3.Error as exc:
             raise StoreError(f"cannot open {path}: {exc}") from exc
         self.connection.execute("PRAGMA foreign_keys = ON")
+        self.connection.execute("PRAGMA journal_mode = WAL")
+        self.connection.execute("PRAGMA synchronous = NORMAL")
         register_sqlite_functions(self.connection)
         self._ensure_schema()
 
@@ -195,34 +200,34 @@ class CoverageMap:
         with self.connection:
             for table in ("import_time", "coverage", "test", "file"):
                 self.connection.execute(f"DELETE FROM {table}")
-            file_ids: dict[str, int] = {}
-            for path in sorted(snapshot.files):
-                cursor = self.connection.execute(
-                    "INSERT INTO file (path, sha) VALUES (?, ?)", (path, file_sha(root / path))
-                )
-                file_ids[path] = int(cursor.lastrowid or 0)
-            for nodeid in sorted(set(snapshot.by_test) | set(results)):
-                result = results.get(nodeid)
-                cursor = self.connection.execute(
-                    "INSERT INTO test (nodeid, path, duration, outcome) VALUES (?, ?, ?, ?)",
-                    (
-                        nodeid,
-                        nodeid.split("::", 1)[0],
-                        result.duration if result else None,
-                        result.outcome if result else None,
-                    ),
-                )
-                test_id = cursor.lastrowid
-                for path, lines in snapshot.by_test.get(nodeid, {}).items():
-                    self.connection.execute(
-                        "INSERT INTO coverage (test_id, file_id, numbits) VALUES (?, ?, ?)",
-                        (test_id, file_ids[path], nums_to_numbits(lines)),
-                    )
-            for path, lines in snapshot.import_time.items():
-                self.connection.execute(
-                    "INSERT INTO import_time (file_id, numbits) VALUES (?, ?)",
-                    (file_ids[path], nums_to_numbits(lines)),
-                )
+            self.connection.executemany(
+                "INSERT INTO file (path, sha) VALUES (?, ?)",
+                ((path, file_sha(root / path)) for path in sorted(snapshot.files)),
+            )
+            file_ids = self._ids("file", "path")
+            self.connection.executemany(
+                "INSERT INTO test (nodeid, path, duration, outcome) VALUES (?, ?, ?, ?)",
+                (
+                    _test_row(nodeid, results.get(nodeid))
+                    for nodeid in sorted(set(snapshot.by_test) | set(results))
+                ),
+            )
+            test_ids = self._ids("test", "nodeid")
+            self.connection.executemany(
+                "INSERT INTO coverage (test_id, file_id, numbits) VALUES (?, ?, ?)",
+                (
+                    (test_ids[nodeid], file_ids[path], nums_to_numbits(lines))
+                    for nodeid, per_file in snapshot.by_test.items()
+                    for path, lines in per_file.items()
+                ),
+            )
+            self.connection.executemany(
+                "INSERT INTO import_time (file_id, numbits) VALUES (?, ?)",
+                (
+                    (file_ids[path], nums_to_numbits(lines))
+                    for path, lines in snapshot.import_time.items()
+                ),
+            )
         return self.stats()
 
     def stamp(self, root: Path) -> None:
@@ -264,27 +269,36 @@ class CoverageMap:
         ran = set(snapshot.by_test) | set(results)
         with self.connection:
             test_ids = {nodeid: self._upsert_test(nodeid, results.get(nodeid)) for nodeid in ran}
-            for test_id in test_ids.values():
-                self.connection.execute("DELETE FROM coverage WHERE test_id = ?", (test_id,))
+            self.connection.executemany(
+                "DELETE FROM coverage WHERE test_id = ?", ((i,) for i in test_ids.values())
+            )
             file_ids = {path: self._refresh_file(path, root) for path in snapshot.files}
-            for nodeid, per_file in snapshot.by_test.items():
-                for path, lines in per_file.items():
-                    self.connection.execute(
-                        "INSERT INTO coverage (test_id, file_id, numbits) VALUES (?, ?, ?)",
-                        (test_ids[nodeid], file_ids[path], nums_to_numbits(lines)),
-                    )
-            for path, lines in snapshot.import_time.items():
-                self.connection.execute(
-                    "INSERT INTO import_time (file_id, numbits) VALUES (?, ?) "
-                    "ON CONFLICT (file_id) DO UPDATE SET numbits = excluded.numbits",
-                    (file_ids[path], nums_to_numbits(lines)),
-                )
+            self.connection.executemany(
+                "INSERT INTO coverage (test_id, file_id, numbits) VALUES (?, ?, ?)",
+                (
+                    (test_ids[nodeid], file_ids[path], nums_to_numbits(lines))
+                    for nodeid, per_file in snapshot.by_test.items()
+                    for path, lines in per_file.items()
+                ),
+            )
+            self.connection.executemany(
+                "INSERT INTO import_time (file_id, numbits) VALUES (?, ?) "
+                "ON CONFLICT (file_id) DO UPDATE SET numbits = excluded.numbits",
+                (
+                    (file_ids[path], nums_to_numbits(lines))
+                    for path, lines in snapshot.import_time.items()
+                ),
+            )
         return self.stats()
 
     def stale_files(self) -> set[str]:
         """Files whose coverage is partly out of date after a partial run."""
         rows = self.connection.execute("SELECT path FROM file WHERE stale = 1")
         return {str(row[0]) for row in rows}
+
+    def _ids(self, table: str, key: str) -> dict[str, int]:
+        rows = self.connection.execute(f"SELECT {key}, id FROM {table}")
+        return {str(name): int(row_id) for name, row_id in rows}
 
     def _upsert_test(self, nodeid: str, result: TestResult | None) -> int:
         row = self.connection.execute(
@@ -293,12 +307,7 @@ class CoverageMap:
             "duration = COALESCE(excluded.duration, duration), "
             "outcome = COALESCE(excluded.outcome, outcome) "
             "RETURNING id",
-            (
-                nodeid,
-                nodeid.split("::", 1)[0],
-                result.duration if result else None,
-                result.outcome if result else None,
-            ),
+            _test_row(nodeid, result),
         ).fetchone()
         return int(row[0])
 
@@ -376,3 +385,12 @@ class CoverageMap:
                     self.connection.execute(f"DROP TABLE IF EXISTS {table}")
                 self.connection.executescript(_SCHEMA)
             self.set_meta("schema_version", str(SCHEMA_VERSION))
+
+
+def _test_row(nodeid: str, result: TestResult | None) -> tuple[str, str, float | None, str | None]:
+    return (
+        nodeid,
+        nodeid.split("::", 1)[0],
+        result.duration if result else None,
+        result.outcome if result else None,
+    )
