@@ -1,0 +1,134 @@
+"""Write a readable report, with charts, from the benchmark summary."""
+
+from __future__ import annotations
+
+from pathlib import Path
+from typing import Any
+
+STRATEGY_LABELS = {
+    "impacta": "Impacta (coverage + imports)",
+    "impacta-static": "Impacta, imports only",
+    "filename": "Filename match",
+    "random": "Random, same size as Impacta",
+    "run-all": "Run everything",
+}
+ORDER = list(STRATEGY_LABELS)
+INK, MUTED, ACCENT = "#111111", "#8a8a8a", "#2f6fdf"
+
+
+def _pct(value: float) -> str:
+    return f"{value * 100:.1f}%"
+
+
+def strategy_table(section: dict[str, Any]) -> str:
+    """Markdown table of every strategy in a summary section."""
+    rows = [
+        "| Strategy | Bugs caught | Tests run (mean) | Tests run (median) | Test time (mean) "
+        "| Full suite |",
+        "| --- | ---: | ---: | ---: | ---: | ---: |",
+    ]
+    by_name = {s["strategy"]: s for s in section["strategies"]}
+    for name in ORDER:
+        s = by_name.get(name)
+        if s is None:
+            continue
+        rows.append(
+            f"| {STRATEGY_LABELS[name]} | {s['caught']}/{s['mutants']} ({_pct(s['safety'])}) "
+            f"| {_pct(s['mean_selection_ratio'])} | {_pct(s['median_selection_ratio'])} "
+            f"| {_pct(s['mean_time_ratio'])} | {_pct(s['full_suite_rate'])} |"
+        )
+    return "\n".join(rows)
+
+
+def render_markdown(summary: dict[str, Any], charts: list[str]) -> str:
+    overall = summary["overall"]
+    lines = [
+        "# Impacta benchmark results",
+        "",
+        f"Generated {summary['generated_at']} with Impacta {summary['impacta_version']} "
+        f"on Python {summary['python']}.",
+        "",
+        f"{overall['commits']} real commits from {len(summary['repos'])} repositories, "
+        f"{overall['mutants']} injected bugs, {overall['killed']} of which the full test suite "
+        f"detects ({overall['survived']} survived, {overall['timeout']} timed out). Only the "
+        "detected bugs count: a selection cannot miss a bug no test catches.",
+        "",
+        "## All repositories",
+        "",
+        strategy_table(overall),
+        "",
+    ]
+    for chart in charts:
+        lines += [f"![{Path(chart).stem}]({chart})", ""]
+    lines += ["## Per repository", ""]
+    for name, section in summary["repos"].items():
+        lines += [
+            f"### {name}",
+            "",
+            f"Pinned at `{(section.get('ref') or '')[:12]}`; {section['commits']} commits, "
+            f"{section['mutants']} mutants ({section['killed']} detected by the suite), "
+            f"about {section['suite_tests']} tests.",
+            "",
+        ]
+        if section["killed"]:
+            lines += [strategy_table(section), ""]
+        else:
+            lines += ["No usable mutants: the sampled commits changed no testable logic.", ""]
+    return "\n".join(lines)
+
+
+def render_charts(summary: dict[str, Any], out_dir: Path) -> list[str]:
+    """Draw the charts as PNG files and return their names."""
+    import matplotlib
+
+    matplotlib.use("Agg")
+    import matplotlib.pyplot as plt
+
+    plt.rcParams.update(
+        {
+            "font.size": 10,
+            "axes.edgecolor": MUTED,
+            "axes.labelcolor": INK,
+            "xtick.color": INK,
+            "ytick.color": INK,
+            "axes.spines.top": False,
+            "axes.spines.right": False,
+        }
+    )
+    charts = []
+    by_name = {s["strategy"]: s for s in summary["overall"]["strategies"]}
+    names = [n for n in ORDER if n in by_name]
+    if names:
+        fig, ax = plt.subplots(figsize=(6.4, 4.2))
+        for name in names:
+            s = by_name[name]
+            x, y = s["mean_selection_ratio"] * 100, s["safety"] * 100
+            colour = ACCENT if name == "impacta" else INK if name == "run-all" else MUTED
+            ax.scatter([x], [y], s=60, color=colour, zorder=3)
+            ax.annotate(
+                STRATEGY_LABELS[name],
+                (x, y),
+                xytext=(6, -3),
+                textcoords="offset points",
+                color=colour,
+                fontsize=9,
+            )
+        ax.set_xlim(0, 110)
+        ax.set_ylim(0, 105)
+        ax.set_xlabel("Tests run per change (% of suite, mean)")
+        ax.set_ylabel("Injected bugs caught (%)")
+        ax.set_title("Fewer tests, same safety: the top-left corner is best", loc="left")
+        ax.grid(color="#e6e6e6", zorder=0)
+        fig.tight_layout()
+        name = "tradeoff.png"
+        fig.savefig(out_dir / name, dpi=160)
+        plt.close(fig)
+        charts.append(name)
+    return charts
+
+
+def write_report(summary: dict[str, Any], results_dir: Path) -> Path:
+    charts = render_charts(summary, results_dir)
+    path = results_dir / "REPORT.md"
+    path.write_text(render_markdown(summary, charts), encoding="utf-8")
+    return path
