@@ -30,6 +30,8 @@ class CoverageRunError(RuntimeError):
 class TestResult:
     """Outcome and total duration (setup, call and teardown) of one test."""
 
+    __test__ = False  # not a pytest test class, despite the name
+
     outcome: str
     duration: float
 
