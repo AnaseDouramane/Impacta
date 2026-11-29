@@ -1,0 +1,104 @@
+"""Fetch a repository and give it its own virtual environment."""
+
+from __future__ import annotations
+
+import hashlib
+import os
+import subprocess
+import sys
+from collections.abc import Sequence
+from dataclasses import dataclass
+from pathlib import Path
+
+from impacta_bench.manifest import RepoSpec
+
+IMPACTA_ROOT = Path(__file__).resolve().parents[2]
+
+
+class BenchError(RuntimeError):
+    """Raised when a benchmark step fails."""
+
+
+@dataclass(frozen=True)
+class RepoEnv:
+    """A checked-out repository and the interpreter that runs its tests."""
+
+    spec: RepoSpec
+    root: Path
+    python: Path
+    store_dir: str  # relative to root, but outside the working tree
+
+
+def run(command: Sequence[str | Path], cwd: Path | None = None) -> str:
+    """Run a command and return its output, raising ``BenchError`` on failure."""
+    result = subprocess.run(
+        [str(part) for part in command], cwd=cwd, capture_output=True, text=True, check=False
+    )
+    if result.returncode != 0:
+        raise BenchError(
+            f"{' '.join(map(str, command))} failed ({result.returncode}):\n"
+            f"{(result.stdout + result.stderr)[-3000:]}"
+        )
+    return result.stdout
+
+
+def git(root: Path, *args: str) -> str:
+    return run(["git", *args], cwd=root)
+
+
+def venv_python(venv: Path) -> Path:
+    return venv / ("Scripts/python.exe" if sys.platform == "win32" else "bin/python")
+
+
+def prepare(spec: RepoSpec, work_dir: Path) -> RepoEnv:
+    """Clone (or reuse) the repository at its pinned ref and install it in a venv."""
+    base = work_dir / spec.name
+    root = base / "repo"
+    if not (root / ".git").is_dir():
+        base.mkdir(parents=True, exist_ok=True)
+        run(["git", "clone", "--quiet", "--filter=blob:none", spec.url, root])
+    try:
+        git(root, "cat-file", "-e", f"{spec.ref}^{{commit}}")
+    except BenchError:
+        git(root, "fetch", "--quiet", "--filter=blob:none", "origin", spec.ref)
+    checkout(root, spec.ref)
+
+    venv = base / "venv"
+    python = venv_python(venv)
+    if not python.exists():
+        run(["uv", "venv", "--quiet", "--python", spec.python, venv])
+    fingerprint = _install_fingerprint(spec)
+    marker = base / "installed.txt"
+    if not marker.exists() or marker.read_text() != fingerprint:
+        packages: list[str | Path] = []
+        for package in spec.install:
+            packages.append(package)
+        run(
+            [
+                "uv",
+                "pip",
+                "install",
+                "--quiet",
+                "--python",
+                python,
+                "-e",
+                root,
+                "-e",
+                IMPACTA_ROOT,
+                *packages,
+            ]
+        )
+        marker.write_text(fingerprint)
+    return RepoEnv(spec=spec, root=root, python=python, store_dir="../impacta-store")
+
+
+def checkout(root: Path, commit: str) -> None:
+    """Switch the working tree to ``commit``, discarding any local change."""
+    git(root, "checkout", "--quiet", "--force", "--detach", commit)
+    git(root, "clean", "--quiet", "--force", "-d")
+
+
+def _install_fingerprint(spec: RepoSpec) -> str:
+    impacta_pyproject = (IMPACTA_ROOT / "pyproject.toml").read_bytes()
+    payload = repr((spec.ref, spec.install, spec.python, os.fspath(IMPACTA_ROOT))).encode()
+    return hashlib.sha256(payload + impacta_pyproject).hexdigest()
