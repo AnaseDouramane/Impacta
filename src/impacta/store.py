@@ -5,6 +5,7 @@ from __future__ import annotations
 import hashlib
 import sqlite3
 from collections import defaultdict
+from collections.abc import Mapping
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
@@ -15,12 +16,13 @@ from coverage.numbits import numbits_to_nums, nums_to_numbits, register_sqlite_f
 
 from impacta import __version__
 from impacta.config import Config
+from impacta.coverage import TestResult
 from impacta.git import GitError, run_git, working_tree_changes
 from impacta.log import event, get_logger
 
 logger = get_logger("store")
 
-SCHEMA_VERSION = 1
+SCHEMA_VERSION = 2
 MAP_FILENAME = "map.sqlite"
 
 _SCHEMA = """
@@ -39,9 +41,11 @@ CREATE TABLE IF NOT EXISTS file (
 
 -- One row per test, identified by its pytest node id.
 CREATE TABLE IF NOT EXISTS test (
-    id     INTEGER PRIMARY KEY,
-    nodeid TEXT NOT NULL UNIQUE,
-    path   TEXT NOT NULL
+    id       INTEGER PRIMARY KEY,
+    nodeid   TEXT NOT NULL UNIQUE,
+    path     TEXT NOT NULL,
+    duration REAL,
+    outcome  TEXT
 );
 
 -- Lines a test executes in a file, packed as coverage.py "numbits".
@@ -173,8 +177,18 @@ class CoverageMap:
         )
         return MapStats(tests=tests, files=files, rows=rows)
 
-    def replace_all(self, snapshot: CoverageSnapshot, root: Path) -> MapStats:
-        """Replace the whole map with the coverage of a full run."""
+    def replace_all(
+        self,
+        snapshot: CoverageSnapshot,
+        root: Path,
+        results: Mapping[str, TestResult] | None = None,
+    ) -> MapStats:
+        """Replace the whole map with the coverage and results of a full run.
+
+        Tests that ran but executed no project code still get a row, so the
+        map knows they exist.
+        """
+        results = results or {}
         with self.connection:
             for table in ("import_time", "coverage", "test", "file"):
                 self.connection.execute(f"DELETE FROM {table}")
@@ -184,13 +198,19 @@ class CoverageMap:
                     "INSERT INTO file (path, sha) VALUES (?, ?)", (path, file_sha(root / path))
                 )
                 file_ids[path] = int(cursor.lastrowid or 0)
-            for nodeid, per_file in sorted(snapshot.by_test.items()):
+            for nodeid in sorted(set(snapshot.by_test) | set(results)):
+                result = results.get(nodeid)
                 cursor = self.connection.execute(
-                    "INSERT INTO test (nodeid, path) VALUES (?, ?)",
-                    (nodeid, nodeid.split("::", 1)[0]),
+                    "INSERT INTO test (nodeid, path, duration, outcome) VALUES (?, ?, ?, ?)",
+                    (
+                        nodeid,
+                        nodeid.split("::", 1)[0],
+                        result.duration if result else None,
+                        result.outcome if result else None,
+                    ),
                 )
                 test_id = cursor.lastrowid
-                for path, lines in per_file.items():
+                for path, lines in snapshot.by_test.get(nodeid, {}).items():
                     self.connection.execute(
                         "INSERT INTO coverage (test_id, file_id, numbits) VALUES (?, ?, ?)",
                         (test_id, file_ids[path], nums_to_numbits(lines)),
@@ -223,6 +243,16 @@ class CoverageMap:
         """Content hash of every file, as it was when its coverage was recorded."""
         rows = self.connection.execute("SELECT path, sha FROM file ORDER BY path")
         return {str(path): str(sha) for path, sha in rows}
+
+    def test_results(self) -> dict[str, TestResult]:
+        """Last known outcome and duration of every test that has one."""
+        rows = self.connection.execute(
+            "SELECT nodeid, outcome, duration FROM test WHERE outcome IS NOT NULL ORDER BY nodeid"
+        )
+        return {
+            str(nodeid): TestResult(outcome=str(outcome), duration=float(duration or 0.0))
+            for nodeid, outcome, duration in rows
+        }
 
     def has_file(self, path: str) -> bool:
         row = self.connection.execute("SELECT 1 FROM file WHERE path = ?", (path,)).fetchone()

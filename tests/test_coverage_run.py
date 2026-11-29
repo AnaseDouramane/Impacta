@@ -4,7 +4,7 @@ import coverage
 import pytest
 
 from impacta.config import load_config
-from impacta.coverage import CoverageRunError, run_with_coverage
+from impacta.coverage import CoverageRunError, read_results, run_with_coverage
 
 
 def _contexts_by_line(data_file: Path, source_file: Path) -> dict[int, list[str]]:
@@ -48,3 +48,28 @@ def test_failing_tests_still_produce_data(sample_project: Path) -> None:
 def test_broken_invocation_raises(sample_project: Path) -> None:
     with pytest.raises(CoverageRunError):
         run_with_coverage(load_config(sample_project), pytest_args=["--no-such-option"])
+
+
+def test_records_outcome_and_duration_per_test(sample_project: Path) -> None:
+    test_file = sample_project / "tests/test_money.py"
+    test_file.write_text(test_file.read_text().replace("== 2000", "== 1"))
+    run = run_with_coverage(load_config(sample_project))
+    assert len(run.results) == 11
+    assert run.results["tests/test_money.py::test_to_cents_rounds"].outcome == "failed"
+    assert run.results["tests/test_money.py::test_format_price"].outcome == "passed"
+    assert all(result.duration >= 0 for result in run.results.values())
+
+
+def test_skipped_tests_are_reported(sample_project: Path) -> None:
+    (sample_project / "tests/test_skip.py").write_text(
+        "import pytest\n\n\n"
+        "@pytest.mark.skip(reason='later')\n"
+        "def test_later() -> None:\n"
+        "    pass\n"
+    )
+    run = run_with_coverage(load_config(sample_project), ["tests/test_skip.py"])
+    assert run.results["tests/test_skip.py::test_later"].outcome == "skipped"
+
+
+def test_read_results_tolerates_missing_file(tmp_path: Path) -> None:
+    assert read_results(tmp_path / "missing.json") == {}

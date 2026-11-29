@@ -73,6 +73,19 @@ def sample_snapshot(tmp_path_factory: pytest.TempPathFactory) -> tuple[Path, Cov
     return project, read_coverage_data(run.data_file, project)
 
 
+def test_results_are_stored_for_every_test(tmp_path: Path) -> None:
+    project = copy_sample_project(tmp_path / "sample_project")
+    (project / "tests/test_nothing.py").write_text("def test_nothing() -> None:\n    pass\n")
+    run = run_with_coverage(load_config(project))
+    with CoverageMap(tmp_path / "map.sqlite") as store:
+        stats = store.replace_all(read_coverage_data(run.data_file, project), project, run.results)
+        results = store.test_results()
+    # The new test runs no project code but is still known to the map.
+    assert stats.tests == 12
+    assert results["tests/test_nothing.py::test_nothing"].outcome == "passed"
+    assert results["tests/test_money.py::test_format_price"].duration >= 0
+
+
 def test_snapshot_groups_lines_by_test(sample_snapshot: tuple[Path, CoverageSnapshot]) -> None:
     _, snapshot = sample_snapshot
     assert len(snapshot.by_test) == 11
