@@ -42,3 +42,15 @@ def test_run_many_in_parallel(tiny_env: RepoEnv, tmp_path: Path) -> None:
     results.mkdir()
     paths = run_many([tiny_env.spec], work_dir, results, commits=1, mutants=1, seed=0, jobs=2)
     assert paths == [results / "calc.jsonl"]
+
+
+def test_commits_whose_tests_cannot_run_are_skipped(tiny_env: RepoEnv, tmp_path: Path) -> None:
+    from dataclasses import replace
+
+    spec = replace(tiny_env.spec, pytest_args=("--no-such-option",))
+    results = tmp_path / "results"
+    results.mkdir()
+    path = run_repo(spec, tiny_env.root.parent.parent, results, 1, 1, 0, log=lambda _: None)
+    (record,) = read_records(path)
+    assert record["type"] == "commit-skipped"
+    assert "pytest exited with code" in record["reason"]
