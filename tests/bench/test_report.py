@@ -1,0 +1,63 @@
+from pathlib import Path
+from typing import Any
+
+from impacta_bench.report import render_markdown, strategy_table, write_report
+
+
+def _strategy(name: str, safety: float, ratio: float) -> dict[str, Any]:
+    return {
+        "strategy": name,
+        "mutants": 10,
+        "caught": int(safety * 10),
+        "safety": safety,
+        "mean_selection_ratio": ratio,
+        "median_selection_ratio": ratio / 2,
+        "mean_time_ratio": ratio,
+        "full_suite_rate": 0.1,
+    }
+
+
+SECTION = {
+    "commits": 3,
+    "mutants": 12,
+    "killed": 10,
+    "survived": 2,
+    "timeout": 0,
+    "suite_tests": 500,
+    "strategies": [
+        _strategy("impacta", 1.0, 0.12),
+        _strategy("run-all", 1.0, 1.0),
+        _strategy("random", 0.4, 0.12),
+    ],
+}
+SUMMARY = {
+    "generated_at": "2026-11-29T20:00:00+00:00",
+    "impacta_version": "0.0.1",
+    "python": "3.13.0",
+    "overall": SECTION,
+    "repos": {
+        "click": {**SECTION, "ref": "08b803cf32ce" + "0" * 28},
+        "empty": {**SECTION, "killed": 0},
+    },
+}
+
+
+def test_strategy_table_orders_and_formats() -> None:
+    table = strategy_table(SECTION).splitlines()
+    assert table[2].startswith("| Impacta (coverage + imports) | 10/10 (100.0%) | 12.0% | 6.0%")
+    assert table[3].startswith("| Random, same size as Impacta | 4/10 (40.0%)")
+    assert table[4].startswith("| Run everything |")
+
+
+def test_markdown_mentions_every_repo() -> None:
+    text = render_markdown(SUMMARY, ["tradeoff.png"])
+    assert "### click" in text
+    assert "`08b803cf32ce`" in text
+    assert "No usable mutants" in text
+    assert "![tradeoff](tradeoff.png)" in text
+
+
+def test_write_report_draws_charts(tmp_path: Path) -> None:
+    path = write_report(SUMMARY, tmp_path)
+    assert path.read_text().startswith("# Impacta benchmark results")
+    assert (tmp_path / "tradeoff.png").stat().st_size > 1000

@@ -45,7 +45,13 @@ def main(argv: Sequence[str] | None = None) -> int:
         for path in paths:
             print(f"results: {path}")
         return 0
+    import json
+
+    from impacta_bench.report import write_report
     from impacta_bench.summary import write_summary
 
-    print(f"summary: {write_summary(args.results_dir)}")
+    summary_path = write_summary(args.results_dir)
+    print(f"summary: {summary_path}")
+    report = write_report(json.loads(summary_path.read_text()), args.results_dir)
+    print(f"report: {report}")
     return 0
