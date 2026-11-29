@@ -3,8 +3,18 @@ from pathlib import Path
 
 import pytest
 
+from helpers import copy_sample_project
 from impacta.config import load_config
-from impacta.store import MAP_FILENAME, SCHEMA_VERSION, CoverageMap, StoreError
+from impacta.coverage import run_with_coverage
+from impacta.store import (
+    MAP_FILENAME,
+    SCHEMA_VERSION,
+    CoverageMap,
+    CoverageSnapshot,
+    StoreError,
+    file_sha,
+    read_coverage_data,
+)
 
 
 def _tables(path: Path) -> set[str]:
@@ -53,3 +63,54 @@ def test_unopenable_path_raises(tmp_path: Path) -> None:
     directory.mkdir()
     with pytest.raises(StoreError):
         CoverageMap(directory)
+
+
+@pytest.fixture(scope="module")
+def sample_snapshot(tmp_path_factory: pytest.TempPathFactory) -> tuple[Path, CoverageSnapshot]:
+    """Coverage of the sample project's full suite, recorded once for this module."""
+    project = copy_sample_project(tmp_path_factory.mktemp("store") / "sample_project")
+    run = run_with_coverage(load_config(project))
+    return project, read_coverage_data(run.data_file, project)
+
+
+def test_snapshot_groups_lines_by_test(sample_snapshot: tuple[Path, CoverageSnapshot]) -> None:
+    _, snapshot = sample_snapshot
+    assert len(snapshot.by_test) == 11
+    money_test = snapshot.by_test["tests/test_money.py::test_format_price"]
+    assert set(money_test) == {"src/shop/money.py"}
+    assert money_test["src/shop/money.py"] == {6}
+
+
+def test_snapshot_separates_import_time_lines(
+    sample_snapshot: tuple[Path, CoverageSnapshot],
+) -> None:
+    _, snapshot = sample_snapshot
+    assert {1, 5} <= snapshot.import_time["src/shop/money.py"]
+    assert 2 not in snapshot.import_time["src/shop/money.py"]
+
+
+def test_snapshot_only_contains_source_files(
+    sample_snapshot: tuple[Path, CoverageSnapshot],
+) -> None:
+    _, snapshot = sample_snapshot
+    assert all(path.startswith("src/shop/") for path in snapshot.files)
+
+
+def test_replace_all_stores_everything(
+    tmp_path: Path, sample_snapshot: tuple[Path, CoverageSnapshot]
+) -> None:
+    project, snapshot = sample_snapshot
+    with CoverageMap(tmp_path / "map.sqlite") as store:
+        stats = store.replace_all(snapshot, project)
+        assert stats.tests == 11
+        assert stats.files == len(snapshot.files)
+        row = store.connection.execute(
+            "SELECT sha FROM file WHERE path = ?", ("src/shop/money.py",)
+        ).fetchone()
+        assert row[0] == file_sha(project / "src/shop/money.py")
+        # Replacing again does not duplicate anything.
+        assert store.replace_all(snapshot, project) == stats
+
+
+def test_file_sha_of_missing_file_is_empty(tmp_path: Path) -> None:
+    assert file_sha(tmp_path / "missing.py") == ""

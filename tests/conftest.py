@@ -1,13 +1,12 @@
 """Shared pytest fixtures."""
 
 import json
-import shutil
 from pathlib import Path
 from typing import Any
 
 import pytest
 
-from helpers import GitRepo
+from helpers import GitRepo, copy_sample_project
 
 FIXTURES_DIR = Path(__file__).parent / "fixtures"
 SAMPLE_PROJECT_DIR = FIXTURES_DIR / "sample_project"
@@ -22,13 +21,7 @@ def fixtures_dir() -> Path:
 @pytest.fixture
 def sample_project(tmp_path: Path) -> Path:
     """A fresh, writable copy of the sample project with a known dependency graph."""
-    destination = tmp_path / "sample_project"
-    shutil.copytree(
-        SAMPLE_PROJECT_DIR,
-        destination,
-        ignore=shutil.ignore_patterns("__pycache__", ".pytest_cache"),
-    )
-    return destination
+    return copy_sample_project(tmp_path / "sample_project")
 
 
 @pytest.fixture
