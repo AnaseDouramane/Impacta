@@ -55,13 +55,21 @@ def sample_commits(root: Path, spec: RepoSpec, count: int) -> list[SampledCommit
 
     Even spacing is deterministic and avoids clustering on one busy week.
     """
-    candidates = candidate_commits(root, spec)
-    if count <= 0 or not candidates:
-        return []
-    if count >= len(candidates):
-        return candidates
-    step = len(candidates) / count
-    return [candidates[int(index * step)] for index in range(count)]
+    return spread(candidate_commits(root, spec), count)[:count] if count > 0 else []
+
+
+def spread(items: list[SampledCommit], count: int) -> list[SampledCommit]:
+    """All items, the ``count`` evenly spaced ones first.
+
+    The rest follow in order, so a caller that has to skip some of the first
+    picks (no usable mutant, say) still gets a deterministic replacement.
+    """
+    if count >= len(items):
+        return list(items)
+    step = len(items) / count
+    first = [items[int(index * step)] for index in range(count)]
+    chosen = {commit.sha for commit in first}
+    return first + [item for item in items if item.sha not in chosen]
 
 
 def _in_paths(path: str, roots: tuple[str, ...]) -> bool:

@@ -1,0 +1,149 @@
+"""Run the benchmark over repositories, in parallel, resuming where it stopped."""
+
+from __future__ import annotations
+
+import json
+from collections.abc import Callable, Iterator
+from concurrent.futures import ProcessPoolExecutor, as_completed
+from dataclasses import asdict
+from pathlib import Path
+from typing import Any
+
+from impacta_bench.baselines import filename_match, random_same_size, run_all
+from impacta_bench.env import RepoEnv, checkout, prepare
+from impacta_bench.manifest import RepoSpec
+from impacta_bench.runner import (
+    build_parent_map,
+    commit_mutants,
+    ground_truth,
+    impacta_selection,
+    run_suite,
+)
+from impacta_bench.sampling import candidate_commits, spread
+
+MAX_SELECTED_KEPT = 200  # node ids kept per selection in the results, for analysis
+
+Log = Callable[[str], None]
+
+
+def results_path(results_dir: Path, spec: RepoSpec) -> Path:
+    return results_dir / f"{spec.name}.jsonl"
+
+
+def read_records(path: Path) -> Iterator[dict[str, Any]]:
+    """Records already written; a line cut short by a crash is ignored."""
+    if not path.exists():
+        return
+    for line in path.read_text(encoding="utf-8").splitlines():
+        try:
+            yield json.loads(line)
+        except ValueError:
+            continue
+
+
+def _append(path: Path, record: dict[str, Any]) -> None:
+    with path.open("a", encoding="utf-8") as handle:
+        handle.write(json.dumps(record, sort_keys=True) + "\n")
+        handle.flush()
+
+
+def run_repo(
+    spec: RepoSpec,
+    work_dir: Path,
+    results_dir: Path,
+    commits: int,
+    mutants: int,
+    seed: int,
+    log: Log = print,
+) -> Path:
+    """Benchmark one repository, appending one JSON record per mutant.
+
+    Re-running skips the commits and mutants already recorded, so an
+    interrupted run resumes where it stopped.
+    """
+    path = results_path(results_dir, spec)
+    previous = list(read_records(path))
+    finished = {r["commit"] for r in previous if r["type"] in ("commit-done", "commit-skipped")}
+    done_mutants = {(r["commit"], r["mutant"]["id"]) for r in previous if r["type"] == "mutant"}
+    produced = sum(1 for r in previous if r["type"] == "commit-done")
+
+    env = prepare(spec, work_dir)
+    candidates = candidate_commits(env.root, spec)
+    for commit in spread(candidates, commits):
+        if produced >= commits:
+            break
+        if commit.sha in finished:
+            continue
+        chosen = commit_mutants(env, commit, mutants, seed)
+        if not chosen:
+            _append(path, {"type": "commit-skipped", "commit": commit.sha, "reason": "no mutants"})
+            continue
+        log(f"[{spec.name}] {commit.sha[:10]} {commit.subject[:60]}")
+        build = build_parent_map(env, commit)
+        checkout(env.root, commit.sha)
+        baseline = run_suite(env)
+        for mutant in chosen:
+            if (commit.sha, mutant.id) in done_mutants:
+                continue
+            _append(path, _mutant_record(env, commit, mutant, build, baseline.failing))
+        _append(path, {"type": "commit-done", "commit": commit.sha})
+        produced += 1
+    checkout(env.root, spec.ref)
+    return path
+
+
+def _mutant_record(
+    env: RepoEnv, commit: Any, mutant: Any, build: Any, baseline_failures: set[str]
+) -> dict[str, Any]:
+    truth = ground_truth(env, commit, mutant, baseline_failures)
+    selections = []
+    if truth.status != "timeout":
+        impacta = impacta_selection(env, commit, truth)
+        selections = [
+            impacta,
+            impacta_selection(env, commit, truth, use_map=False),
+            filename_match(env, commit, truth),
+            random_same_size(impacta.selected_tests, truth, mutant.id),
+            run_all(truth),
+        ]
+    record: dict[str, Any] = {
+        "type": "mutant",
+        "repo": env.spec.name,
+        "commit": commit.sha,
+        "parent": commit.parent,
+        "subject": commit.subject,
+        "mutant": {**asdict(mutant), "id": mutant.id},
+        "status": truth.status,
+        "killers": sorted(truth.killers),
+        "suite_seconds": round(truth.suite.seconds, 3),
+        "map": {"tests": build.tests, "files": build.files, "seconds": round(build.seconds, 3)},
+        "selections": [],
+    }
+    for outcome in selections:
+        data = asdict(outcome)
+        data["selected"] = data["selected"][:MAX_SELECTED_KEPT]
+        record["selections"].append(data)
+    return record
+
+
+def run_many(
+    specs: list[RepoSpec],
+    work_dir: Path,
+    results_dir: Path,
+    commits: int,
+    mutants: int,
+    seed: int,
+    jobs: int = 1,
+) -> list[Path]:
+    """Benchmark several repositories, ``jobs`` at a time."""
+    if jobs <= 1:
+        return [run_repo(spec, work_dir, results_dir, commits, mutants, seed) for spec in specs]
+    paths = []
+    with ProcessPoolExecutor(max_workers=jobs) as pool:
+        futures = {
+            pool.submit(run_repo, spec, work_dir, results_dir, commits, mutants, seed): spec
+            for spec in specs
+        }
+        for future in as_completed(futures):
+            paths.append(future.result())
+    return sorted(paths)
