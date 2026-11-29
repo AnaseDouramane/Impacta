@@ -6,6 +6,18 @@ import shutil
 import subprocess
 from pathlib import Path
 
+SAMPLE_PROJECT_DIR = Path(__file__).parent / "fixtures" / "sample_project"
+
+
+def copy_sample_project(destination: Path) -> Path:
+    """Copy the sample project to ``destination`` and return it."""
+    shutil.copytree(
+        SAMPLE_PROJECT_DIR,
+        destination,
+        ignore=shutil.ignore_patterns("__pycache__", ".pytest_cache", ".impacta"),
+    )
+    return destination
+
 
 class GitRepo:
     """A throwaway git repository for tests."""

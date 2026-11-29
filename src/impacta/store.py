@@ -2,11 +2,15 @@
 
 from __future__ import annotations
 
+import hashlib
 import sqlite3
+from collections import defaultdict
+from dataclasses import dataclass
 from pathlib import Path
 from types import TracebackType
 
-from coverage.numbits import register_sqlite_functions
+import coverage
+from coverage.numbits import nums_to_numbits, register_sqlite_functions
 
 from impacta.config import Config
 from impacta.log import event, get_logger
@@ -59,6 +63,59 @@ class StoreError(RuntimeError):
     """Raised when the coverage map cannot be read or written."""
 
 
+@dataclass(frozen=True)
+class MapStats:
+    """Size of the coverage map."""
+
+    tests: int
+    files: int
+    rows: int
+
+
+@dataclass
+class CoverageSnapshot:
+    """Coverage read from one run, with paths relative to the project root."""
+
+    by_test: dict[str, dict[str, set[int]]]
+    import_time: dict[str, set[int]]
+
+    @property
+    def files(self) -> set[str]:
+        files = set(self.import_time)
+        for per_file in self.by_test.values():
+            files.update(per_file)
+        return files
+
+
+def read_coverage_data(data_file: Path, root: Path) -> CoverageSnapshot:
+    """Read a coverage.py data file and group executed lines by test and file."""
+    data = coverage.CoverageData(basename=str(data_file))
+    data.read()
+    by_test: dict[str, dict[str, set[int]]] = defaultdict(dict)
+    import_time: dict[str, set[int]] = {}
+    root = root.resolve()
+    for measured in data.measured_files():
+        path = Path(measured).resolve()
+        if not path.is_relative_to(root):
+            continue
+        relative = path.relative_to(root).as_posix()
+        for line, contexts in data.contexts_by_lineno(measured).items():
+            for context in contexts:
+                if context:
+                    by_test[context].setdefault(relative, set()).add(line)
+                else:
+                    import_time.setdefault(relative, set()).add(line)
+    return CoverageSnapshot(by_test=dict(by_test), import_time=import_time)
+
+
+def file_sha(path: Path) -> str:
+    """SHA-256 of a file's content, or an empty string if it cannot be read."""
+    try:
+        return hashlib.sha256(path.read_bytes()).hexdigest()
+    except OSError:
+        return ""
+
+
 class CoverageMap:
     """Read and write the coverage map stored in a SQLite file."""
 
@@ -105,6 +162,42 @@ class CoverageMap:
 
     def is_empty(self) -> bool:
         return self.connection.execute("SELECT 1 FROM test LIMIT 1").fetchone() is None
+
+    def stats(self) -> MapStats:
+        tests, files, rows = (
+            self.connection.execute(f"SELECT COUNT(*) FROM {table}").fetchone()[0]
+            for table in ("test", "file", "coverage")
+        )
+        return MapStats(tests=tests, files=files, rows=rows)
+
+    def replace_all(self, snapshot: CoverageSnapshot, root: Path) -> MapStats:
+        """Replace the whole map with the coverage of a full run."""
+        with self.connection:
+            for table in ("import_time", "coverage", "test", "file"):
+                self.connection.execute(f"DELETE FROM {table}")
+            file_ids: dict[str, int] = {}
+            for path in sorted(snapshot.files):
+                cursor = self.connection.execute(
+                    "INSERT INTO file (path, sha) VALUES (?, ?)", (path, file_sha(root / path))
+                )
+                file_ids[path] = int(cursor.lastrowid or 0)
+            for nodeid, per_file in sorted(snapshot.by_test.items()):
+                cursor = self.connection.execute(
+                    "INSERT INTO test (nodeid, path) VALUES (?, ?)",
+                    (nodeid, nodeid.split("::", 1)[0]),
+                )
+                test_id = cursor.lastrowid
+                for path, lines in per_file.items():
+                    self.connection.execute(
+                        "INSERT INTO coverage (test_id, file_id, numbits) VALUES (?, ?, ?)",
+                        (test_id, file_ids[path], nums_to_numbits(lines)),
+                    )
+            for path, lines in snapshot.import_time.items():
+                self.connection.execute(
+                    "INSERT INTO import_time (file_id, numbits) VALUES (?, ?)",
+                    (file_ids[path], nums_to_numbits(lines)),
+                )
+        return self.stats()
 
     def clear(self) -> None:
         """Remove all recorded coverage, keeping the schema."""
