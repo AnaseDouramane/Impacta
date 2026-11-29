@@ -10,6 +10,8 @@ from collections.abc import Sequence
 from dataclasses import dataclass
 from pathlib import Path
 
+import coverage
+
 from impacta.config import Config
 from impacta.coverage_plugin import ENV_DATA_FILE, ENV_REPORT, ENV_SOURCES
 from impacta.log import event, get_logger
@@ -43,15 +45,31 @@ class CoverageRun:
 
 
 def read_results(path: Path) -> dict[str, TestResult]:
-    """Read the per-test results written by the pytest plugin."""
-    try:
-        raw = json.loads(path.read_text(encoding="utf-8"))
-    except (OSError, ValueError):
-        return {}
-    return {
-        nodeid: TestResult(outcome=str(item["outcome"]), duration=float(item["duration"]))
-        for nodeid, item in raw.items()
-    }
+    """Read the per-test results written by the pytest plugin.
+
+    ``path`` is the base name; each pytest process writes ``<path>.<pid>``.
+    """
+    results: dict[str, TestResult] = {}
+    for part in sorted(path.parent.glob(f"{path.name}.*")):
+        try:
+            raw = json.loads(part.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            continue
+        for nodeid, item in raw.items():
+            results[nodeid] = TestResult(
+                outcome=str(item["outcome"]), duration=float(item["duration"])
+            )
+    return results
+
+
+def combine_data(work_dir: Path, data_file: Path) -> None:
+    """Merge the per-process coverage files written during a run into ``data_file``."""
+    parts = [str(part) for part in work_dir.glob(f"{data_file.name}.*")]
+    if not parts:
+        return
+    combined = coverage.Coverage(data_file=str(data_file), config_file=False)
+    combined.combine(parts, keep=False)
+    combined.save()
 
 
 def run_with_coverage(
@@ -64,7 +82,7 @@ def run_with_coverage(
     """Run pytest on ``tests`` (all tests when empty) and record per-test coverage."""
     work_dir = config.store_path / "coverage"
     work_dir.mkdir(parents=True, exist_ok=True)
-    for stale in [*work_dir.glob(".coverage*"), *work_dir.glob("results*.json")]:
+    for stale in [*work_dir.glob(".coverage*"), *work_dir.glob("results.json*")]:
         stale.unlink()
     data_file = work_dir / ".coverage"
     report_file = work_dir / "results.json"
@@ -91,6 +109,7 @@ def run_with_coverage(
     output = result.stdout + result.stderr
     if result.returncode not in _USABLE_EXIT_CODES:
         raise CoverageRunError(f"pytest exited with code {result.returncode}:\n{output[-2000:]}")
+    combine_data(work_dir, data_file)
     return CoverageRun(
         data_file=data_file,
         returncode=result.returncode,
