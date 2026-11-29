@@ -22,8 +22,9 @@ from impacta.log import event, get_logger
 
 logger = get_logger("store")
 
-SCHEMA_VERSION = 3
+SCHEMA_VERSION = 4
 MAP_FILENAME = "map.sqlite"
+HISTORY_RUNS = 200
 
 _SCHEMA = """
 CREATE TABLE IF NOT EXISTS meta (
@@ -59,6 +60,24 @@ CREATE TABLE IF NOT EXISTS coverage (
     PRIMARY KEY (test_id, file_id)
 );
 
+-- Every test run Impacta records, and the outcome of each test in it.
+-- state identifies the exact code that ran: the commit plus any local changes.
+CREATE TABLE IF NOT EXISTS run (
+    id         INTEGER PRIMARY KEY,
+    state      TEXT NOT NULL,
+    started_at TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS result (
+    run_id   INTEGER NOT NULL REFERENCES run (id) ON DELETE CASCADE,
+    nodeid   TEXT NOT NULL,
+    outcome  TEXT NOT NULL,
+    duration REAL NOT NULL,
+    PRIMARY KEY (run_id, nodeid)
+);
+
+CREATE INDEX IF NOT EXISTS result_by_test ON result (nodeid);
+
 -- Selection looks coverage up by file, so index that direction too.
 CREATE INDEX IF NOT EXISTS coverage_by_file ON coverage (file_id);
 
@@ -69,7 +88,7 @@ CREATE TABLE IF NOT EXISTS import_time (
 );
 """
 
-_TABLES = ("import_time", "coverage", "test", "file", "meta")
+_TABLES = ("result", "run", "import_time", "coverage", "test", "file", "meta")
 
 
 class StoreError(RuntimeError):
@@ -339,6 +358,37 @@ class CoverageMap:
             str(nodeid): TestResult(outcome=str(outcome), duration=float(duration or 0.0))
             for nodeid, outcome, duration in rows
         }
+
+    def record_run(self, state: str, results: Mapping[str, TestResult]) -> int:
+        """Keep the outcome of every test in a run, for flakiness detection."""
+        with self.connection:
+            cursor = self.connection.execute(
+                "INSERT INTO run (state, started_at) VALUES (?, ?)",
+                (state, datetime.now(UTC).isoformat(timespec="seconds")),
+            )
+            run_id = int(cursor.lastrowid or 0)
+            self.connection.executemany(
+                "INSERT INTO result (run_id, nodeid, outcome, duration) VALUES (?, ?, ?, ?)",
+                (
+                    (run_id, nodeid, result.outcome, result.duration)
+                    for nodeid, result in results.items()
+                ),
+            )
+            # Keep the history bounded.
+            self.connection.execute(
+                "DELETE FROM run WHERE id NOT IN (SELECT id FROM run ORDER BY id DESC LIMIT ?)",
+                (HISTORY_RUNS,),
+            )
+        return run_id
+
+    def flaky_tests(self) -> set[str]:
+        """Tests that both passed and failed on exactly the same code."""
+        rows = self.connection.execute(
+            "SELECT result.nodeid FROM result JOIN run ON run.id = result.run_id "
+            "WHERE result.outcome IN ('passed', 'failed') "
+            "GROUP BY result.nodeid, run.state HAVING COUNT(DISTINCT result.outcome) > 1"
+        )
+        return {str(row[0]) for row in rows}
 
     def has_file(self, path: str) -> bool:
         row = self.connection.execute("SELECT 1 FROM file WHERE path = ?", (path,)).fetchone()

@@ -40,6 +40,7 @@ class EngineSelection:
     fallback_files: dict[str, str] = field(default_factory=dict)
     ignored_files: list[str] = field(default_factory=list)
     full_suite_reasons: list[str] = field(default_factory=list)
+    flaky_tests: list[str] = field(default_factory=list)
 
     @property
     def nodeids(self) -> list[str]:
@@ -68,6 +69,7 @@ class EngineSelection:
             "unmapped_files": self.unmapped_files,
             "fallback_files": self.fallback_files,
             "ignored_files": self.ignored_files,
+            "flaky_tests": self.flaky_tests,
             "tests": [{"nodeid": t.path, "reasons": list(t.reasons)} for t in self.tests],
         }
 
@@ -130,15 +132,21 @@ def select(config: Config, base: str = "HEAD", *, use_map: bool = True) -> Engin
         cache.save()
     selection.changed_files = sorted({change.path for change in changes})
     _apply_rules(selection, changes, config)
-    selection.tests = order_tests(selection.tests, _known_results(config))
+    results, flaky = _history(config)
+    selection.tests = order_tests(selection.tests, results)
+    selection.flaky_tests = [
+        test.path
+        for test in selection.tests
+        if test.path in flaky or any(n.startswith(f"{test.path}::") for n in flaky)
+    ]
     return selection
 
 
-def _known_results(config: Config) -> dict[str, TestResult]:
+def _history(config: Config) -> tuple[dict[str, TestResult], set[str]]:
     if not (config.store_path / MAP_FILENAME).is_file():
-        return {}
+        return {}, set()
     with CoverageMap.open(config) as store:
-        return store.test_results()
+        return store.test_results(), store.flaky_tests()
 
 
 def is_ignored(path: str, patterns: tuple[str, ...]) -> bool:

@@ -19,7 +19,7 @@ from impacta.coverage import CoverageRunError, run_with_coverage
 from impacta.discovery import discover_modules, module_for_path
 from impacta.engine import EngineSelection
 from impacta.engine import select as select_affected
-from impacta.git import ChangedFile, GitError
+from impacta.git import ChangedFile, GitError, code_state
 from impacta.graph import DependencyGraph
 from impacta.log import configure_logging
 from impacta.select import select_tests
@@ -178,6 +178,7 @@ def map_build(
             read_coverage_data(run.data_file, config.root), config.root, run.results
         )
         store.stamp(config.root)
+        store.record_run(code_state(config.root), run.results)
     failed = sum(result.outcome == "failed" for result in run.results.values())
     elapsed = time.perf_counter() - started
     console.print(
@@ -272,8 +273,10 @@ def _print_selection(selection: EngineSelection) -> None:
         console.print("No tests affected.")
     else:
         console.print(f"[bold]{len(selection.tests)}[/bold] test(s) to run:")
+        flaky = set(selection.flaky_tests)
         for test in selection.tests:
-            console.print(f"  {test.path}  [dim]{'; '.join(test.reasons)}[/dim]")
+            marker = " [yellow](flaky)[/yellow]" if test.path in flaky else ""
+            console.print(f"  {test.path}{marker}  [dim]{'; '.join(test.reasons)}[/dim]")
     if selection.unmapped_files:
         console.print(
             f"[dim]Not traced (no Python imports): {', '.join(selection.unmapped_files)}[/dim]"
@@ -317,4 +320,5 @@ def run(
             store.stamp(config.root)
         else:
             store.update(snapshot, config.root, result.results)
+        store.record_run(code_state(config.root), result.results)
     raise typer.Exit(0 if result.returncode in (0, 5) else result.returncode)

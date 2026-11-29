@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import re
 import subprocess
 from dataclasses import dataclass, field
@@ -159,3 +160,25 @@ def _diff_path(raw: str, prefix: str) -> str | None:
     if raw.startswith('"') and raw.endswith('"'):
         raw = raw[1:-1].encode("latin-1", "backslashreplace").decode("unicode_escape")
     return raw[len(prefix) :] if raw.startswith(prefix) else raw
+
+
+def code_state(root: Path) -> str:
+    """Identify the exact code in the working tree: commit plus local changes.
+
+    Two runs with the same state ran the same code, so a test that passed in
+    one and failed in the other is flaky.
+    """
+    digest = hashlib.sha256()
+    try:
+        digest.update(run_git(root, "rev-parse", "HEAD").encode())
+        digest.update(run_git(root, "diff", "HEAD", "--binary", "--no-ext-diff").encode())
+        untracked = run_git(root, "ls-files", "--others", "--exclude-standard", "-z")
+    except GitError:
+        return ""
+    for path in sorted(filter(None, untracked.split("\0"))):
+        digest.update(path.encode())
+        try:
+            digest.update((root / path).read_bytes())
+        except OSError:
+            continue
+    return digest.hexdigest()

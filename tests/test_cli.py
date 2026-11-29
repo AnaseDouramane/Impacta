@@ -153,7 +153,9 @@ def test_select_command_bad_base(git_repo: GitRepo) -> None:
 
 def test_run_command_runs_affected_tests_and_updates_map(git_repo: GitRepo) -> None:
     repo = sample_repo_with_map(git_repo)
-    edit_line(repo.root / "src/shop/discounts.py", 9, "    return max(0, cents - to_cents(amount) - 0)")
+    edit_line(
+        repo.root / "src/shop/discounts.py", 9, "    return max(0, cents - to_cents(amount) - 0)"
+    )
     result = runner.invoke(app, ["run", "--project", str(repo.root)])
     assert result.exit_code == 0, result.output
     assert "Running 1 test(s)" in result.output
