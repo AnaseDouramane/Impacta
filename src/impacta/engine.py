@@ -7,7 +7,7 @@ from pathlib import Path
 
 from impacta.cache import ImportCache
 from impacta.config import Config
-from impacta.discovery import discover_modules, module_for_path
+from impacta.discovery import discover_modules, discover_test_files, module_for_path
 from impacta.git import (
     ChangedFile,
     FileLineChanges,
@@ -17,6 +17,7 @@ from impacta.git import (
     working_tree_changes,
 )
 from impacta.graph import DependencyGraph
+from impacta.rules import conftest_scopes, full_suite_reasons, is_in_scope
 from impacta.select import SelectedTest
 from impacta.selectors import CoverageSelector, SelectionContext, SelectorResult, StaticSelector
 from impacta.status import map_status
@@ -117,7 +118,28 @@ def select(config: Config, base: str = "HEAD", *, use_map: bool = True) -> Engin
             store.close()
         cache.save()
     selection.changed_files = sorted({change.path for change in changes})
+    _apply_rules(selection, changes, config)
     return selection
+
+
+def _apply_rules(selection: EngineSelection, changes: list[ChangedFile], config: Config) -> None:
+    """Widen the selection for changes the strategies cannot trace."""
+    selection.full_suite_reasons.extend(full_suite_reasons(changes))
+    scopes = conftest_scopes(changes)
+    if not scopes:
+        return
+    selected = {test.path: list(test.reasons) for test in selection.tests}
+    for test_file in discover_test_files(config.root, config.test_paths):
+        path = str(test_file)
+        for directory, conftest in sorted(scopes.items()):
+            if is_in_scope(path, directory):
+                kept = [n for n in selected if n.split("::", 1)[0] == path and n != path]
+                reasons = [r for n in kept for r in selected.pop(n)]
+                selected.setdefault(path, []).extend([*reasons, f"{conftest} changed"])
+    selection.tests = [
+        SelectedTest(path=nodeid, reasons=tuple(dict.fromkeys(why)))
+        for nodeid, why in sorted(selected.items())
+    ]
 
 
 def _open_usable_map(config: Config) -> CoverageMap | None:
