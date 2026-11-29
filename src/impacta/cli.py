@@ -2,7 +2,10 @@
 
 import difflib
 import json
+import sys
+import time
 from collections.abc import Mapping, Sequence
+from dataclasses import asdict
 from pathlib import Path, PurePosixPath
 from typing import Annotated
 
@@ -12,11 +15,14 @@ from rich.console import Console
 from impacta import __version__
 from impacta.cache import ImportCache
 from impacta.config import Config, ConfigError, load_config
+from impacta.coverage import CoverageRunError, run_with_coverage
 from impacta.discovery import discover_modules, module_for_path
 from impacta.git import ChangedFile
 from impacta.graph import DependencyGraph
 from impacta.log import configure_logging
 from impacta.select import select_tests
+from impacta.status import map_status
+from impacta.store import CoverageMap, read_coverage_data
 
 app = typer.Typer(
     name="impacta",
@@ -24,6 +30,21 @@ app = typer.Typer(
     no_args_is_help=True,
     add_completion=False,
 )
+
+
+map_app = typer.Typer(help="Build and inspect the coverage map.", no_args_is_help=True)
+app.add_typer(map_app, name="map")
+
+ProjectOption = Annotated[
+    Path, typer.Option("--project", "-p", help="Project directory.", show_default=False)
+]
+
+
+def _load(project: Path) -> Config:
+    try:
+        return load_config(project)
+    except ConfigError as exc:
+        raise typer.BadParameter(str(exc)) from exc
 
 
 def _version_callback(value: bool) -> None:
@@ -60,16 +81,11 @@ def main(
 @app.command()
 def graph(
     target: Annotated[str, typer.Argument(help="Module name (shop.money) or file path.")],
-    project: Annotated[
-        Path, typer.Option("--project", "-p", help="Project directory.", show_default=False)
-    ] = Path(),
+    project: ProjectOption = Path(),
     as_json: Annotated[bool, typer.Option("--json", help="Print machine-readable JSON.")] = False,
 ) -> None:
     """Show what a module imports, what depends on it and which tests reach it."""
-    try:
-        config = load_config(project)
-    except ConfigError as exc:
-        raise typer.BadParameter(str(exc)) from exc
+    config = _load(project)
     cache = ImportCache(config.store_path / "imports.json")
     dependency_graph = DependencyGraph.build(
         config.root, discover_modules(config.root, config.source_paths), cache.parse
@@ -131,3 +147,75 @@ def _print_report(report: Mapping[str, Sequence[str]]) -> None:
         if not items:
             console.print("  [dim]none[/dim]")
         console.print()
+
+
+@map_app.command(
+    "build", context_settings={"allow_extra_args": True, "ignore_unknown_options": True}
+)
+def map_build(
+    ctx: typer.Context,
+    project: ProjectOption = Path(),
+    python: Annotated[
+        str, typer.Option(help="Python interpreter that runs the tests.", show_default=False)
+    ] = sys.executable,
+) -> None:
+    """Run the whole test suite and record which lines each test executes.
+
+    Extra arguments are passed to pytest, e.g. ``impacta map build -- -n 4``.
+    """
+    config = _load(project)
+    console = Console(highlight=False)
+    started = time.perf_counter()
+    try:
+        run = run_with_coverage(config, python=python, pytest_args=ctx.args)
+    except CoverageRunError as exc:
+        console.print(f"[red]Could not run the tests.[/red]\n{exc}")
+        raise typer.Exit(1) from exc
+    with CoverageMap.open(config) as store:
+        stats = store.replace_all(
+            read_coverage_data(run.data_file, config.root), config.root, run.results
+        )
+        store.stamp(config.root)
+    failed = sum(result.outcome == "failed" for result in run.results.values())
+    elapsed = time.perf_counter() - started
+    console.print(
+        f"Coverage map built: [bold]{stats.tests}[/bold] tests, "
+        f"[bold]{stats.files}[/bold] files in {elapsed:.1f}s."
+    )
+    if failed:
+        console.print(
+            f"[yellow]{failed} test(s) failed; their coverage is still recorded.[/yellow]"
+        )
+
+
+@map_app.command("status")
+def map_status_command(
+    project: ProjectOption = Path(),
+    as_json: Annotated[bool, typer.Option("--json", help="Print machine-readable JSON.")] = False,
+) -> None:
+    """Show how fresh the coverage map is."""
+    config = _load(project)
+    with CoverageMap.open(config) as store:
+        status = map_status(store, config.root)
+    if as_json:
+        typer.echo(json.dumps({**asdict(status), "usable": status.usable}, indent=2))
+        return
+    console = Console(highlight=False)
+    if not status.exists:
+        console.print("No coverage map yet. Run [bold]impacta map build[/bold].")
+        raise typer.Exit(1)
+    commit = (status.commit or "unknown")[:12]
+    console.print(f"Map: {status.tests} tests, {status.files} files, built {status.built_at}")
+    if status.diverged:
+        console.print(f"[red]Built on {commit}, which is not in the current history.[/red]")
+    elif status.commits_behind is not None:
+        console.print(f"Built on {commit}, {status.commits_behind} commit(s) behind HEAD.")
+    for title, items in (
+        ("Changed since the map was built", status.modified_files),
+        ("Deleted since the map was built", status.missing_files),
+        ("Stale after partial runs", status.stale_files),
+    ):
+        if items:
+            console.print(f"{title} ({len(items)}): {', '.join(items[:10])}")
+    verdict = "[green]usable[/green]" if status.usable else "[red]rebuild recommended[/red]"
+    console.print(f"Line-level selection: {verdict}")
