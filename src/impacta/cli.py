@@ -280,3 +280,41 @@ def _print_selection(selection: EngineSelection) -> None:
         )
     if selection.ignored_files:
         console.print(f"[dim]Ignored by config: {', '.join(selection.ignored_files)}[/dim]")
+
+
+@app.command(context_settings={"allow_extra_args": True, "ignore_unknown_options": True})
+def run(
+    ctx: typer.Context,
+    project: ProjectOption = Path(),
+    base: BaseOption = "HEAD",
+    python: Annotated[
+        str, typer.Option(help="Python interpreter that runs the tests.", show_default=False)
+    ] = sys.executable,
+) -> None:
+    """Run the affected tests and keep the coverage map up to date.
+
+    Extra arguments are passed to pytest, e.g. ``impacta run -- -x``.
+    """
+    config = _load(project)
+    console = Console(highlight=False, soft_wrap=True)
+    selection = _select_or_exit(config, base)
+    if not selection.needs_full_suite and not selection.tests:
+        console.print(f"No tests affected by changes since {base}.")
+        return
+    tests = [] if selection.needs_full_suite else selection.nodeids
+    label = "the full suite" if selection.needs_full_suite else f"{len(tests)} test(s)"
+    console.print(f"Running {label} ({selection.strategy}, base {base})")
+    try:
+        result = run_with_coverage(config, tests, python=python, pytest_args=ctx.args)
+    except CoverageRunError as exc:
+        console.print(f"[red]Could not run the tests.[/red]\n{exc}")
+        raise typer.Exit(2) from exc
+    typer.echo(result.output.rstrip())
+    snapshot = read_coverage_data(result.data_file, config.root)
+    with CoverageMap.open(config) as store:
+        if selection.needs_full_suite:
+            store.replace_all(snapshot, config.root, result.results)
+            store.stamp(config.root)
+        else:
+            store.update(snapshot, config.root, result.results)
+    raise typer.Exit(0 if result.returncode in (0, 5) else result.returncode)

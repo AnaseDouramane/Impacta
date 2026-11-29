@@ -149,3 +149,40 @@ def test_select_command_bad_base(git_repo: GitRepo) -> None:
     repo = sample_repo_with_map(git_repo)
     result = runner.invoke(app, ["select", "--project", str(repo.root), "--base", "nope"])
     assert result.exit_code == 2
+
+
+def test_run_command_runs_affected_tests_and_updates_map(git_repo: GitRepo) -> None:
+    repo = sample_repo_with_map(git_repo)
+    edit_line(repo.root / "src/shop/discounts.py", 9, "    return max(0, cents - to_cents(amount) - 0)")
+    result = runner.invoke(app, ["run", "--project", str(repo.root)])
+    assert result.exit_code == 0, result.output
+    assert "Running 1 test(s)" in result.output
+    assert "1 passed" in result.output
+    status = json.loads(
+        runner.invoke(app, ["map", "status", "--project", str(repo.root), "--json"]).output
+    )
+    assert status["stale_files"] == ["src/shop/discounts.py"]
+
+
+def test_run_command_propagates_failures(git_repo: GitRepo) -> None:
+    repo = sample_repo_with_map(git_repo)
+    edit_line(repo.root / "src/shop/money.py", 2, "    return 0")
+    result = runner.invoke(app, ["run", "--project", str(repo.root), "--", "-x"])
+    assert result.exit_code == 1
+    assert "failed" in result.output
+
+
+def test_run_command_with_nothing_to_do(git_repo: GitRepo) -> None:
+    repo = sample_repo_with_map(git_repo)
+    result = runner.invoke(app, ["run", "--project", str(repo.root)])
+    assert result.exit_code == 0
+    assert "No tests affected" in result.output
+
+
+def test_run_command_full_suite_rebuilds_map(git_repo: GitRepo) -> None:
+    repo = sample_repo_with_map(git_repo)
+    repo.write("requirements.txt", "requests\n")
+    result = runner.invoke(app, ["run", "--project", str(repo.root)])
+    assert result.exit_code == 0, result.output
+    assert "Running the full suite" in result.output
+    assert "11 passed" in result.output
