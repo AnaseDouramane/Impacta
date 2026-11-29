@@ -221,28 +221,41 @@ def _changes_since_map(
     """Changed files and lines, with line numbers in the map's numbering.
 
     The diff from the map's commit to the working tree gives lines in the
-    numbering the map recorded. When ``base`` is older than the map, the
-    changes between ``base`` and the map's commit are also included: they
-    are already part of the map's version of each file, so their *new* line
-    numbers are the ones to look up.
+    numbering the map recorded.
+
+    - When the map is as old as ``base`` or older, only the files changed since
+      ``base`` matter; their lines come from the diff since the map, which
+      may include a few earlier edits to the same file (a safe superset).
+    - When ``base`` is older than the map, the changes between ``base`` and
+      the map's commit matter too. They are already part of the map's version
+      of each file, so their *new* line numbers are the ones to look up.
     """
-    line_changes = changed_lines(root, map_commit)
+    since_map = changed_lines(root, map_commit)
+    if not _is_strict_ancestor(root, base, map_commit):
+        wanted = {change.path for change in changes} | {
+            change.old_path for change in changes if change.old_path
+        }
+        line_changes = [
+            change for change in since_map if change.old_path in wanted or change.new_path in wanted
+        ]
+        return changes, line_changes
+
+    line_changes = list(since_map)
     files = {change.path: change for change in changes}
     for change in working_tree_changes(root, map_commit):
         files.setdefault(change.path, change)
-    if _is_strict_ancestor(root, base, map_commit):
-        for earlier in changed_lines(root, base, map_commit):
-            if earlier.new_path is None:
-                line_changes.append(earlier)
-                continue
-            line_changes.append(
-                FileLineChanges(
-                    old_path=earlier.new_path,
-                    new_path=earlier.new_path,
-                    old_lines=set(earlier.new_lines),
-                    new_lines=set(earlier.new_lines),
-                )
+    for earlier in changed_lines(root, base, map_commit):
+        if earlier.new_path is None:
+            line_changes.append(earlier)
+            continue
+        line_changes.append(
+            FileLineChanges(
+                old_path=earlier.new_path,
+                new_path=earlier.new_path,
+                old_lines=set(earlier.new_lines),
+                new_lines=set(earlier.new_lines),
             )
+        )
     return sorted(files.values(), key=lambda c: c.path), line_changes
 
 
