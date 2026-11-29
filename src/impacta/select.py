@@ -1,22 +1,22 @@
-"""Select the tests affected by a set of changed files."""
+"""Select the tests affected by a set of changed files, from the import graph."""
 
 from __future__ import annotations
 
 from collections.abc import Iterable
 from dataclasses import dataclass, field
-from pathlib import Path, PurePosixPath
 
 from impacta.cache import ImportCache
 from impacta.config import Config
-from impacta.discovery import discover_modules, discover_test_files, is_test_file, module_for_path
+from impacta.discovery import discover_modules
 from impacta.git import ChangedFile
-from impacta.graph import DependencyGraph, Parser, resolve_import
+from impacta.graph import DependencyGraph, Parser
 from impacta.imports import parse_file
+from impacta.selectors import SelectionContext, StaticSelector
 
 
 @dataclass(frozen=True)
 class SelectedTest:
-    """A test file to run and why it was chosen."""
+    """A test to run and why it was chosen."""
 
     path: str
     reasons: tuple[str, ...]
@@ -41,17 +41,6 @@ class Selection:
         return bool(self.full_suite_reasons)
 
 
-def reach_of_test_file(
-    root: Path, test_file: PurePosixPath, graph: DependencyGraph, parse: Parser = parse_file
-) -> set[str]:
-    """Project modules that run when ``test_file`` is imported."""
-    current = ".".join(test_file.with_suffix("").parts)
-    direct: set[str] = set()
-    for statement in parse(root / test_file):
-        direct |= resolve_import(statement, current, graph.modules)
-    return graph.reachable_from(direct)
-
-
 def select_tests(
     config: Config,
     changes: Iterable[ChangedFile],
@@ -60,47 +49,23 @@ def select_tests(
     use_cache: bool = True,
 ) -> Selection:
     """Choose the test files that depend, directly or not, on the changed files."""
-    root = config.root
     cache = ImportCache(config.store_path / "imports.json") if use_cache else None
     parse: Parser = cache.parse if cache is not None else parse_file
     if graph is None:
-        graph = DependencyGraph.build(root, discover_modules(root, config.source_paths), parse)
-    test_files = discover_test_files(root, config.test_paths)
-    test_file_names = {str(path) for path in test_files}
-
-    selection = Selection()
-    changed_tests: set[str] = set()
-    for change in changes:
-        if change.path in test_file_names:
-            changed_tests.add(change.path)
-            continue
-        module = module_for_path(change.path, config.source_paths)
-        if module is not None and module in graph.modules:
-            selection.changed_modules.add(module)
-        elif is_test_file(PurePosixPath(change.path)) and change.status == "deleted":
-            continue
-        else:
-            selection.unmapped_files.append(change.path)
-        if change.status in ("deleted", "renamed"):
-            gone = change.old_path if change.status == "renamed" else change.path
-            gone_module = module_for_path(gone or "", config.source_paths)
-            if gone_module is not None:
-                selection.full_suite_reasons.append(
-                    f"module {gone_module} was removed; its importers cannot be traced yet"
-                )
-
-    selection.affected_modules = graph.affected_by(selection.changed_modules)
-    for test_file in test_files:
-        path = str(test_file)
-        reasons: list[str] = []
-        if path in changed_tests:
-            reasons.append("test file changed")
-        reach = reach_of_test_file(root, test_file, graph, parse)
-        reasons.extend(
-            f"depends on {module}" for module in sorted(reach & selection.changed_modules)
+        graph = DependencyGraph.build(
+            config.root, discover_modules(config.root, config.source_paths), parse
         )
-        if reasons:
-            selection.tests.append(SelectedTest(path=path, reasons=tuple(reasons)))
+    context = SelectionContext(config=config, changes=list(changes), graph=graph, parse=parse)
+    result = StaticSelector().select(context)
     if cache is not None:
         cache.save()
-    return selection
+    return Selection(
+        tests=[
+            SelectedTest(path=nodeid, reasons=tuple(reasons))
+            for nodeid, reasons in sorted(result.tests.items())
+        ],
+        changed_modules=result.changed_modules,
+        affected_modules=result.affected_modules,
+        unmapped_files=result.unmapped_files,
+        full_suite_reasons=result.full_suite_reasons,
+    )
