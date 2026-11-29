@@ -1,0 +1,93 @@
+import pytest
+
+from helpers import GitRepo, build_map, edit_line, sample_repo_with_map
+from impacta.config import load_config
+from impacta.engine import select
+
+
+@pytest.fixture
+def repo(git_repo: GitRepo) -> GitRepo:
+    return sample_repo_with_map(git_repo)
+
+
+def test_without_map_selection_is_static(git_repo: GitRepo) -> None:
+    repo = sample_repo_with_map(git_repo)
+    edit_line(repo.root / "src/shop/discounts.py", 9, "    return max(1, cents - to_cents(amount))")
+    selection = select(load_config(repo.root), use_map=False)
+    assert selection.strategy == "static"
+    assert selection.nodeids == [
+        "tests/test_cart.py",
+        "tests/test_checkout.py",
+        "tests/test_discounts.py",
+    ]
+
+
+def test_body_change_selects_single_tests(repo: GitRepo) -> None:
+    edit_line(repo.root / "src/shop/discounts.py", 9, "    return max(1, cents - to_cents(amount))")
+    selection = select(load_config(repo.root))
+    assert selection.strategy == "coverage+static"
+    assert selection.nodeids == ["tests/test_discounts.py::test_apply_fixed_never_negative"]
+    assert selection.tests[0].reasons == ("runs src/shop/discounts.py:9",)
+
+
+def test_import_time_change_falls_back_to_the_graph(repo: GitRepo) -> None:
+    edit_line(
+        repo.root / "src/shop/discounts.py",
+        8,
+        "def apply_fixed(cents: int, amount: float = 0) -> int:",
+    )
+    selection = select(load_config(repo.root))
+    assert "import time" in selection.fallback_files["src/shop/discounts.py"]
+    # The import graph takes over at file level, absorbing single-test hits.
+    assert selection.nodeids == [
+        "tests/test_cart.py",
+        "tests/test_checkout.py",
+        "tests/test_discounts.py",
+    ]
+    reasons = dict((t.path, t.reasons) for t in selection.tests)
+    assert "depends on shop.discounts" in reasons["tests/test_discounts.py"]
+
+
+def test_new_files_are_handled_by_the_graph(repo: GitRepo) -> None:
+    repo.write("src/shop/tax.py", "def vat(cents: int) -> int:\n    return cents\n")
+    repo.write(
+        "tests/test_tax.py",
+        "from shop.tax import vat\n\n\ndef test_vat() -> None:\n    assert vat(1) == 1\n",
+    )
+    selection = select(load_config(repo.root))
+    assert selection.nodeids == ["tests/test_tax.py"]
+
+
+def test_commits_after_the_map_are_included(repo: GitRepo) -> None:
+    edit_line(repo.root / "src/shop/money.py", 6, '    return f"EUR {cents / 100:.2f}"')
+    repo.commit("change format")
+    # Nothing changed since HEAD, but the map predates the commit.
+    selection = select(load_config(repo.root), base="HEAD")
+    assert selection.nodeids == [
+        "tests/test_checkout.py::test_receipt",
+        "tests/test_money.py::test_format_price",
+    ]
+
+
+def test_base_older_than_the_map(repo: GitRepo) -> None:
+    base = repo.git("rev-parse", "HEAD")
+    edit_line(repo.root / "src/shop/discounts.py", 9, "    return max(1, cents - to_cents(amount))")
+    repo.commit("tweak")
+    build_map(repo)
+    # Clean tree, map built on the new commit: the change since base is already in the map.
+    selection = select(load_config(repo.root), base=base)
+    assert selection.nodeids == ["tests/test_discounts.py::test_apply_fixed_never_negative"]
+
+
+def test_diverged_map_falls_back_to_static(repo: GitRepo) -> None:
+    repo.git("checkout", "--quiet", "--orphan", "rewrite")
+    repo.commit("rewritten history")
+    edit_line(repo.root / "src/shop/discounts.py", 9, "    return 0")
+    selection = select(load_config(repo.root))
+    assert selection.strategy == "static"
+
+
+def test_no_changes_selects_nothing(repo: GitRepo) -> None:
+    selection = select(load_config(repo.root))
+    assert selection.tests == []
+    assert selection.changed_files == []

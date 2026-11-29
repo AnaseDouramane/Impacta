@@ -1,0 +1,172 @@
+"""Combine the selection strategies into one answer: which tests to run."""
+
+from __future__ import annotations
+
+from dataclasses import dataclass, field
+from pathlib import Path
+
+from impacta.cache import ImportCache
+from impacta.config import Config
+from impacta.discovery import discover_modules
+from impacta.git import (
+    ChangedFile,
+    FileLineChanges,
+    GitError,
+    changed_lines,
+    run_git,
+    working_tree_changes,
+)
+from impacta.graph import DependencyGraph
+from impacta.select import SelectedTest
+from impacta.selectors import CoverageSelector, SelectionContext, SelectorResult, StaticSelector
+from impacta.status import map_status
+from impacta.store import MAP_FILENAME, CoverageMap
+
+
+@dataclass
+class EngineSelection:
+    """The tests to run for a change, and how they were chosen."""
+
+    tests: list[SelectedTest] = field(default_factory=list)
+    strategy: str = "static"
+    base: str = "HEAD"
+    map_commit: str | None = None
+    changed_files: list[str] = field(default_factory=list)
+    unmapped_files: list[str] = field(default_factory=list)
+    fallback_files: dict[str, str] = field(default_factory=dict)
+    full_suite_reasons: list[str] = field(default_factory=list)
+
+    @property
+    def nodeids(self) -> list[str]:
+        return [test.path for test in self.tests]
+
+    @property
+    def needs_full_suite(self) -> bool:
+        return bool(self.full_suite_reasons)
+
+
+def select(config: Config, base: str = "HEAD", *, use_map: bool = True) -> EngineSelection:
+    """Select the tests affected by the changes between ``base`` and the working tree.
+
+    With a usable coverage map, changed lines select individual tests, and
+    the import graph covers what the map cannot answer for (new files,
+    import-time code, files the map does not know). Without one, the import
+    graph decides alone, at file level.
+    """
+    root = config.root
+    cache = ImportCache(config.store_path / "imports.json")
+    graph = DependencyGraph.build(root, discover_modules(root, config.source_paths), cache.parse)
+    changes = working_tree_changes(root, base)
+    selection = EngineSelection(base=base)
+
+    store = _open_usable_map(config) if use_map else None
+    try:
+        if store is None:
+            static = StaticSelector().select(
+                SelectionContext(config=config, changes=changes, graph=graph, parse=cache.parse)
+            )
+            _merge(selection, static, coverage=None)
+        else:
+            selection.strategy = "coverage+static"
+            selection.map_commit = store.commit
+            map_commit = store.commit or "HEAD"
+            changes, line_changes = _changes_since_map(root, base, map_commit, changes)
+            context = SelectionContext(
+                config=config,
+                changes=changes,
+                graph=graph,
+                parse=cache.parse,
+                line_changes=line_changes,
+                store=store,
+            )
+            coverage = CoverageSelector().select(context)
+            in_diff = {c.old_path for c in line_changes} | {c.new_path for c in line_changes}
+            needs_static = [
+                change
+                for change in changes
+                if change.path in coverage.fallback_files or change.path not in in_diff
+            ]
+            context.changes = needs_static
+            static = StaticSelector().select(context)
+            selection.fallback_files = dict(coverage.fallback_files)
+            _merge(selection, static, coverage=coverage)
+    finally:
+        if store is not None:
+            store.close()
+        cache.save()
+    selection.changed_files = sorted({change.path for change in changes})
+    return selection
+
+
+def _open_usable_map(config: Config) -> CoverageMap | None:
+    if not (config.store_path / MAP_FILENAME).is_file():
+        return None
+    store = CoverageMap.open(config)
+    if map_status(store, config.root).usable:
+        return store
+    store.close()
+    return None
+
+
+def _changes_since_map(
+    root: Path, base: str, map_commit: str, changes: list[ChangedFile]
+) -> tuple[list[ChangedFile], list[FileLineChanges]]:
+    """Changed files and lines, with line numbers in the map's numbering.
+
+    The diff from the map's commit to the working tree gives lines in the
+    numbering the map recorded. When ``base`` is older than the map, the
+    changes between ``base`` and the map's commit are also included: they
+    are already part of the map's version of each file, so their *new* line
+    numbers are the ones to look up.
+    """
+    line_changes = changed_lines(root, map_commit)
+    files = {change.path: change for change in changes}
+    for change in working_tree_changes(root, map_commit):
+        files.setdefault(change.path, change)
+    if _is_strict_ancestor(root, base, map_commit):
+        for earlier in changed_lines(root, base, map_commit):
+            if earlier.new_path is None:
+                line_changes.append(earlier)
+                continue
+            line_changes.append(
+                FileLineChanges(
+                    old_path=earlier.new_path,
+                    new_path=earlier.new_path,
+                    old_lines=set(earlier.new_lines),
+                    new_lines=set(earlier.new_lines),
+                )
+            )
+    return sorted(files.values(), key=lambda c: c.path), line_changes
+
+
+def _is_strict_ancestor(root: Path, older: str, newer: str) -> bool:
+    try:
+        older_sha = run_git(root, "rev-parse", older).strip()
+        newer_sha = run_git(root, "rev-parse", newer).strip()
+        if older_sha == newer_sha:
+            return False
+        run_git(root, "merge-base", "--is-ancestor", older_sha, newer_sha)
+    except GitError:
+        return False
+    return True
+
+
+def _merge(
+    selection: EngineSelection, static: SelectorResult, coverage: SelectorResult | None
+) -> None:
+    """Union of both strategies; a whole test file absorbs its individual tests."""
+    reasons: dict[str, list[str]] = {}
+    whole_files = set(static.tests)
+    if coverage is not None:
+        for nodeid, why in coverage.tests.items():
+            file = nodeid.split("::", 1)[0]
+            target = file if file in whole_files else nodeid
+            reasons.setdefault(target, []).extend(why)
+    for nodeid, why in static.tests.items():
+        reasons.setdefault(nodeid, []).extend(why)
+    selection.tests = [
+        SelectedTest(path=nodeid, reasons=tuple(dict.fromkeys(why)))
+        for nodeid, why in sorted(reasons.items())
+    ]
+    selection.unmapped_files = sorted(set(static.unmapped_files))
+    selection.full_suite_reasons = list(static.full_suite_reasons)
