@@ -3,11 +3,9 @@
 **Run only the tests your change affects.**
 
 [![CI](https://github.com/AnaseDouramane/Impacta/actions/workflows/ci.yml/badge.svg)](https://github.com/AnaseDouramane/Impacta/actions/workflows/ci.yml)
+[![PyPI](https://img.shields.io/pypi/v/impacta)](https://pypi.org/project/impacta/)
 ![Python](https://img.shields.io/badge/python-3.11%20%7C%203.12%20%7C%203.13-blue)
 ![Status](https://img.shields.io/badge/status-early%20development-orange)
-
-> Impacta is in early development. `impacta graph` works today; the other
-> commands below describe where the project is going.
 
 ## The problem
 
@@ -23,53 +21,102 @@ does not need the payment integration tests, but CI runs them anyway.
 Impacta works out which tests can be affected by a change and runs only those,
 locally, before the code is pushed.
 
-- **Static analysis.** It builds the import graph of your project and finds the
-  tests that depend, directly or transitively, on the modules you changed.
-- **Per-test coverage.** It records which lines each test executes, so a change
-  to one function selects the tests that actually run it.
-- **Safety first.** Changes that can affect everything (`conftest.py`,
-  dependencies, configuration) trigger the full suite. An optional language
-  model pass can only *add* tests, for files that imports cannot see, such as
-  YAML, SQL or fixtures. It never removes any.
-- **Built for agents.** An MCP server lets coding agents ask which tests to run,
-  run them, and read failures in a compact form.
-- **Measured, not promised.** A benchmark replays real commits from open-source
-  projects, injects bugs into the changed lines, and reports how many tests
-  Impacta skips and how many bugs it would have missed.
+- **Per-test coverage.** A coverage map records which lines each test executes.
+  A change inside a function selects only the tests that run that function.
+- **Import graph.** Where coverage cannot answer (new files, module-level code,
+  files the map has not seen), Impacta falls back to the import graph and selects
+  every test that imports the changed module, directly or not.
+- **Safety first.** Changes that can affect everything (dependencies, `pyproject.toml`,
+  lock files) run the full suite; a changed `conftest.py` runs every test below it.
+  Every selected test comes with the reason it was selected.
+- **Fast feedback.** Tests that failed last time run first, then new tests, then the
+  rest from fastest to slowest. An optional time budget keeps the riskiest tests that fit.
 
-## Goals
+## Results
 
-1. Cut the tests run per change by an order of magnitude on typical projects.
-2. Keep missed failures close to zero, and publish the number honestly.
-3. Fit inside an agent's inner loop: answers in seconds, not minutes.
-4. Stay a safety layer, not a replacement: the full suite still runs before merge.
+On 16 real commits from [click](https://github.com/pallets/click) and
+[humanize](https://github.com/python-humanize/humanize), with 28 injected bugs that
+the full test suite detects:
 
-## Scope
+| Strategy | Bugs caught | Tests run (mean) | Tests run (median) |
+| --- | ---: | ---: | ---: |
+| **Impacta** | **28/28 (100%)** | **47.6%** | **28.8%** |
+| Random tests, same number as Impacta | 22/28 (78.6%) | 47.6% | 28.8% |
+| Test files named after the changed module | 22/28 (78.6%) | 22.0% | 9.9% |
+| Import graph only | 28/28 (100%) | 100% | 100% |
 
-Python projects tested with pytest. Other languages are out of scope until the
-Python version is solid.
+Impacta caught every bug while running about half of the suite on average, and
+under a third on a typical change. Picking the same number of tests at random
+misses one bug in five, so the selection is informed, not just large. The sample
+is small; the [method](bench/README.md), the [full report](bench/results/REPORT.md)
+and the raw results are in [`bench/`](bench).
 
-## Planned usage
+## Usage
 
 ```bash
 pip install impacta
-
-impacta graph shop.money   # what a module imports, what depends on it, which tests reach it
-impacta map build          # record which code each test exercises
-impacta select             # list the tests affected by your current changes
-impacta run                # run them and keep the map up to date
-impacta mcp                # start the MCP server for coding agents
 ```
+
+Record the coverage map once (and again after large changes):
+
+```bash
+impacta map build          # run the suite, record which lines each test runs
+impacta map status         # how fresh the map is
+```
+
+Then, while you work:
+
+```bash
+impacta select             # the tests affected by your changes since HEAD, and why
+impacta select --base main # since a branch point instead
+impacta run                # run them and keep the map up to date
+impacta run --budget 60    # only the riskiest tests that fit in 60 seconds
+impacta graph shop.money   # what a module imports, what depends on it, which tests reach it
+```
+
+Or straight from pytest:
+
+```bash
+pytest --impacta                    # deselect the tests your changes cannot affect
+pytest --impacta --impacta-base=main
+```
+
+`impacta select --json` and `--paths-only` give output for scripts and agents.
+
+## Configuration
 
 Settings live in `pyproject.toml`:
 
 ```toml
 [tool.impacta]
-source-paths = ["src"]
+source-paths = ["src"]                # where your package lives
 test-paths = ["tests"]
-ignore = ["docs/**"]
-always-run = ["tests/test_smoke.py"]
+ignore = ["docs/*"]                   # changes that never need tests
+always-run = ["tests/test_smoke.py"]  # run whenever anything changes
 ```
+
+## How it works
+
+1. `map build` runs the suite with a small pytest plugin that switches the
+   coverage.py *context* to each test's node id, so every executed line is
+   attributed to the test that ran it. Lines run at import time are kept apart.
+   The map is a SQLite file in `.impacta/`, stamped with the commit it was built on.
+2. `select` diffs the working tree against the map's commit, so changed line
+   numbers match what the map recorded, and limits the result to files changed
+   since `--base`.
+3. Changed lines inside function bodies select the tests that ran them. A changed
+   function signature selects the tests that run the function. Anything else
+   that runs at import time, new files and files missing from the map go to the
+   import graph, built with `ast` and cached by file content hash.
+4. Rules widen the selection for changes neither method can trace, and the
+   result is ordered by recent failures, novelty and duration.
+
+## Limits
+
+- Python and pytest only.
+- Imports done dynamically (`importlib.import_module`, plugins loaded by name)
+  are not traced. Data files read at runtime are reported as untraced, not mapped.
+- The map reflects the code it was built on. After many changes, rebuild it.
 
 ## Development
 
