@@ -1,0 +1,51 @@
+from pathlib import Path, PurePosixPath
+
+from helpers import GitRepo, sample_repo_with_map
+from impacta.config import load_config
+from impacta.engine import select
+from impacta.references import find_references, python_files
+
+
+def test_python_files_and_references(sample_project: Path) -> None:
+    files = python_files(sample_project, ["src", "tests"])
+    assert PurePosixPath("src/shop/config.py") in files
+    references = find_references(
+        sample_project, ["src/shop/data/tax_rates.json", "x/unused.yaml"], files
+    )
+    assert references == {
+        "src/shop/data/tax_rates.json": ["src/shop/config.py"],
+        "x/unused.yaml": [],
+    }
+
+
+def test_data_file_change_selects_tests_through_the_reading_module(git_repo: GitRepo) -> None:
+    repo = sample_repo_with_map(git_repo)
+    (repo.root / "src/shop/data/tax_rates.json").write_text('{"IT": 22, "FR": 20, "DE": 21}\n')
+    selection = select(load_config(repo.root))
+    assert selection.nodeids == ["tests/test_checkout.py"]
+    assert selection.explain("tests/test_checkout.py") == (
+        "uses shop.config, which reads src/shop/data/tax_rates.json",
+    )
+    assert selection.untraced_changes == []
+
+
+def test_fixture_named_by_a_test_file(git_repo: GitRepo) -> None:
+    repo = sample_repo_with_map(git_repo)
+    repo.write("tests/data/prices.csv", "mug,10\n")
+    repo.write(
+        "tests/test_prices.py",
+        "from pathlib import Path\n\n\ndef test_prices() -> None:\n"
+        "    assert (Path(__file__).parent / 'data' / 'prices.csv').exists()\n",
+    )
+    repo.commit("prices fixture")
+    repo.write("tests/data/prices.csv", "mug,11\n")
+    selection = select(load_config(repo.root))
+    assert selection.explain("tests/test_prices.py") == ("reads tests/data/prices.csv",)
+
+
+def test_unreferenced_changes_are_untraced(git_repo: GitRepo) -> None:
+    repo = sample_repo_with_map(git_repo)
+    repo.write("src/shop/data/currencies.yaml", "EUR: 1\n")
+    selection = select(load_config(repo.root))
+    assert selection.tests == []
+    assert selection.untraced_changes == ["src/shop/data/currencies.yaml"]

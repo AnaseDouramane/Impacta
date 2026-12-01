@@ -19,9 +19,10 @@ from impacta.git import (
     run_git,
     working_tree_changes,
 )
-from impacta.graph import DependencyGraph
+from impacta.graph import DependencyGraph, Parser
 from impacta.noncode import runtime_changes
 from impacta.ordering import order_tests
+from impacta.references import find_references, python_files
 from impacta.rules import conftest_scopes, full_suite_reasons, is_in_scope
 from impacta.select import SelectedTest
 from impacta.selectors import CoverageSelector, SelectionContext, SelectorResult, StaticSelector
@@ -43,6 +44,7 @@ class EngineSelection:
     fallback_files: dict[str, str] = field(default_factory=dict)
     ignored_files: list[str] = field(default_factory=list)
     non_code_changes: dict[str, str] = field(default_factory=dict)  # path -> kind
+    references: dict[str, list[str]] = field(default_factory=dict)  # changed -> files naming it
     full_suite_reasons: list[str] = field(default_factory=list)
     flaky_tests: list[str] = field(default_factory=list)
     dropped_by_budget: list[str] = field(default_factory=list)
@@ -55,6 +57,11 @@ class EngineSelection:
     @property
     def needs_full_suite(self) -> bool:
         return bool(self.full_suite_reasons)
+
+    @property
+    def untraced_changes(self) -> list[str]:
+        """Non-Python changes that can affect tests but that no Python file names."""
+        return [path for path in self.non_code_changes if not self.references.get(path)]
 
     def explain(self, nodeid: str) -> tuple[str, ...]:
         """Why a test was selected (empty if it was not)."""
@@ -76,6 +83,8 @@ class EngineSelection:
             "fallback_files": self.fallback_files,
             "ignored_files": self.ignored_files,
             "non_code_changes": self.non_code_changes,
+            "references": self.references,
+            "untraced_changes": self.untraced_changes,
             "flaky_tests": self.flaky_tests,
             "dropped_by_budget": self.dropped_by_budget,
             "estimated_seconds": self.estimated_seconds,
@@ -148,6 +157,7 @@ def select(
         cache.save()
     selection.changed_files = sorted({change.path for change in changes})
     selection.non_code_changes = runtime_changes(selection.unmapped_files, config.test_paths)
+    _trace_references(selection, config, graph, cache.parse)
     _apply_rules(selection, changes, config)
     results, flaky = _history(config)
     selection.tests = order_tests(selection.tests, results)
@@ -169,6 +179,40 @@ def _history(config: Config) -> tuple[dict[str, TestResult], set[str]]:
         return {}, set()
     with CoverageMap.open(config) as store:
         return store.test_results(), store.flaky_tests()
+
+
+def _trace_references(
+    selection: EngineSelection, config: Config, graph: DependencyGraph, parse: Parser
+) -> None:
+    """Add the tests that reach code naming a changed data file, template or fixture."""
+    if not selection.non_code_changes:
+        return
+    searched = python_files(config.root, (*config.source_paths, *config.test_paths))
+    selection.references = find_references(config.root, selection.non_code_changes, searched)
+    selected = {test.path: list(test.reasons) for test in selection.tests}
+    test_files = {str(path) for path in discover_test_files(config.root, config.test_paths)}
+    for changed, files in selection.references.items():
+        for file in files:
+            if file in test_files:
+                selected.setdefault(file, []).append(f"reads {changed}")
+                continue
+            module = module_for_path(file, config.source_paths)
+            if module is None:
+                continue
+            static = StaticSelector().select(
+                SelectionContext(
+                    config=config,
+                    changes=[ChangedFile(file, "modified")],
+                    graph=graph,
+                    parse=parse,
+                )
+            )
+            for nodeid in static.tests:
+                selected.setdefault(nodeid, []).append(f"uses {module}, which reads {changed}")
+    selection.tests = [
+        SelectedTest(path=nodeid, reasons=tuple(dict.fromkeys(why)))
+        for nodeid, why in sorted(selected.items())
+    ]
 
 
 def is_ignored(path: str, patterns: tuple[str, ...]) -> bool:
