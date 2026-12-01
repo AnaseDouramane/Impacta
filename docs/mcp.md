@@ -71,3 +71,7 @@ next without parsing the rest.
 
 `run_impacted_tests` stops after `timeout_seconds` (600 by default), and stops pytest
 when the client cancels the call.
+
+[`agent-session.md`](agent-session.md) shows a full session, produced by
+[`examples/agent_session.py`](../examples/agent_session.py): a scripted agent
+introduces a bug, runs the selected tests, reads the failures and fixes it.
