@@ -6,6 +6,7 @@ server speaks MCP over stdio and works on the project it is started in.
 
 from __future__ import annotations
 
+import json
 import threading
 from dataclasses import asdict
 from functools import partial
@@ -20,7 +21,7 @@ from impacta import __version__
 from impacta.config import Config, load_config
 from impacta.coverage import CoverageRunError
 from impacta.engine import EngineSelection, select
-from impacta.runs import run_selection
+from impacta.runs import load_last_run, run_selection
 from impacta.status import map_status
 from impacta.store import MAP_FILENAME, CoverageMap
 
@@ -103,6 +104,15 @@ def create_server(project: Path | None = None) -> MCPServer:
             base: Git ref to compare the working tree against.
         """
         return explain(_select(config, base, None), nodeid)
+
+    @server.resource(
+        "impacta://last-run",
+        name="last-run",
+        description="Results of the most recent run_impacted_tests or `impacta run`.",
+        mime_type="application/json",
+    )
+    def last_run() -> str:
+        return json.dumps(load_last_run(config) or {"available": False}, indent=2)
 
     @server.tool(annotations=ToolAnnotations(read_only_hint=True))
     def map_status() -> dict[str, Any]:
