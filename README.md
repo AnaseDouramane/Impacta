@@ -84,7 +84,11 @@ pytest --impacta                    # deselect the tests your changes cannot aff
 pytest --impacta --impacta-base=main
 ```
 
-`impacta select --json` and `--paths-only` give output for scripts and agents.
+`impacta select --json` and `--paths-only` give output for scripts.
+
+For coding agents there is an MCP server (`pip install "impacta[mcp]"`, then
+`impacta mcp`): agents call `select_tests` and `run_impacted_tests` and get
+failures back as the failing line and the error. See [docs/mcp.md](docs/mcp.md).
 
 ## Configuration
 
