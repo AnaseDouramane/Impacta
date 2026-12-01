@@ -75,7 +75,43 @@ def create_server(project: Path | None = None) -> MCPServer:
             **report.to_dict(),
         }
 
+    @server.tool(annotations=ToolAnnotations(read_only_hint=True))
+    def explain_selection(nodeid: str, base: str = "HEAD") -> dict[str, Any]:
+        """Explain why a test is, or is not, selected for the changes since a git ref.
+
+        Args:
+            nodeid: A pytest node id (tests/test_x.py::test_y) or a test file path.
+            base: Git ref to compare the working tree against.
+        """
+        return explain(_select(config, base, None), nodeid)
+
     return server
+
+
+def explain(selection: EngineSelection, nodeid: str) -> dict[str, Any]:
+    """Why ``nodeid`` is in the selection, or why it is not."""
+    file = nodeid.split("::", 1)[0]
+    function = nodeid.split("[", 1)[0]
+    if selection.needs_full_suite:
+        return {
+            "nodeid": nodeid,
+            "selected": True,
+            "reasons": [f"full suite: {r}" for r in selection.full_suite_reasons],
+        }
+    reasons: list[str] = []
+    for test in selection.tests:
+        if test.path in {nodeid, file, function} or test.path.startswith(f"{nodeid}::"):
+            reasons += [f"{test.path}: {r}" if test.path != nodeid else r for r in test.reasons]
+    if reasons:
+        return {"nodeid": nodeid, "selected": True, "reasons": reasons}
+    changed = len(selection.changed_files)
+    why = (
+        f"none of the {changed} changed file(s) since {selection.base} reaches it: "
+        "it runs no changed line and imports no changed module"
+        if changed
+        else f"nothing changed since {selection.base}"
+    )
+    return {"nodeid": nodeid, "selected": False, "reasons": [], "why_not": why}
 
 
 def _select(config: Config, base: str, budget_seconds: float | None) -> EngineSelection:
