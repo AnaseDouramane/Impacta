@@ -21,6 +21,7 @@ from impacta.git import (
 )
 from impacta.graph import DependencyGraph, Parser
 from impacta.llm.client import LLMClient
+from impacta.llm.usage import Prices
 from impacta.noncode import runtime_changes
 from impacta.ordering import order_tests
 from impacta.references import find_references, python_files
@@ -102,6 +103,7 @@ def select(
     use_map: bool = True,
     budget_seconds: float | None = None,
     llm: LLMClient | None = None,
+    llm_prices: Prices | None = None,
 ) -> EngineSelection:
     """Select the tests affected by the changes between ``base`` and the working tree.
 
@@ -164,7 +166,7 @@ def select(
     _trace_references(selection, config, graph, cache.parse)
     _apply_rules(selection, changes, config)
     if llm is not None and selection.untraced_changes and not selection.needs_full_suite:
-        _ask_model(selection, config, base, llm)
+        _ask_model(selection, config, base, llm, llm_prices)
     results, flaky = _history(config)
     selection.tests = order_tests(selection.tests, results)
     if budget_seconds is not None and not selection.needs_full_suite:
@@ -221,16 +223,24 @@ def _trace_references(
     ]
 
 
-def _ask_model(selection: EngineSelection, config: Config, base: str, llm: LLMClient) -> None:
+def _ask_model(
+    selection: EngineSelection,
+    config: Config,
+    base: str,
+    llm: LLMClient,
+    prices: Prices | None = None,
+) -> None:
     """Let a model add tests for changes nothing else could trace. It cannot remove any."""
     from impacta.llm.cache import CachedClient
     from impacta.llm.context import build_context
     from impacta.llm.decide import ask_for_tests
+    from impacta.llm.usage import MeteredClient
 
     untraced = {path: selection.non_code_changes[path] for path in selection.untraced_changes}
     context = build_context(config, untraced, selection.nodeids, base)
     with CoverageMap.open(config) as store:
-        outcome = ask_for_tests(CachedClient(llm, store), context, set(selection.nodeids))
+        client = MeteredClient(CachedClient(llm, store), store, prices)
+        outcome = ask_for_tests(client, context, set(selection.nodeids))
     completion = outcome.completion
     selection.llm = {
         "model": llm.model,
@@ -243,6 +253,7 @@ def _ask_model(selection: EngineSelection, config: Config, base: str, llm: LLMCl
         "output_tokens": completion.output_tokens if completion else 0,
         "seconds": round(completion.seconds, 3) if completion else 0.0,
         "cached": completion.cached if completion else False,
+        "cost": prices.cost(completion) if prices and completion else None,
     }
     if outcome.added:
         selection.tests = [

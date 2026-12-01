@@ -22,7 +22,7 @@ from impacta.log import event, get_logger
 
 logger = get_logger("store")
 
-SCHEMA_VERSION = 5
+SCHEMA_VERSION = 6
 MAP_FILENAME = "map.sqlite"
 HISTORY_RUNS = 200
 
@@ -88,6 +88,18 @@ CREATE TABLE IF NOT EXISTS llm_cache (
     created_at    TEXT NOT NULL
 );
 
+-- Every request made to the model, for cost and latency reports.
+CREATE TABLE IF NOT EXISTS llm_call (
+    id            INTEGER PRIMARY KEY,
+    at            TEXT NOT NULL,
+    model         TEXT NOT NULL,
+    input_tokens  INTEGER NOT NULL,
+    output_tokens INTEGER NOT NULL,
+    seconds       REAL NOT NULL,
+    cached        INTEGER NOT NULL,
+    cost          REAL
+);
+
 -- Selection looks coverage up by file, so index that direction too.
 CREATE INDEX IF NOT EXISTS coverage_by_file ON coverage (file_id);
 
@@ -98,7 +110,17 @@ CREATE TABLE IF NOT EXISTS import_time (
 );
 """
 
-_TABLES = ("llm_cache", "result", "run", "import_time", "coverage", "test", "file", "meta")
+_TABLES = (
+    "llm_call",
+    "llm_cache",
+    "result",
+    "run",
+    "import_time",
+    "coverage",
+    "test",
+    "file",
+    "meta",
+)
 
 
 class StoreError(RuntimeError):
