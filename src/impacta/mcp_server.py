@@ -14,7 +14,9 @@ from mcp.types import ToolAnnotations
 
 from impacta import __version__
 from impacta.config import Config, load_config
+from impacta.coverage import CoverageRunError
 from impacta.engine import EngineSelection, select
+from impacta.runs import run_selection
 
 MAX_TESTS = 200
 
@@ -45,6 +47,33 @@ def create_server(project: Path | None = None) -> MCPServer:
             budget_seconds: If set, keep only the riskiest tests that fit in this time.
         """
         return selection_report(_select(config, base, budget_seconds))
+
+    @server.tool()
+    def run_impacted_tests(
+        base: str = "HEAD", budget_seconds: float | None = None
+    ) -> dict[str, Any]:
+        """Run only the tests affected by changes since a git ref, and report the results.
+
+        Also keeps Impacta's coverage map up to date. Runs the full suite when a
+        change can affect every test (dependencies, pytest configuration).
+
+        Args:
+            base: Git ref to compare the working tree against, e.g. HEAD or main.
+            budget_seconds: If set, run only the riskiest tests that fit in this time.
+        """
+        selection = _select(config, base, budget_seconds)
+        if not selection.needs_full_suite and not selection.tests:
+            return {"summary": f"No tests affected by changes since {base}.", "ran": 0}
+        try:
+            report = run_selection(config, selection)
+        except CoverageRunError as exc:
+            return {"summary": "Could not run the tests.", "error": str(exc)[-2000:], "ran": 0}
+        scope = "full suite" if report.full_suite else f"{len(selection.tests)} selected"
+        verdict = "all passed" if not report.failed else f"{report.failed} failed"
+        return {
+            "summary": f"Ran {report.ran} test(s) ({scope}): {verdict}.",
+            **report.to_dict(),
+        }
 
     return server
 

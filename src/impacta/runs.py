@@ -1,0 +1,87 @@
+"""Run a selection and fold the results back into the coverage map."""
+
+from __future__ import annotations
+
+import sys
+from collections.abc import Sequence
+from dataclasses import dataclass, field
+from typing import Any
+
+from impacta.config import Config
+from impacta.coverage import CoverageRun, run_with_coverage
+from impacta.engine import EngineSelection
+from impacta.git import code_state
+from impacta.store import CoverageMap, read_coverage_data
+
+
+@dataclass
+class RunReport:
+    """What happened when the selected tests ran."""
+
+    exit_code: int
+    full_suite: bool
+    passed: int = 0
+    failed: int = 0
+    skipped: int = 0
+    seconds: float = 0.0
+    failures: list[str] = field(default_factory=list)
+    output: str = ""
+
+    @property
+    def ran(self) -> int:
+        return self.passed + self.failed + self.skipped
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "exit_code": self.exit_code,
+            "full_suite": self.full_suite,
+            "ran": self.ran,
+            "passed": self.passed,
+            "failed": self.failed,
+            "skipped": self.skipped,
+            "seconds": round(self.seconds, 3),
+            "failures": self.failures,
+        }
+
+
+def run_selection(
+    config: Config,
+    selection: EngineSelection,
+    *,
+    python: str = sys.executable,
+    pytest_args: Sequence[str] = (),
+) -> RunReport:
+    """Run the selected tests (or the full suite) and update the map with their coverage.
+
+    A full run replaces the map; a partial run updates it. Either way the
+    outcomes go into the run history used for ordering and flaky detection.
+    """
+    tests = [] if selection.needs_full_suite else selection.nodeids
+    result = run_with_coverage(config, tests, python=python, pytest_args=pytest_args)
+    _record(config, selection, result)
+    return summarize_run(result, selection.needs_full_suite)
+
+
+def summarize_run(result: CoverageRun, full_suite: bool) -> RunReport:
+    outcomes = result.results.values()
+    return RunReport(
+        exit_code=0 if result.returncode in (0, 5) else result.returncode,
+        full_suite=full_suite,
+        passed=sum(r.outcome == "passed" for r in outcomes),
+        failed=sum(r.outcome == "failed" for r in outcomes),
+        skipped=sum(r.outcome == "skipped" for r in outcomes),
+        seconds=sum(r.duration for r in outcomes),
+        failures=sorted(n for n, r in result.results.items() if r.outcome == "failed"),
+        output=result.output,
+    )
+
+
+def _record(config: Config, selection: EngineSelection, result: CoverageRun) -> None:
+    snapshot = read_coverage_data(result.data_file, config.root)
+    with CoverageMap.open(config) as store:
+        if selection.needs_full_suite:
+            store.replace_all(snapshot, config.root, result.results)
+            store.stamp(config.root)
+        else:
+            store.update(snapshot, config.root, result.results)
+        store.record_run(code_state(config.root), result.results)

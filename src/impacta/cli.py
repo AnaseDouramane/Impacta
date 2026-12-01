@@ -22,6 +22,7 @@ from impacta.engine import select as select_affected
 from impacta.git import ChangedFile, GitError, code_state
 from impacta.graph import DependencyGraph
 from impacta.log import configure_logging
+from impacta.runs import run_selection
 from impacta.select import select_tests
 from impacta.status import map_status
 from impacta.store import CoverageMap, read_coverage_data
@@ -365,17 +366,9 @@ def run(
     label = "the full suite" if selection.needs_full_suite else f"{len(tests)} test(s)"
     console.print(f"Running {label} ({selection.strategy}, base {base})")
     try:
-        result = run_with_coverage(config, tests, python=python, pytest_args=ctx.args)
+        report = run_selection(config, selection, python=python, pytest_args=ctx.args)
     except CoverageRunError as exc:
         console.print(f"[red]Could not run the tests.[/red]\n{exc}")
         raise typer.Exit(2) from exc
-    typer.echo(result.output.rstrip())
-    snapshot = read_coverage_data(result.data_file, config.root)
-    with CoverageMap.open(config) as store:
-        if selection.needs_full_suite:
-            store.replace_all(snapshot, config.root, result.results)
-            store.stamp(config.root)
-        else:
-            store.update(snapshot, config.root, result.results)
-        store.record_run(code_state(config.root), result.results)
-    raise typer.Exit(0 if result.returncode in (0, 5) else result.returncode)
+    typer.echo(report.output.rstrip())
+    raise typer.Exit(report.exit_code)
