@@ -223,12 +223,14 @@ def _trace_references(
 
 def _ask_model(selection: EngineSelection, config: Config, base: str, llm: LLMClient) -> None:
     """Let a model add tests for changes nothing else could trace. It cannot remove any."""
+    from impacta.llm.cache import CachedClient
     from impacta.llm.context import build_context
     from impacta.llm.decide import ask_for_tests
 
     untraced = {path: selection.non_code_changes[path] for path in selection.untraced_changes}
     context = build_context(config, untraced, selection.nodeids, base)
-    outcome = ask_for_tests(llm, context, set(selection.nodeids))
+    with CoverageMap.open(config) as store:
+        outcome = ask_for_tests(CachedClient(llm, store), context, set(selection.nodeids))
     completion = outcome.completion
     selection.llm = {
         "model": llm.model,
@@ -240,6 +242,7 @@ def _ask_model(selection: EngineSelection, config: Config, base: str, llm: LLMCl
         "input_tokens": completion.input_tokens if completion else 0,
         "output_tokens": completion.output_tokens if completion else 0,
         "seconds": round(completion.seconds, 3) if completion else 0.0,
+        "cached": completion.cached if completion else False,
     }
     if outcome.added:
         selection.tests = [

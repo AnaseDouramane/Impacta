@@ -26,6 +26,7 @@ class Completion:
     input_tokens: int = 0
     output_tokens: int = 0
     seconds: float = 0.0
+    cached: bool = False
 
 
 class LLMClient(Protocol):
