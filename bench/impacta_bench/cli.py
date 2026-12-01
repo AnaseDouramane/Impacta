@@ -25,6 +25,8 @@ def build_parser() -> argparse.ArgumentParser:
     run.add_argument("--mutants", type=int, default=3, help="Mutants per commit.")
     run.add_argument("--seed", type=int, default=0)
     run.add_argument("--jobs", type=int, default=1, help="Repositories benchmarked in parallel.")
+    run.add_argument("--llm-provider", help="Also score Impacta with this model provider.")
+    run.add_argument("--llm-model", help="Model for --llm-provider.")
 
     commands.add_parser("report", help="Summarize results into a report.")
     llm_eval = commands.add_parser("llm-eval", help="Score a model on untraced changes.")
@@ -44,8 +46,16 @@ def main(argv: Sequence[str] | None = None) -> int:
         from impacta_bench.orchestrate import run_many
 
         specs = select_specs(load_manifest(), args.repo)
+        llm = (args.llm_provider, args.llm_model) if args.llm_provider and args.llm_model else None
         paths = run_many(
-            specs, args.work_dir, args.results_dir, args.commits, args.mutants, args.seed, args.jobs
+            specs,
+            args.work_dir,
+            args.results_dir,
+            args.commits,
+            args.mutants,
+            args.seed,
+            args.jobs,
+            llm=llm,
         )
         for path in paths:
             print(f"results: {path}")

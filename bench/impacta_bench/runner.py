@@ -13,6 +13,7 @@ from impacta.config import Config
 from impacta.coverage import TestResult, read_results, run_with_coverage
 from impacta.coverage_plugin import ENV_REPORT
 from impacta.git import changed_lines
+from impacta.llm.client import LLMClient
 from impacta.store import MAP_FILENAME, CoverageMap, read_coverage_data
 from impacta_bench.env import RepoEnv, checkout
 from impacta_bench.mutation import Mutant, choose, find_mutants
@@ -203,7 +204,12 @@ def evaluate(
 
 
 def impacta_selection(
-    env: RepoEnv, commit: SampledCommit, truth: GroundTruth, *, use_map: bool = True
+    env: RepoEnv,
+    commit: SampledCommit,
+    truth: GroundTruth,
+    *,
+    use_map: bool = True,
+    llm: LLMClient | None = None,
 ) -> SelectionOutcome:
     """Ask Impacta which tests to run for the mutated working tree.
 
@@ -213,10 +219,11 @@ def impacta_selection(
     from impacta.engine import select
 
     started = time.perf_counter()
-    selection = select(bench_config(env), base=commit.parent, use_map=use_map)
+    selection = select(bench_config(env), base=commit.parent, use_map=use_map, llm=llm)
     elapsed = time.perf_counter() - started
+    name = "impacta" if use_map else "impacta-static"
     outcome = evaluate(
-        "impacta" if use_map else "impacta-static",
+        f"{name}+llm" if llm is not None else name,
         selection.nodeids,
         selection.needs_full_suite,
         truth,
