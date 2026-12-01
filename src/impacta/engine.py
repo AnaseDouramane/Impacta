@@ -104,6 +104,7 @@ def select(
     budget_seconds: float | None = None,
     llm: LLMClient | None = None,
     llm_prices: Prices | None = None,
+    llm_note: str | None = None,
 ) -> EngineSelection:
     """Select the tests affected by the changes between ``base`` and the working tree.
 
@@ -165,8 +166,11 @@ def select(
     selection.non_code_changes = runtime_changes(selection.unmapped_files, config.test_paths)
     _trace_references(selection, config, graph, cache.parse)
     _apply_rules(selection, changes, config)
-    if llm is not None and selection.untraced_changes and not selection.needs_full_suite:
-        _ask_model(selection, config, base, llm, llm_prices)
+    if selection.untraced_changes and not selection.needs_full_suite:
+        if llm is not None:
+            _ask_model(selection, config, base, llm, llm_prices)
+        elif llm_note:
+            selection.llm = {"skipped": llm_note}
     results, flaky = _history(config)
     selection.tests = order_tests(selection.tests, results)
     if budget_seconds is not None and not selection.needs_full_suite:

@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import tomllib
-from dataclasses import dataclass, fields
+from dataclasses import dataclass, field, fields
 from pathlib import Path
 from typing import Any
 
@@ -12,6 +12,20 @@ PYPROJECT = "pyproject.toml"
 
 class ConfigError(ValueError):
     """Raised when the ``[tool.impacta]`` table is invalid."""
+
+
+@dataclass(frozen=True)
+class LLMSettings:
+    """The optional model layer, from ``[tool.impacta.llm]``. Off unless enabled."""
+
+    enabled: bool = False
+    provider: str = "openrouter"
+    model: str = ""
+    base_url: str | None = None
+    api_key_env: str | None = None
+    timeout: float = 30.0
+    input_cost_per_mtok: float | None = None
+    output_cost_per_mtok: float | None = None
 
 
 @dataclass(frozen=True)
@@ -24,6 +38,7 @@ class Config:
     ignore: tuple[str, ...] = ()
     always_run: tuple[str, ...] = ()
     store_dir: str = ".impacta"
+    llm: LLMSettings = field(default_factory=LLMSettings)
 
     @property
     def store_path(self) -> Path:
@@ -34,6 +49,7 @@ class Config:
 _LIST_KEYS = {"source_paths", "test_paths", "ignore", "always_run"}
 _STRING_KEYS = {"store_dir"}
 _ALLOWED_KEYS = {f.name.replace("_", "-") for f in fields(Config) if f.name != "root"}
+_LLM_KEYS = {f.name.replace("_", "-"): f.name for f in fields(LLMSettings)}
 
 
 def find_project_root(start: Path) -> Path:
@@ -85,4 +101,31 @@ def _parse_table(table: dict[str, Any], source: Path) -> dict[str, Any]:
             if not isinstance(value, str) or not value:
                 raise ConfigError(f"{source}: '{key}' must be a non-empty string")
             values[name] = value
+        elif name == "llm":
+            values["llm"] = _parse_llm(value, source)
     return values
+
+
+def _parse_llm(table: object, source: Path) -> LLMSettings:
+    if not isinstance(table, dict):
+        raise ConfigError(f"{source}: [tool.impacta.llm] must be a table")
+    unknown = sorted(set(table) - set(_LLM_KEYS))
+    if unknown:
+        raise ConfigError(f"{source}: unknown key(s) in [tool.impacta.llm]: {', '.join(unknown)}")
+    values: dict[str, Any] = {}
+    for key, value in table.items():
+        name = _LLM_KEYS[key]
+        if name == "enabled":
+            if not isinstance(value, bool):
+                raise ConfigError(f"{source}: 'llm.enabled' must be true or false")
+        elif name in {"timeout", "input_cost_per_mtok", "output_cost_per_mtok"}:
+            if isinstance(value, bool) or not isinstance(value, int | float) or value < 0:
+                raise ConfigError(f"{source}: 'llm.{key}' must be a non-negative number")
+            value = float(value)
+        elif not isinstance(value, str) or not value:
+            raise ConfigError(f"{source}: 'llm.{key}' must be a non-empty string")
+        values[name] = value
+    settings = LLMSettings(**values)
+    if settings.enabled and not settings.model:
+        raise ConfigError(f"{source}: [tool.impacta.llm] is enabled but has no 'model'")
+    return settings
