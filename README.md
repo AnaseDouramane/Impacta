@@ -31,6 +31,9 @@ locally, before the code is pushed.
   Every selected test comes with the reason it was selected.
 - **Fast feedback.** Tests that failed last time run first, then new tests, then the
   rest from fastest to slowest. An optional time budget keeps the riskiest tests that fit.
+- **Beyond Python.** A changed data file, template or fixture selects the tests that
+  reach the code naming it. For what nothing names, an optional model layer can only
+  add tests, never remove them. See [docs/llm.md](docs/llm.md).
 
 ## Results
 
@@ -93,6 +96,9 @@ source-paths = ["src"]                # where your package lives
 test-paths = ["tests"]
 ignore = ["docs/*"]                   # changes that never need tests
 always-run = ["tests/test_smoke.py"]  # run whenever anything changes
+
+[tool.impacta.llm]                    # optional, see docs/llm.md
+enabled = false
 ```
 
 ## How it works
@@ -115,7 +121,9 @@ always-run = ["tests/test_smoke.py"]  # run whenever anything changes
 
 - Python and pytest only.
 - Imports done dynamically (`importlib.import_module`, plugins loaded by name)
-  are not traced. Data files read at runtime are reported as untraced, not mapped.
+  are not traced.
+- Non-Python files are traced when code names them; the rest are reported as
+  untraced unless the optional model layer is enabled.
 - The map reflects the code it was built on. After many changes, rebuild it.
 
 ## Development
