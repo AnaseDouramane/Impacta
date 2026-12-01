@@ -36,3 +36,12 @@ def test_passing_run(repo: GitRepo) -> None:
     report = call(repo, "run_impacted_tests")
     assert report["summary"] == "Ran 1 test(s) (1 selected): all passed."
     assert report["passed"] == 1
+
+
+def test_timeout_is_reported(repo: GitRepo) -> None:
+    repo.write(
+        "tests/test_slow.py", "import time\n\n\ndef test_slow() -> None:\n    time.sleep(30)\n"
+    )
+    report = call(repo, "run_impacted_tests", {"timeout_seconds": 1})
+    assert report["summary"] == "Could not run the tests."
+    assert "timed out after 1s" in report["error"]

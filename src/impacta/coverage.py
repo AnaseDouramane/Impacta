@@ -6,6 +6,8 @@ import json
 import os
 import subprocess
 import sys
+import threading
+import time
 from collections.abc import Sequence
 from dataclasses import dataclass
 from pathlib import Path
@@ -17,6 +19,8 @@ from impacta.coverage_plugin import ENV_DATA_FILE, ENV_REPORT, ENV_SOURCES
 from impacta.log import event, get_logger
 
 logger = get_logger("coverage")
+
+_POLL_SECONDS = 0.2
 
 # pytest exit codes that still produce usable coverage data.
 _USABLE_EXIT_CODES = {0, 1, 5}  # all passed, some failed, no tests collected
@@ -83,8 +87,14 @@ def run_with_coverage(
     *,
     python: str = sys.executable,
     pytest_args: Sequence[str] = (),
+    timeout: float | None = None,
+    cancel: threading.Event | None = None,
 ) -> CoverageRun:
-    """Run pytest on ``tests`` (all tests when empty) and record per-test coverage."""
+    """Run pytest on ``tests`` (all tests when empty) and record per-test coverage.
+
+    The run is stopped, and ``CoverageRunError`` raised, after ``timeout``
+    seconds or as soon as ``cancel`` is set.
+    """
     work_dir = config.store_path / "coverage"
     work_dir.mkdir(parents=True, exist_ok=True)
     for stale in [*work_dir.glob(".coverage*"), *work_dir.glob("results.json*")]:
@@ -108,16 +118,45 @@ def run_with_coverage(
         *tests,
     ]
     logger.info(event("running tests with coverage", tests=len(tests) or "all"))
-    result = subprocess.run(
-        command, cwd=config.root, env=env, capture_output=True, text=True, check=False
-    )
-    output = result.stdout + result.stderr
-    if result.returncode not in _USABLE_EXIT_CODES:
-        raise CoverageRunError(f"pytest exited with code {result.returncode}:\n{output[-2000:]}")
+    returncode, output = _run(command, config, env, timeout, cancel)
+    if returncode not in _USABLE_EXIT_CODES:
+        raise CoverageRunError(f"pytest exited with code {returncode}:\n{output[-2000:]}")
     combine_data(work_dir, data_file)
     return CoverageRun(
         data_file=data_file,
-        returncode=result.returncode,
+        returncode=returncode,
         output=output,
         results=read_results(report_file),
     )
+
+
+def _run(
+    command: list[str],
+    config: Config,
+    env: dict[str, str],
+    timeout: float | None,
+    cancel: threading.Event | None,
+) -> tuple[int, str]:
+    """Run ``command``, killing it on timeout or cancellation."""
+    process = subprocess.Popen(
+        command,
+        cwd=config.root,
+        env=env,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.STDOUT,
+        text=True,
+    )
+    deadline = None if timeout is None else time.monotonic() + timeout
+    while True:
+        try:
+            output, _ = process.communicate(timeout=_POLL_SECONDS)
+            return process.returncode, output
+        except subprocess.TimeoutExpired:
+            if cancel is not None and cancel.is_set():
+                process.kill()
+                process.communicate()
+                raise CoverageRunError("test run cancelled") from None
+            if deadline is not None and time.monotonic() > deadline:
+                process.kill()
+                process.communicate()
+                raise CoverageRunError(f"test run timed out after {timeout:g}s") from None

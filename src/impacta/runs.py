@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import sys
+import threading
 from collections.abc import Sequence
 from dataclasses import dataclass, field
 from typing import Any
@@ -50,6 +51,8 @@ def run_selection(
     *,
     python: str = sys.executable,
     pytest_args: Sequence[str] = (),
+    timeout: float | None = None,
+    cancel: threading.Event | None = None,
 ) -> RunReport:
     """Run the selected tests (or the full suite) and update the map with their coverage.
 
@@ -57,7 +60,9 @@ def run_selection(
     outcomes go into the run history used for ordering and flaky detection.
     """
     tests = [] if selection.needs_full_suite else selection.nodeids
-    result = run_with_coverage(config, tests, python=python, pytest_args=pytest_args)
+    result = run_with_coverage(
+        config, tests, python=python, pytest_args=pytest_args, timeout=timeout, cancel=cancel
+    )
     _record(config, selection, result)
     return summarize_run(result, selection.needs_full_suite)
 

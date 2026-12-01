@@ -6,10 +6,13 @@ server speaks MCP over stdio and works on the project it is started in.
 
 from __future__ import annotations
 
+import threading
 from dataclasses import asdict
+from functools import partial
 from pathlib import Path
 from typing import Any
 
+import anyio
 from mcp.server.mcpserver import MCPServer
 from mcp.types import ToolAnnotations
 
@@ -22,6 +25,7 @@ from impacta.status import map_status
 from impacta.store import MAP_FILENAME, CoverageMap
 
 MAX_TESTS = 200
+DEFAULT_TIMEOUT = 600.0
 
 INSTRUCTIONS = """\
 Impacta selects the tests affected by the current changes in this repository.
@@ -52,25 +56,37 @@ def create_server(project: Path | None = None) -> MCPServer:
         return selection_report(_select(config, base, budget_seconds))
 
     @server.tool()
-    def run_impacted_tests(
-        base: str = "HEAD", budget_seconds: float | None = None
+    async def run_impacted_tests(
+        base: str = "HEAD",
+        budget_seconds: float | None = None,
+        timeout_seconds: float = DEFAULT_TIMEOUT,
     ) -> dict[str, Any]:
         """Run only the tests affected by changes since a git ref, and report the results.
 
         Also keeps Impacta's coverage map up to date. Runs the full suite when a
         change can affect every test (dependencies, pytest configuration).
+        Failures come back with a short report: the failing line, the error
+        and where it happened.
 
         Args:
             base: Git ref to compare the working tree against, e.g. HEAD or main.
             budget_seconds: If set, run only the riskiest tests that fit in this time.
+            timeout_seconds: Stop the run after this many seconds.
         """
-        selection = _select(config, base, budget_seconds)
+        selection = await anyio.to_thread.run_sync(_select, config, base, budget_seconds)
         if not selection.needs_full_suite and not selection.tests:
             return {"summary": f"No tests affected by changes since {base}.", "ran": 0}
+        cancel = threading.Event()
         try:
-            report = run_selection(config, selection)
+            report = await anyio.to_thread.run_sync(
+                partial(run_selection, config, selection, timeout=timeout_seconds, cancel=cancel),
+                abandon_on_cancel=True,
+            )
         except CoverageRunError as exc:
             return {"summary": "Could not run the tests.", "error": str(exc)[-2000:], "ran": 0}
+        except anyio.get_cancelled_exc_class():
+            cancel.set()  # the worker thread kills pytest
+            raise
         scope = "full suite" if report.full_suite else f"{len(selection.tests)} selected"
         verdict = "all passed" if not report.failed else f"{report.failed} failed"
         return {
