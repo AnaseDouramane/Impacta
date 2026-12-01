@@ -1,0 +1,37 @@
+[
+  {
+    "name": "data file read by name",
+    "description": "Traced without a model: shop.config names tax_rates.json.",
+    "setup": {},
+    "change": {"src/shop/data/tax_rates.json": "{\"IT\": 22, \"FR\": 20, \"DE\": 21}\n"},
+    "expected": ["tests/test_checkout.py"]
+  },
+  {
+    "name": "template loaded by a computed name",
+    "description": "checkout builds the template path from a variable, so no file names receipt.txt.",
+    "setup": {
+      "src/shop/templates/receipt.txt": "Total: {total}\n",
+      "src/shop/render.py": "from pathlib import Path\n\nTEMPLATES = Path(__file__).parent / \"templates\"\n\n\ndef render(name: str, **values: str) -> str:\n    return (TEMPLATES / f\"{name}.txt\").read_text().format(**values).strip()\n",
+      "tests/test_render.py": "from shop.render import render\n\n\ndef test_receipt_template() -> None:\n    assert render(\"receipt\", total=\"5\") == \"Total: 5\"\n"
+    },
+    "change": {"src/shop/templates/receipt.txt": "TOTAL: {total}\n"},
+    "expected": ["tests/test_render.py::test_receipt_template"]
+  },
+  {
+    "name": "fixtures loaded with a glob",
+    "description": "The test reads every CSV in a folder, so no file is named.",
+    "setup": {
+      "tests/data/mug.csv": "mug,10\n",
+      "tests/test_prices.py": "import csv\nfrom pathlib import Path\n\n\ndef test_all_prices_positive() -> None:\n    for file in (Path(__file__).parent / \"data\").glob(\"*.csv\"):\n        for _, price in csv.reader(file.open()):\n            assert int(price) > 0\n"
+    },
+    "change": {"tests/data/plate.csv": "plate,0\n"},
+    "expected": ["tests/test_prices.py::test_all_prices_positive"]
+  },
+  {
+    "name": "unused asset",
+    "description": "Nothing reads the file: the right answer is no extra test.",
+    "setup": {},
+    "change": {"src/shop/data/currencies.yaml": "EUR: 1\n"},
+    "expected": []
+  }
+]

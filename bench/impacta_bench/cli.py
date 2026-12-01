@@ -27,6 +27,9 @@ def build_parser() -> argparse.ArgumentParser:
     run.add_argument("--jobs", type=int, default=1, help="Repositories benchmarked in parallel.")
 
     commands.add_parser("report", help="Summarize results into a report.")
+    llm_eval = commands.add_parser("llm-eval", help="Score a model on untraced changes.")
+    llm_eval.add_argument("--provider", default="openrouter")
+    llm_eval.add_argument("--model", help="Model to evaluate; omit for the no-model baseline.")
     analyze = commands.add_parser("analyze", help="Explain why selections missed bugs.")
     analyze.add_argument("--repo", action="append", help="Only these repositories (repeatable).")
     return parser
@@ -46,6 +49,13 @@ def main(argv: Sequence[str] | None = None) -> int:
         )
         for path in paths:
             print(f"results: {path}")
+        return 0
+    if args.command == "llm-eval":
+        from impacta.llm.client import make_client
+        from impacta_bench.llm_eval import evaluate, format_results
+
+        client = make_client(args.provider, args.model) if args.model else None
+        print(format_results(evaluate(client)))
         return 0
     if args.command == "analyze":
         from impacta_bench.env import prepare
