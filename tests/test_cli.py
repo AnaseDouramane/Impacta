@@ -3,6 +3,7 @@ import subprocess
 import sys
 from pathlib import Path
 
+import pytest
 from typer.testing import CliRunner
 
 from helpers import GitRepo, edit_line, sample_repo_with_map
@@ -196,3 +197,18 @@ def test_select_command_with_budget(git_repo: GitRepo) -> None:
     result = runner.invoke(app, ["select", "--project", str(repo.root), "--budget", "0"])
     assert result.exit_code == 0, result.output
     assert "left out to fit the budget" in result.output
+
+
+def test_mcp_command_is_documented() -> None:
+    result = runner.invoke(app, ["mcp", "--help"])
+    assert result.exit_code == 0
+    assert "Start the MCP server on stdio" in result.output
+
+
+def test_mcp_command_without_the_extra(
+    sample_project: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setitem(sys.modules, "impacta.mcp_server", None)
+    result = runner.invoke(app, ["mcp", "--project", str(sample_project)])
+    assert result.exit_code == 1
+    assert "pip install 'impacta[mcp]'" in result.output

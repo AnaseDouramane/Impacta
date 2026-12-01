@@ -372,3 +372,18 @@ def run(
         raise typer.Exit(2) from exc
     typer.echo(report.output.rstrip())
     raise typer.Exit(report.exit_code)
+
+
+@app.command()
+def mcp(project: ProjectOption = Path()) -> None:
+    """Start the MCP server on stdio, for coding agents.
+
+    Needs the extra: ``pip install impacta[mcp]``.
+    """
+    config = _load(project)
+    try:
+        from impacta.mcp_server import create_server
+    except ImportError as exc:
+        typer.echo("The MCP server needs an extra: pip install 'impacta[mcp]'", err=True)
+        raise typer.Exit(1) from exc
+    create_server(config.root).run("stdio")
