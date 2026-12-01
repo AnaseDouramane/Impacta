@@ -6,6 +6,7 @@ server speaks MCP over stdio and works on the project it is started in.
 
 from __future__ import annotations
 
+from dataclasses import asdict
 from pathlib import Path
 from typing import Any
 
@@ -17,6 +18,8 @@ from impacta.config import Config, load_config
 from impacta.coverage import CoverageRunError
 from impacta.engine import EngineSelection, select
 from impacta.runs import run_selection
+from impacta.status import map_status
+from impacta.store import MAP_FILENAME, CoverageMap
 
 MAX_TESTS = 200
 
@@ -85,7 +88,38 @@ def create_server(project: Path | None = None) -> MCPServer:
         """
         return explain(_select(config, base, None), nodeid)
 
+    @server.tool(annotations=ToolAnnotations(read_only_hint=True))
+    def map_status() -> dict[str, Any]:
+        """Say whether the coverage map exists, how old it is and whether to rebuild it.
+
+        Without a usable map, selection still works from the import graph, at
+        file level instead of line level.
+        """
+        return status_report(config)
+
     return server
+
+
+def status_report(config: Config) -> dict[str, Any]:
+    """The map's freshness, with plain advice for an agent."""
+    if not (config.store_path / MAP_FILENAME).is_file():
+        return {
+            "exists": False,
+            "usable": False,
+            "advice": "No coverage map. Run `impacta map build` once for line-level selection.",
+        }
+    with CoverageMap.open(config) as store:
+        status = map_status(store, config.root)
+    if status.usable:
+        behind = status.commits_behind or 0
+        advice = "The map is usable."
+        if behind > 20 or len(status.stale_files) > 10:
+            advice += " It is getting old; `impacta map build` would sharpen selection."
+    elif status.diverged:
+        advice = "The map was built on another history. Run `impacta map build`."
+    else:
+        advice = "The map cannot be used. Run `impacta map build`."
+    return {**asdict(status), "usable": status.usable, "advice": advice}
 
 
 def explain(selection: EngineSelection, nodeid: str) -> dict[str, Any]:
