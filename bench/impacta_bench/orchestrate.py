@@ -10,6 +10,7 @@ from pathlib import Path
 from typing import Any
 
 from impacta.coverage import CoverageRunError
+from impacta.llm.client import LLMClient, make_client
 from impacta_bench.baselines import filename_match, random_same_size, run_all
 from impacta_bench.env import RepoEnv, checkout, prepare
 from impacta_bench.manifest import RepoSpec
@@ -56,6 +57,7 @@ def run_repo(
     mutants: int,
     seed: int,
     log: Log = print,
+    llm: tuple[str, str] | None = None,
 ) -> Path:
     """Benchmark one repository, appending one JSON record per mutant.
 
@@ -69,6 +71,7 @@ def run_repo(
     produced = sum(1 for r in previous if r["type"] == "commit-done")
 
     env = prepare(spec, work_dir)
+    client = make_client(*llm) if llm else None
     candidates = candidate_commits(env.root, spec)
     for commit in spread(candidates, commits):
         if produced >= commits:
@@ -93,7 +96,7 @@ def run_repo(
         for mutant in chosen:
             if (commit.sha, mutant.id) in done_mutants:
                 continue
-            _append(path, _mutant_record(env, commit, mutant, build, baseline.failing))
+            _append(path, _mutant_record(env, commit, mutant, build, baseline.failing, client))
         _append(path, {"type": "commit-done", "commit": commit.sha})
         produced += 1
     checkout(env.root, spec.ref)
@@ -101,7 +104,12 @@ def run_repo(
 
 
 def _mutant_record(
-    env: RepoEnv, commit: Any, mutant: Any, build: Any, baseline_failures: set[str]
+    env: RepoEnv,
+    commit: Any,
+    mutant: Any,
+    build: Any,
+    baseline_failures: set[str],
+    llm: LLMClient | None = None,
 ) -> dict[str, Any]:
     truth = ground_truth(env, commit, mutant, baseline_failures)
     selections = []
@@ -114,6 +122,8 @@ def _mutant_record(
             random_same_size(impacta.selected_tests, truth, mutant.id),
             run_all(truth),
         ]
+        if llm is not None:
+            selections.insert(1, impacta_selection(env, commit, truth, llm=llm))
     record: dict[str, Any] = {
         "type": "mutant",
         "repo": env.spec.name,
@@ -142,14 +152,19 @@ def run_many(
     mutants: int,
     seed: int,
     jobs: int = 1,
+    llm: tuple[str, str] | None = None,
 ) -> list[Path]:
     """Benchmark several repositories, ``jobs`` at a time."""
     if jobs <= 1:
-        return [run_repo(spec, work_dir, results_dir, commits, mutants, seed) for spec in specs]
+        return [
+            run_repo(spec, work_dir, results_dir, commits, mutants, seed, llm=llm) for spec in specs
+        ]
     paths = []
     with ProcessPoolExecutor(max_workers=jobs) as pool:
         futures = {
-            pool.submit(run_repo, spec, work_dir, results_dir, commits, mutants, seed): spec
+            pool.submit(
+                run_repo, spec, work_dir, results_dir, commits, mutants, seed, print, llm
+            ): spec
             for spec in specs
         }
         for future in as_completed(futures):

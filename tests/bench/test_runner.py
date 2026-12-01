@@ -110,3 +110,18 @@ def test_evaluate_counts_misses() -> None:
     everything = evaluate("x", [], True, truth)
     assert everything.caught
     assert everything.selected_tests == 2
+
+
+def test_impacta_selection_with_a_model(tiny_env: RepoEnv) -> None:
+    from impacta.llm.client import StaticClient
+
+    (commit,) = sample_commits(tiny_env.root, tiny_env.spec, 5)
+    build_parent_map(tiny_env, commit)
+    mutant = next(m for m in commit_mutants(tiny_env, commit, 10, 0) if m.operator == "arithmetic")
+    truth = ground_truth(tiny_env, commit, mutant, baseline_failures=set())
+    client = StaticClient('{"extra_tests": []}')
+    outcome = impacta_selection(tiny_env, commit, truth, llm=client)
+    assert outcome.strategy == "impacta+llm"
+    assert outcome.caught
+    # Only Python changed, so the model was never asked.
+    assert client.prompts == []
