@@ -20,6 +20,7 @@ from impacta.git import (
     working_tree_changes,
 )
 from impacta.graph import DependencyGraph
+from impacta.noncode import runtime_changes
 from impacta.ordering import order_tests
 from impacta.rules import conftest_scopes, full_suite_reasons, is_in_scope
 from impacta.select import SelectedTest
@@ -41,6 +42,7 @@ class EngineSelection:
     unmapped_files: list[str] = field(default_factory=list)
     fallback_files: dict[str, str] = field(default_factory=dict)
     ignored_files: list[str] = field(default_factory=list)
+    non_code_changes: dict[str, str] = field(default_factory=dict)  # path -> kind
     full_suite_reasons: list[str] = field(default_factory=list)
     flaky_tests: list[str] = field(default_factory=list)
     dropped_by_budget: list[str] = field(default_factory=list)
@@ -73,6 +75,7 @@ class EngineSelection:
             "unmapped_files": self.unmapped_files,
             "fallback_files": self.fallback_files,
             "ignored_files": self.ignored_files,
+            "non_code_changes": self.non_code_changes,
             "flaky_tests": self.flaky_tests,
             "dropped_by_budget": self.dropped_by_budget,
             "estimated_seconds": self.estimated_seconds,
@@ -144,6 +147,7 @@ def select(
             store.close()
         cache.save()
     selection.changed_files = sorted({change.path for change in changes})
+    selection.non_code_changes = runtime_changes(selection.unmapped_files, config.test_paths)
     _apply_rules(selection, changes, config)
     results, flaky = _history(config)
     selection.tests = order_tests(selection.tests, results)
