@@ -28,6 +28,12 @@ FULL_SUITE_PATTERNS = (
 )
 
 
+def is_rule_file(path: str) -> bool:
+    """Whether a rule already decides what this file's change means for tests."""
+    name = PurePosixPath(path).name
+    return name == "conftest.py" or any(fnmatch(name, p) for p in FULL_SUITE_PATTERNS)
+
+
 def full_suite_reasons(changes: Iterable[ChangedFile]) -> list[str]:
     """Reasons to run every test, one per triggering file."""
     reasons = []
