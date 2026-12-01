@@ -2,10 +2,12 @@
 
 from __future__ import annotations
 
+import json
 import sys
 import threading
 from collections.abc import Sequence
 from dataclasses import dataclass, field
+from datetime import UTC, datetime
 from typing import Any
 
 from impacta.config import Config
@@ -64,7 +66,34 @@ def run_selection(
         config, tests, python=python, pytest_args=pytest_args, timeout=timeout, cancel=cancel
     )
     _record(config, selection, result)
-    return summarize_run(result, selection.needs_full_suite)
+    report = summarize_run(result, selection.needs_full_suite)
+    save_last_run(config, selection, report)
+    return report
+
+
+LAST_RUN_FILE = "last-run.json"
+
+
+def save_last_run(config: Config, selection: EngineSelection, report: RunReport) -> None:
+    """Keep the latest run's results where tools (and agents) can read them later."""
+    payload = {
+        "finished_at": datetime.now(UTC).isoformat(timespec="seconds"),
+        "base": selection.base,
+        "strategy": selection.strategy,
+        "changed_files": selection.changed_files,
+        "selected": selection.nodeids,
+        **report.to_dict(),
+    }
+    config.store_path.mkdir(parents=True, exist_ok=True)
+    (config.store_path / LAST_RUN_FILE).write_text(json.dumps(payload, indent=2), encoding="utf-8")
+
+
+def load_last_run(config: Config) -> dict[str, Any] | None:
+    try:
+        data: dict[str, Any] = json.loads((config.store_path / LAST_RUN_FILE).read_text())
+    except (OSError, ValueError):
+        return None
+    return data
 
 
 def summarize_run(result: CoverageRun, full_suite: bool) -> RunReport:
