@@ -83,3 +83,32 @@ def test_works_with_pytest_xdist(sample_project: Path) -> None:
     assert "tests/test_money.py::test_to_cents_rounds" in lines[2]
     assert "tests/test_catalog.py::test_make_product_converts_price" in lines[2]
     assert not list(run.data_file.parent.glob(".coverage.*"))
+
+
+def _slow_test(project: Path) -> None:
+    (project / "tests/test_slow.py").write_text(
+        "import time\n\n\ndef test_slow() -> None:\n    time.sleep(30)\n"
+    )
+
+
+def test_timeout_stops_the_run(sample_project: Path) -> None:
+    import time
+
+    _slow_test(sample_project)
+    started = time.monotonic()
+    with pytest.raises(CoverageRunError, match="timed out after 1s"):
+        run_with_coverage(load_config(sample_project), ["tests/test_slow.py"], timeout=1)
+    assert time.monotonic() - started < 10
+
+
+def test_cancel_stops_the_run(sample_project: Path) -> None:
+    import threading
+    import time
+
+    _slow_test(sample_project)
+    cancel = threading.Event()
+    threading.Timer(0.5, cancel.set).start()
+    started = time.monotonic()
+    with pytest.raises(CoverageRunError, match="cancelled"):
+        run_with_coverage(load_config(sample_project), ["tests/test_slow.py"], cancel=cancel)
+    assert time.monotonic() - started < 10
