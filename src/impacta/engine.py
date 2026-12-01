@@ -25,7 +25,7 @@ from impacta.llm.usage import Prices
 from impacta.noncode import runtime_changes
 from impacta.ordering import order_tests
 from impacta.references import find_references, python_files
-from impacta.rules import conftest_scopes, full_suite_reasons, is_in_scope
+from impacta.rules import conftest_scopes, full_suite_reasons, is_in_scope, is_rule_file
 from impacta.select import SelectedTest
 from impacta.selectors import CoverageSelector, SelectionContext, SelectorResult, StaticSelector
 from impacta.status import map_status
@@ -163,7 +163,9 @@ def select(
             store.close()
         cache.save()
     selection.changed_files = sorted({change.path for change in changes})
-    selection.non_code_changes = runtime_changes(selection.unmapped_files, config.test_paths)
+    selection.non_code_changes = runtime_changes(
+        [path for path in selection.unmapped_files if not is_rule_file(path)], config.test_paths
+    )
     _trace_references(selection, config, graph, cache.parse)
     _apply_rules(selection, changes, config)
     if selection.untraced_changes and not selection.needs_full_suite:
