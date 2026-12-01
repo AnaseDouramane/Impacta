@@ -237,9 +237,38 @@ BudgetOption = Annotated[
 ]
 
 
-def _select_or_exit(config: Config, base: str, budget: float | None = None) -> EngineSelection:
+LLMOption = Annotated[
+    bool | None,
+    typer.Option(
+        "--llm/--no-llm",
+        help="Ask the configured model about changes nothing else can trace.",
+        show_default=False,
+    ),
+]
+OfflineOption = Annotated[
+    bool, typer.Option("--offline", help="Never call a model, whatever the config says.")
+]
+
+
+def _select_or_exit(
+    config: Config,
+    base: str,
+    budget: float | None = None,
+    llm: bool | None = None,
+    offline: bool = False,
+) -> EngineSelection:
+    from impacta.llm.setup import llm_from_config
+
+    setup = llm_from_config(config, enabled=llm, offline=offline)
     try:
-        return select_affected(config, base=base, budget_seconds=budget)
+        return select_affected(
+            config,
+            base=base,
+            budget_seconds=budget,
+            llm=setup.client,
+            llm_prices=setup.prices,
+            llm_note=setup.note if (llm or config.llm.enabled) else None,
+        )
     except GitError as exc:
         raise typer.BadParameter(str(exc)) from exc
 
@@ -249,6 +278,8 @@ def select(
     project: ProjectOption = Path(),
     base: BaseOption = "HEAD",
     budget: BudgetOption = None,
+    llm: LLMOption = None,
+    offline: OfflineOption = False,
     as_json: Annotated[bool, typer.Option("--json", help="Print machine-readable JSON.")] = False,
     paths_only: Annotated[
         bool, typer.Option("--paths-only", help="Print only node ids, one per line.")
@@ -256,7 +287,7 @@ def select(
 ) -> None:
     """List the tests affected by changes since --base, and why."""
     config = _load(project)
-    selection = _select_or_exit(config, base, budget)
+    selection = _select_or_exit(config, base, budget, llm, offline)
     if as_json:
         typer.echo(json.dumps(selection.to_dict(), indent=2))
         return
@@ -286,9 +317,18 @@ def _print_selection(selection: EngineSelection) -> None:
         for test in selection.tests:
             marker = " [yellow](flaky)[/yellow]" if test.path in flaky else ""
             console.print(f"  {test.path}{marker}  [dim]{'; '.join(test.reasons)}[/dim]")
-    if selection.unmapped_files:
+    if selection.untraced_changes:
         console.print(
-            f"[dim]Not traced (no Python imports): {', '.join(selection.unmapped_files)}[/dim]"
+            f"[yellow]Not traced (nothing refers to them): "
+            f"{', '.join(selection.untraced_changes)}[/yellow]"
+        )
+    if selection.llm and "skipped" in selection.llm:
+        console.print(f"[dim]Model layer skipped: {selection.llm['skipped']}[/dim]")
+    elif selection.llm:
+        added = selection.llm.get("added") or {}
+        console.print(
+            f"[dim]Model {selection.llm['model']} added {len(added)} test(s)"  # type: ignore[arg-type]
+            f"{' (cached)' if selection.llm.get('cached') else ''}.[/dim]"
         )
     if selection.ignored_files:
         console.print(f"[dim]Ignored by config: {', '.join(selection.ignored_files)}[/dim]")
@@ -305,6 +345,8 @@ def run(
     project: ProjectOption = Path(),
     base: BaseOption = "HEAD",
     budget: BudgetOption = None,
+    llm: LLMOption = None,
+    offline: OfflineOption = False,
     python: Annotated[
         str, typer.Option(help="Python interpreter that runs the tests.", show_default=False)
     ] = sys.executable,
@@ -315,7 +357,7 @@ def run(
     """
     config = _load(project)
     console = Console(highlight=False, soft_wrap=True)
-    selection = _select_or_exit(config, base, budget)
+    selection = _select_or_exit(config, base, budget, llm, offline)
     if not selection.needs_full_suite and not selection.tests:
         console.print(f"No tests affected by changes since {base}.")
         return
