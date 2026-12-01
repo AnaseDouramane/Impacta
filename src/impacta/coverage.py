@@ -34,6 +34,7 @@ class TestResult:
 
     outcome: str
     duration: float
+    message: str = ""  # a compact failure report, for failed tests
 
 
 @dataclass(frozen=True)
@@ -59,7 +60,9 @@ def read_results(path: Path) -> dict[str, TestResult]:
             continue
         for nodeid, item in raw.items():
             results[nodeid] = TestResult(
-                outcome=str(item["outcome"]), duration=float(item["duration"])
+                outcome=str(item["outcome"]),
+                duration=float(item["duration"]),
+                message=str(item.get("message", "")),
             )
     return results
 

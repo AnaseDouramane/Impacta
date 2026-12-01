@@ -24,7 +24,7 @@ class RunReport:
     failed: int = 0
     skipped: int = 0
     seconds: float = 0.0
-    failures: list[str] = field(default_factory=list)
+    failures: list[dict[str, str]] = field(default_factory=list)  # node id and message
     output: str = ""
 
     @property
@@ -71,7 +71,11 @@ def summarize_run(result: CoverageRun, full_suite: bool) -> RunReport:
         failed=sum(r.outcome == "failed" for r in outcomes),
         skipped=sum(r.outcome == "skipped" for r in outcomes),
         seconds=sum(r.duration for r in outcomes),
-        failures=sorted(n for n, r in result.results.items() if r.outcome == "failed"),
+        failures=[
+            {"nodeid": nodeid, "message": r.message}
+            for nodeid, r in sorted(result.results.items())
+            if r.outcome == "failed"
+        ],
         output=result.output,
     )
 

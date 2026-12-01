@@ -8,10 +8,15 @@ def test_runs_affected_tests_and_reports(repo: GitRepo) -> None:
     edit_line(repo.root / "src/shop/money.py", 6, '    return f"EUR {cents / 100:.2f}"')
     report = call(repo, "run_impacted_tests")
     assert report["summary"] == "Ran 2 test(s) (2 selected): 2 failed."
-    assert report["failures"] == [
+    assert [f["nodeid"] for f in report["failures"]] == [
         "tests/test_checkout.py::test_receipt",
         "tests/test_money.py::test_format_price",
     ]
+    message = report["failures"][1]["message"]
+    assert message.splitlines()[0] == '>       assert format_price(1250) == "€12.50"'
+    assert "E       AssertionError: assert 'EUR 12.50' == '€12.50'" in message
+    assert message.splitlines()[-1].startswith("tests/test_money.py:9: AssertionError")
+    assert len(message.splitlines()) <= 20
     assert report["exit_code"] == 1
     with CoverageMap.open(load_config(repo.root)) as store:
         assert store.stale_files() == {"src/shop/money.py"}

@@ -68,6 +68,10 @@ def pytest_runtest_logreport(report: pytest.TestReport) -> None:
     result["duration"] = float(str(result["duration"])) + report.duration
     if report.failed:
         result["outcome"] = "failed"
+        if "message" not in result:
+            from impacta.failures import compact_failure
+
+            result["message"] = compact_failure(report.longreprtext)
     elif report.skipped and result["outcome"] == "passed":
         result["outcome"] = "skipped"
 
