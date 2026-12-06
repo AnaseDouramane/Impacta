@@ -43,6 +43,8 @@ def run_git(root: Path, *args: str) -> str:
             capture_output=True,
             text=True,
             encoding="utf-8",
+            # A file in another encoding must not make the whole diff unreadable.
+            errors="replace",
             check=False,
         )
     except FileNotFoundError as exc:

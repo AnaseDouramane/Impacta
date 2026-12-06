@@ -28,3 +28,8 @@ def test_without_error_lines_keeps_the_tail() -> None:
 def test_long_reports_are_clipped() -> None:
     text = "E " + "x" * 5000
     assert len(compact_failure(text)) == MAX_CHARS
+
+
+def test_windows_locations_use_forward_slashes() -> None:
+    report = REPORT.replace("tests/test_cart.py", "tests\\test_cart.py")
+    assert compact_failure(report).splitlines()[-1] == "tests/test_cart.py:14: AssertionError"

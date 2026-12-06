@@ -28,7 +28,9 @@ def compact_failure(text: str) -> str:
     kept += [lines[i].rstrip() for i in error_lines[: MAX_LINES - 2]]
     location = next((line for line in reversed(lines) if _LOCATION.match(line)), None)
     if location:
-        kept.append(location.rstrip())
+        path, _, rest = location.rstrip().partition(":")
+        # pytest prints OS paths; report them the same way on every platform.
+        kept.append(f"{path.replace(chr(92), '/')}:{rest}")
     return _clip("\n".join(kept))
 
 
