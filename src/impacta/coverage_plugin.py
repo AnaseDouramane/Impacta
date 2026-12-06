@@ -39,6 +39,10 @@ def _start() -> None:
         config_file=False,
         branch=False,
     )
+    # The sys.monitoring core (the default on Python 3.14) records each line
+    # only the first time it runs, so later tests would not see it. Per-test
+    # contexts need every execution, which the C tracer records.
+    _coverage.set_option("run:core", "ctrace")
     _coverage.start()
 
 
