@@ -1,0 +1,80 @@
+# Changelog
+
+All notable changes to Impacta are listed here. The format follows
+[Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and versions follow
+[Semantic Versioning](https://semver.org/spec/v2.0.0.html). Before 1.0, a minor
+version can change behaviour or configuration.
+
+## [Unreleased]
+
+### Added
+
+- GitHub Action: affected tests on pull requests, full suite with a selection check
+  on pushes, merge queues and schedules, coverage map cached per commit, sharding,
+  pull request comments and job summaries (`impacta ci run`).
+- `impacta stats`: test time saved so far.
+- Python 3.14 support; tests on macOS and Windows.
+
+### Fixed
+
+- On Python 3.14, coverage's default core recorded each line only for the first test
+  that ran it; per-test coverage now uses the C tracer.
+
+## [0.0.7] - 2026-12-01
+
+### Added
+
+- MCP server (`impacta mcp`, extra `impacta[mcp]`) with `select_tests`,
+  `run_impacted_tests`, `explain_selection` and `map_status`, compact failure reports,
+  timeouts and cancellation, and the last run as a resource.
+
+## [0.0.6] - 2026-12-01
+
+### Added
+
+- Non-Python changes: classification, tracing by file name, and an optional model
+  layer (extra `impacta[llm]`) that can only add tests, with caching and cost tracking.
+
+## [0.0.5] - 2026-11-29
+
+### Added
+
+- Benchmark on real commit histories with injected bugs, baselines and miss analysis.
+- Function signature changes select the tests that call the function.
+- Edits inside a test file select only the edited tests.
+
+## [0.0.4] - 2026-11-29
+
+### Added
+
+- Selection engine combining coverage and the import graph, full-suite rules,
+  `always-run` and `ignore`, ordering by failures and duration, flaky test detection,
+  time budgets, `impacta select`, `impacta run` and `pytest --impacta`.
+
+## [0.0.3] - 2026-11-29
+
+### Added
+
+- Per-test coverage map in SQLite (`impacta map build`, `impacta map status`),
+  incremental updates and pytest-xdist support.
+
+## [0.0.2] - 2026-11-28
+
+### Added
+
+- Import graph and file-level test selection (`impacta graph`).
+
+## [0.0.1] - 2026-11-26
+
+### Added
+
+- Project skeleton, CLI and configuration in `pyproject.toml`.
+
+[Unreleased]: https://github.com/AnaseDouramane/Impacta/compare/v0.0.7...HEAD
+[0.0.7]: https://github.com/AnaseDouramane/Impacta/compare/v0.0.6...v0.0.7
+[0.0.6]: https://github.com/AnaseDouramane/Impacta/compare/v0.0.5...v0.0.6
+[0.0.5]: https://github.com/AnaseDouramane/Impacta/compare/v0.0.4...v0.0.5
+[0.0.4]: https://github.com/AnaseDouramane/Impacta/compare/v0.0.3...v0.0.4
+[0.0.3]: https://github.com/AnaseDouramane/Impacta/compare/v0.0.2...v0.0.3
+[0.0.2]: https://github.com/AnaseDouramane/Impacta/compare/v0.0.1...v0.0.2
+[0.0.1]: https://github.com/AnaseDouramane/Impacta/releases/tag/v0.0.1
