@@ -9,11 +9,44 @@ authors = [
     { name = "Anase Douramane", email = "267314763+AnaseDouramane@users.noreply.github.com" },
 ]
 requires-python = ">=3.11"
+keywords = [
+    "pytest",
+    "testing",
+    "test-selection",
+    "test-impact-analysis",
+    "coverage",
+    "ci",
+    "mcp",
+    "coding-agents",
+]
+classifiers = [
+    "Development Status :: 3 - Alpha",
+    "Environment :: Console",
+    "Framework :: Pytest",
+    "Intended Audience :: Developers",
+    "Operating System :: OS Independent",
+    "Programming Language :: Python :: 3",
+    "Programming Language :: Python :: 3 :: Only",
+    "Programming Language :: Python :: 3.11",
+    "Programming Language :: Python :: 3.12",
+    "Programming Language :: Python :: 3.13",
+    "Programming Language :: Python :: 3.14",
+    "Topic :: Software Development :: Quality Assurance",
+    "Topic :: Software Development :: Testing",
+    "Typing :: Typed",
+]
 dependencies = [
     "coverage>=7.6",
     "rich>=15.0.0",
     "typer>=0.29.3",
 ]
+
+[project.urls]
+Homepage = "https://github.com/AnaseDouramane/Impacta"
+Documentation = "https://anasedouramane.github.io/Impacta/"
+Repository = "https://github.com/AnaseDouramane/Impacta"
+Issues = "https://github.com/AnaseDouramane/Impacta/issues"
+Changelog = "https://github.com/AnaseDouramane/Impacta/blob/main/CHANGELOG.md"
 
 [project.scripts]
 impacta = "impacta.cli:app"
@@ -36,6 +69,10 @@ build-backend = "hatchling.build"
 
 [tool.hatch.build.targets.wheel]
 packages = ["src/impacta"]
+
+[tool.hatch.build.targets.sdist]
+# The benchmark's raw results and working copies are not needed to build or use Impacta.
+exclude = ["bench/results", "bench/.work", ".github"]
 
 [dependency-groups]
 dev = [
