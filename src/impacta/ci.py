@@ -10,6 +10,7 @@ from pathlib import Path
 from impacta.config import Config
 from impacta.coverage import CoverageRunError
 from impacta.engine import EngineSelection, select
+from impacta.git import GitError, run_git
 from impacta.runs import RunReport, run_selection
 
 
@@ -53,15 +54,60 @@ def write_outputs(result: CIResult, env: Mapping[str, str]) -> None:
             handle.write(f"{key}={value}\n")
 
 
+PR_EVENTS = {"pull_request", "pull_request_target"}
+
+
+def resolve_base(root: Path, requested: str, env: Mapping[str, str]) -> str:
+    """Turn ``auto`` into the right comparison point for this CI event.
+
+    On a pull request it is the merge base with the target branch, so only the
+    pull request's own changes count. Elsewhere it is the previous commit.
+    """
+    if requested != "auto":
+        return requested
+    target = env.get("GITHUB_BASE_REF")
+    if env.get("GITHUB_EVENT_NAME") in PR_EVENTS and target:
+        remote = f"origin/{target}"
+        _fetch(root, target)
+        try:
+            return run_git(root, "merge-base", "HEAD", remote).strip()
+        except GitError:
+            # Shallow history: comparing with the branch tip is a safe superset.
+            return remote
+    try:
+        run_git(root, "rev-parse", "--verify", "--quiet", "HEAD~1")
+    except GitError:
+        return "HEAD"
+    return "HEAD~1"
+
+
+def _fetch(root: Path, branch: str) -> None:
+    """Make sure the target branch, and enough history to reach it, are present."""
+    refspec = f"+refs/heads/{branch}:refs/remotes/origin/{branch}"
+    try:
+        run_git(root, "rev-parse", "--verify", "--quiet", f"origin/{branch}")
+    except GitError:
+        try:
+            run_git(root, "fetch", "--quiet", "--no-tags", "--depth=200", "origin", refspec)
+        except GitError:
+            return
+    try:
+        if run_git(root, "rev-parse", "--is-shallow-repository").strip() == "true":
+            run_git(root, "fetch", "--quiet", "--no-tags", "--deepen=200", "origin")
+    except GitError:
+        return
+
+
 def run_ci(
     config: Config,
-    base: str,
+    base: str = "auto",
     *,
     pytest_args: Sequence[str] = (),
     env: Mapping[str, str] | None = None,
 ) -> CIResult:
-    """Run the tests affected by changes since ``base``."""
+    """Run the tests affected by changes since ``base`` (``auto``: chosen from the event)."""
     env = os.environ if env is None else env
+    base = resolve_base(config.root, base, env)
     result = _run(config, base, pytest_args)
     write_outputs(result, env)
     return result

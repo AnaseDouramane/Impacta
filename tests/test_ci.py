@@ -72,3 +72,45 @@ def test_action_caches_the_map_per_commit() -> None:
     assert restore["with"]["key"] == save["with"]["key"]
     assert "github.sha" in save["with"]["key"]
     assert "map-rebuilt" in save["if"]
+
+
+def test_resolve_base(git_repo: GitRepo, tmp_path: Path) -> None:
+    from impacta.ci import resolve_base
+
+    repo = git_repo
+    repo.write("a.py", "A = 1\n")
+    first = repo.commit("first")
+    assert resolve_base(repo.root, "auto", {}) == "HEAD"
+    repo.write("a.py", "A = 2\n")
+    repo.commit("second")
+    assert resolve_base(repo.root, "auto", {}) == "HEAD~1"
+    assert resolve_base(repo.root, "v1.0", {}) == "v1.0"
+
+    # A pull request branch off main, with main moving on in the meantime.
+    remote = tmp_path / "remote.git"
+    repo.git("clone", "--quiet", "--bare", str(repo.root), str(remote))
+    repo.git("remote", "add", "origin", str(remote))
+    repo.git("checkout", "--quiet", "-b", "feature", first)
+    repo.write("b.py", "B = 1\n")
+    repo.commit("feature work")
+    env = {"GITHUB_EVENT_NAME": "pull_request", "GITHUB_BASE_REF": "main"}
+    assert resolve_base(repo.root, "auto", env) == first
+
+
+def test_pull_request_selects_only_its_own_changes(git_repo: GitRepo, tmp_path: Path) -> None:
+    repo = sample_repo_with_map(git_repo)
+    main = repo.git("rev-parse", "HEAD")
+    remote = tmp_path / "remote.git"
+    repo.git("clone", "--quiet", "--bare", str(repo.root), str(remote))
+    repo.git("remote", "add", "origin", str(remote))
+    repo.git("fetch", "--quiet", "origin")
+    repo.git("checkout", "--quiet", "-b", "feature", main)
+    edit_line(
+        repo.root / "src/shop/discounts.py", 9, "    return max(0, cents - to_cents(amount) + 0)"
+    )
+    repo.commit("tweak")
+    env = {"GITHUB_EVENT_NAME": "pull_request", "GITHUB_BASE_REF": "main"}
+    result = run_ci(load_config(repo.root), env=env)
+    assert result.base == main
+    assert result.selection is not None
+    assert result.selection.nodeids == ["tests/test_discounts.py::test_apply_fixed_never_negative"]

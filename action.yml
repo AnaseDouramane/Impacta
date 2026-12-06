@@ -7,8 +7,11 @@ branding:
 
 inputs:
   base:
-    description: Git ref to compare against. Defaults to HEAD.
-    default: HEAD
+    description: >-
+      Git ref to compare against. 'auto' uses the merge base with the target branch
+      on pull requests and the previous commit otherwise. Check out with
+      fetch-depth 0 so that history is available.
+    default: auto
   pytest-args:
     description: Extra arguments for pytest.
     default: ""

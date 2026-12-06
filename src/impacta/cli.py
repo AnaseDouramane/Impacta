@@ -395,7 +395,14 @@ def mcp(project: ProjectOption = Path()) -> None:
 def ci_run(
     ctx: typer.Context,
     project: ProjectOption = Path(),
-    base: Annotated[str, typer.Option("--base", "-b", help="Git ref to compare against.")] = "HEAD",
+    base: Annotated[
+        str,
+        typer.Option(
+            "--base",
+            "-b",
+            help="Git ref to compare against; 'auto' uses the pull request's merge base.",
+        ),
+    ] = "auto",
 ) -> None:
     """Run the tests affected by changes since --base, as a CI step.
 
