@@ -103,6 +103,9 @@ For coding agents there is an MCP server (`pip install "impacta[mcp]"`, then
 `impacta mcp`): agents call `select_tests` and `run_impacted_tests` and get
 failures back as the failing line and the error. See [docs/mcp.md](docs/mcp.md).
 
+Ready-to-copy workflows, a pre-push hook and a sample configuration are in
+[`examples/`](examples).
+
 ## Configuration
 
 Settings live in `pyproject.toml`:

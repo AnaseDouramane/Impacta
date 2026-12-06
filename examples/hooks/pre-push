@@ -1,0 +1,9 @@
+#!/bin/sh
+# Run the tests affected by the commits being pushed, before they leave the machine.
+# Install: cp examples/hooks/pre-push .git/hooks/pre-push && chmod +x .git/hooks/pre-push
+# Skip once: git push --no-verify
+set -e
+
+base=$(git rev-parse --abbrev-ref --symbolic-full-name '@{upstream}' 2>/dev/null || echo origin/main)
+echo "impacta: running the tests affected since $base"
+exec impacta run --base "$base"
