@@ -22,7 +22,7 @@ def test_action_metadata_is_valid() -> None:
 def test_run_ci_runs_selected_tests(git_repo: GitRepo) -> None:
     repo = sample_repo_with_map(git_repo)
     edit_line(repo.root / "src/shop/discounts.py", 9, "    return 1")
-    result = run_ci(load_config(repo.root), "HEAD", env={})
+    result = run_ci(load_config(repo.root), "HEAD", mode="selected", env={})
     assert result.mode == "selected"
     assert result.report is not None
     assert result.report.failed == 1
@@ -31,7 +31,7 @@ def test_run_ci_runs_selected_tests(git_repo: GitRepo) -> None:
 
 def test_run_ci_with_nothing_to_do(git_repo: GitRepo) -> None:
     repo = sample_repo_with_map(git_repo)
-    result = run_ci(load_config(repo.root), "HEAD", env={})
+    result = run_ci(load_config(repo.root), "HEAD", mode="selected", env={})
     assert result.report is None
     assert result.exit_code == 0
     assert result.notes == ["no tests affected since HEAD"]
@@ -42,7 +42,9 @@ def test_ci_run_command(git_repo: GitRepo) -> None:
     edit_line(
         repo.root / "src/shop/discounts.py", 9, "    return max(0, cents - to_cents(amount) + 0)"
     )
-    result = CliRunner().invoke(app, ["ci", "run", "--project", str(repo.root)])
+    result = CliRunner().invoke(
+        app, ["ci", "run", "--project", str(repo.root), "--mode", "selected", "--base", "HEAD"]
+    )
     assert result.exit_code == 0, result.output
     assert "1 passed" in result.output
 
@@ -51,7 +53,7 @@ def test_outputs_are_written_for_github(git_repo: GitRepo, tmp_path: Path) -> No
     repo = sample_repo_with_map(git_repo)
     edit_line(repo.root / "src/shop/discounts.py", 9, "    return 1")
     output = tmp_path / "github_output"
-    run_ci(load_config(repo.root), "HEAD", env={"GITHUB_OUTPUT": str(output)})
+    run_ci(load_config(repo.root), "HEAD", mode="selected", env={"GITHUB_OUTPUT": str(output)})
     lines = output.read_text().splitlines()
     assert lines == ["mode=selected", "selected=1", "ran=1", "failed=1", "map-rebuilt=false"]
 
@@ -59,7 +61,7 @@ def test_outputs_are_written_for_github(git_repo: GitRepo, tmp_path: Path) -> No
 def test_full_runs_mark_the_map_for_caching(git_repo: GitRepo) -> None:
     repo = sample_repo_with_map(git_repo)
     repo.write("requirements.txt", "requests\n")
-    result = run_ci(load_config(repo.root), "HEAD", env={})
+    result = run_ci(load_config(repo.root), "HEAD", mode="selected", env={})
     assert result.mode == "full"
     assert result.map_rebuilt
     assert result.outputs()["map-rebuilt"] == "true"
@@ -114,3 +116,35 @@ def test_pull_request_selects_only_its_own_changes(git_repo: GitRepo, tmp_path: 
     assert result.base == main
     assert result.selection is not None
     assert result.selection.nodeids == ["tests/test_discounts.py::test_apply_fixed_never_negative"]
+
+
+def test_choose_mode() -> None:
+    import pytest
+
+    from impacta.ci import choose_mode
+
+    assert choose_mode("auto", {"GITHUB_EVENT_NAME": "pull_request"}) == "selected"
+    for event in ("push", "merge_group", "schedule", "workflow_dispatch"):
+        assert choose_mode("auto", {"GITHUB_EVENT_NAME": event}) == "full"
+    assert choose_mode("auto", {}) == "full"
+    assert choose_mode("selected", {"GITHUB_EVENT_NAME": "schedule"}) == "selected"
+    with pytest.raises(ValueError, match="mode"):
+        choose_mode("sometimes", {})
+
+
+def test_nightly_runs_the_full_suite_and_rebuilds_the_map(git_repo: GitRepo) -> None:
+    repo = sample_repo_with_map(git_repo)
+    edit_line(
+        repo.root / "src/shop/discounts.py", 9, "    return max(0, cents - to_cents(amount) + 0)"
+    )
+    repo.commit("tweak")
+    result = run_ci(load_config(repo.root), env={"GITHUB_EVENT_NAME": "schedule"})
+    assert result.mode == "full"
+    assert result.report is not None and result.report.ran == 11
+    assert result.map_rebuilt
+
+
+def test_ci_run_rejects_unknown_modes(git_repo: GitRepo) -> None:
+    repo = sample_repo_with_map(git_repo)
+    result = CliRunner().invoke(app, ["ci", "run", "--project", str(repo.root), "--mode", "x"])
+    assert result.exit_code == 2
