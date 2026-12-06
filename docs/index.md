@@ -23,3 +23,4 @@ under a third of the tests on a typical change.
 - [CI](ci.md): the GitHub Action, the cached coverage map and the selection check.
 - [Coding agents](mcp.md): the MCP server and a recommended loop.
 - [Data files and the model layer](llm.md): changes that are not Python.
+- [How it works](architecture.md): coverage contexts, the import graph and the rules.

@@ -37,6 +37,7 @@ nav:
       - Coding agents (MCP): mcp.md
       - Agent session example: agent-session.md
       - Data files and the model layer: llm.md
+  - How it works: architecture.md
 
 markdown_extensions:
   - admonition
