@@ -1,5 +1,6 @@
 from pathlib import Path
 
+import pytest
 from typer.testing import CliRunner
 
 from helpers import GitRepo, edit_line, sample_repo_with_map
@@ -66,3 +67,22 @@ def test_ci_run_writes_the_comment_file(git_repo: GitRepo, tmp_path: Path) -> No
     )
     assert result.exit_code == 0, result.output
     assert "all passed" in body.read_text()
+
+
+def test_job_summary_includes_failures(
+    git_repo: GitRepo, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    repo = sample_repo_with_map(git_repo)
+    edit_line(repo.root / "src/shop/discounts.py", 9, "    return 1")
+    summary = tmp_path / "summary.md"
+    summary.write_text("# Earlier step\n")
+    monkeypatch.setenv("GITHUB_STEP_SUMMARY", str(summary))
+    result = CliRunner().invoke(
+        app, ["ci", "run", "--project", str(repo.root), "--mode", "selected", "--base", "HEAD"]
+    )
+    assert result.exit_code == 1
+    text = summary.read_text()
+    assert text.startswith("# Earlier step\n### Impacta")
+    assert COMMENT_MARKER not in text
+    assert "#### Failures" in text
+    assert "assert apply_fixed(500, 10) == 0" in text

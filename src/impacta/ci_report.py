@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
+from pathlib import Path
 
 from impacta.ci import CIResult
 from impacta.config import Config
@@ -100,3 +101,22 @@ def _headline(config: Config, result: CIResult) -> list[str]:
             f"| Time saved | {savings.saved_seconds:.1f}s |",
         ]
     return head
+
+
+def render_summary(config: Config, result: CIResult) -> str:
+    """The job summary shown on the workflow run page: the comment, plus failures."""
+    body = render_comment(config, result).replace(COMMENT_MARKER + "\n", "", 1)
+    report = result.report
+    if report and report.failures:
+        body += "\n#### Failures\n"
+        for failure in report.failures[:MAX_LISTED]:
+            body += f"\n`{failure['nodeid']}`\n\n```\n{failure['message']}\n```\n"
+    return body
+
+
+def write_step_summary(config: Config, result: CIResult, path: str | None) -> None:
+    """Append to ``$GITHUB_STEP_SUMMARY`` when running in GitHub Actions."""
+    if not path:
+        return
+    with Path(path).open("a", encoding="utf-8") as handle:
+        handle.write(render_summary(config, result))

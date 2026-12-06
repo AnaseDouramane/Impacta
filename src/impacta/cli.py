@@ -2,6 +2,7 @@
 
 import difflib
 import json
+import os
 import sys
 import time
 from collections.abc import Mapping, Sequence
@@ -417,7 +418,7 @@ def ci_run(
     Extra arguments go to pytest. The exit code is pytest's.
     """
     from impacta.ci import run_ci
-    from impacta.ci_report import render_comment
+    from impacta.ci_report import render_comment, write_step_summary
 
     config = _load(project)
     try:
@@ -430,4 +431,5 @@ def ci_run(
         typer.echo(result.report.output.rstrip())
     if comment_file is not None:
         comment_file.write_text(render_comment(config, result), encoding="utf-8")
+    write_step_summary(config, result, os.environ.get("GITHUB_STEP_SUMMARY"))
     raise typer.Exit(result.exit_code)
