@@ -412,6 +412,8 @@ def ci_run(
         Path | None,
         typer.Option(help="Write a pull request comment, in Markdown, to this file."),
     ] = None,
+    shard: Annotated[int, typer.Option(help="This job's shard, from 1 to --shards.", min=1)] = 1,
+    shards: Annotated[int, typer.Option(help="Number of parallel jobs to split into.", min=1)] = 1,
 ) -> None:
     """Run the tests affected by changes since --base, as a CI step.
 
@@ -422,7 +424,9 @@ def ci_run(
 
     config = _load(project)
     try:
-        result = run_ci(config, base, mode=mode, pytest_args=ctx.args)
+        result = run_ci(
+            config, base, mode=mode, pytest_args=ctx.args, shard_index=shard, shards=shards
+        )
     except ValueError as exc:
         raise typer.BadParameter(str(exc)) from exc
     for note in result.notes:
