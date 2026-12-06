@@ -55,7 +55,14 @@ def test_outputs_are_written_for_github(git_repo: GitRepo, tmp_path: Path) -> No
     output = tmp_path / "github_output"
     run_ci(load_config(repo.root), "HEAD", mode="selected", env={"GITHUB_OUTPUT": str(output)})
     lines = output.read_text().splitlines()
-    assert lines == ["mode=selected", "selected=1", "ran=1", "failed=1", "map-rebuilt=false"]
+    assert lines == [
+        "mode=selected",
+        "selected=1",
+        "ran=1",
+        "failed=1",
+        "map-rebuilt=false",
+        "misses=0",
+    ]
 
 
 def test_full_runs_mark_the_map_for_caching(git_repo: GitRepo) -> None:
@@ -148,3 +155,41 @@ def test_ci_run_rejects_unknown_modes(git_repo: GitRepo) -> None:
     repo = sample_repo_with_map(git_repo)
     result = CliRunner().invoke(app, ["ci", "run", "--project", str(repo.root), "--mode", "x"])
     assert result.exit_code == 2
+
+
+def test_full_run_reports_what_selection_would_miss(git_repo: GitRepo) -> None:
+    from impacta.ci import MISSES_FILE
+
+    repo = sample_repo_with_map(git_repo)
+    # A data change nothing names: selection cannot see it, but a test reads the file.
+    repo.write(
+        "tests/test_rates.py",
+        "import json\nfrom pathlib import Path\n\n\ndef test_rates_are_sane() -> None:\n"
+        "    for path in Path('src/shop/data').glob('*.json'):\n"
+        "        assert all(v < 50 for v in json.loads(path.read_text()).values())\n",
+    )
+    repo.commit("rates test")
+    from helpers import build_map
+
+    build_map(repo)
+    (repo.root / "src/shop/data/tax_rates.json").write_text('{"IT": 99, "FR": 20, "DE": 19}\n')
+    repo.commit("bad rate")
+    result = run_ci(load_config(repo.root), env={"GITHUB_EVENT_NAME": "push"})
+    assert result.mode == "full"
+    assert result.would_select is not None
+    assert "tests/test_rates.py::test_rates_are_sane" in result.misses
+    saved = (load_config(repo.root).store_path / MISSES_FILE).read_text()
+    assert "test_rates_are_sane" in saved
+
+
+def test_find_misses() -> None:
+    from impacta.ci import find_misses
+    from impacta.engine import EngineSelection
+    from impacta.select import SelectedTest
+
+    would = EngineSelection(tests=[SelectedTest("tests/test_a.py", ("x",))])
+    assert find_misses(would, ["tests/test_a.py::t1", "tests/test_b.py::t2"]) == [
+        "tests/test_b.py::t2"
+    ]
+    full = EngineSelection(full_suite_reasons=["deps"])
+    assert find_misses(full, ["tests/test_b.py::t2"]) == []

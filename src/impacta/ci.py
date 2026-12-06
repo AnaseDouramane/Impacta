@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import os
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
@@ -12,6 +13,8 @@ from impacta.coverage import CoverageRunError
 from impacta.engine import EngineSelection, select
 from impacta.git import GitError, run_git
 from impacta.runs import RunReport, run_selection
+from impacta.status import map_status
+from impacta.store import MAP_FILENAME, CoverageMap
 
 
 @dataclass
@@ -23,6 +26,8 @@ class CIResult:
     selection: EngineSelection | None
     report: RunReport | None
     notes: list[str] = field(default_factory=list)
+    would_select: EngineSelection | None = None  # full runs: what a selected run would pick
+    misses: list[str] = field(default_factory=list)  # failures that selection would skip
 
     @property
     def exit_code(self) -> int:
@@ -41,6 +46,7 @@ class CIResult:
             "ran": str(report.ran if report else 0),
             "failed": str(report.failed if report else 0),
             "map-rebuilt": "true" if self.map_rebuilt else "false",
+            "misses": str(len(self.misses)),
         }
 
 
@@ -55,6 +61,7 @@ def write_outputs(result: CIResult, env: Mapping[str, str]) -> None:
 
 
 PR_EVENTS = {"pull_request", "pull_request_target"}
+MISSES_FILE = "misses.json"
 MODES = ("auto", "selected", "full")
 
 
@@ -134,12 +141,56 @@ def run_ci(
 
 
 def _run_full(config: Config, base: str, pytest_args: Sequence[str], why: str) -> CIResult:
+    # Before running everything, ask what a selected run would have picked, so
+    # the full run can check that selection against reality.
+    would_select = select(config, base=base) if _has_usable_map(config) else None
     selection = EngineSelection(base=base, full_suite_reasons=[f"{why} runs the full suite"])
     try:
         report = run_selection(config, selection, pytest_args=pytest_args)
     except CoverageRunError as exc:
         return CIResult("full", base, selection, RunReport(2, True), [str(exc)])
-    return CIResult("full", base, selection, report)
+    result = CIResult("full", base, selection, report, would_select=would_select)
+    if would_select is None:
+        result.notes.append("no usable coverage map before this run; selection not checked")
+    else:
+        result.misses = find_misses(would_select, [f["nodeid"] for f in report.failures])
+        save_misses(config, result)
+        if result.misses:
+            result.notes.append(
+                f"selection would have missed {len(result.misses)} failing test(s): "
+                + ", ".join(result.misses)
+            )
+    return result
+
+
+def find_misses(would_select: EngineSelection, failures: Sequence[str]) -> list[str]:
+    """Failing tests a selected run would not have run."""
+    if would_select.needs_full_suite:
+        return []
+    chosen = set(would_select.nodeids)
+    return [
+        nodeid
+        for nodeid in failures
+        if not ({nodeid, nodeid.split("::", 1)[0], nodeid.split("[", 1)[0]} & chosen)
+    ]
+
+
+def save_misses(config: Config, result: CIResult) -> None:
+    """Keep the misses next to the map, for reports and for improving selection."""
+    payload = {
+        "base": result.base,
+        "selected": result.would_select.nodeids if result.would_select else [],
+        "misses": result.misses,
+    }
+    config.store_path.mkdir(parents=True, exist_ok=True)
+    (config.store_path / MISSES_FILE).write_text(json.dumps(payload, indent=2), encoding="utf-8")
+
+
+def _has_usable_map(config: Config) -> bool:
+    if not (config.store_path / MAP_FILENAME).is_file():
+        return False
+    with CoverageMap.open(config) as store:
+        return map_status(store, config.root).usable
 
 
 def _run(config: Config, base: str, pytest_args: Sequence[str]) -> CIResult:
