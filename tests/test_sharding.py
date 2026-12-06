@@ -60,11 +60,16 @@ def test_sharded_ci_runs_cover_the_selection(git_repo: GitRepo, tmp_path: Path) 
     assert all(ran)
 
 
-def test_sharded_full_runs_do_not_refresh_the_map(git_repo: GitRepo) -> None:
+def test_sharded_full_runs_do_not_refresh_the_map(git_repo: GitRepo, tmp_path: Path) -> None:
     repo = sample_repo_with_map(git_repo)
     config = load_config(repo.root)
+    # Parallel jobs each start from the same cached map, so they agree on the split.
+    cached = tmp_path / "cached-map"
+    shutil.copytree(config.store_path, cached)
     totals = []
     for index in (1, 2):
+        shutil.rmtree(config.store_path)
+        shutil.copytree(cached, config.store_path)
         result = run_ci(config, "HEAD", mode="full", env={}, shard_index=index, shards=2)
         assert result.mode == "full"
         assert not result.map_rebuilt
