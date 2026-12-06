@@ -19,6 +19,7 @@ under a third of the tests on a typical change.
 
 ## Where to go next
 
+- [Quickstart](quickstart.md): from install to a selected test run in five minutes.
 - [CI](ci.md): the GitHub Action, the cached coverage map and the selection check.
 - [Coding agents](mcp.md): the MCP server and a recommended loop.
 - [Data files and the model layer](llm.md): changes that are not Python.
