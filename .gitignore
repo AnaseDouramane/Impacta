@@ -26,3 +26,4 @@ htmlcov/
 
 # Benchmark working copies
 bench/.work/
+site/
