@@ -3,9 +3,15 @@
 **Run only the tests your change affects.**
 
 [![CI](https://github.com/AnaseDouramane/Impacta/actions/workflows/ci.yml/badge.svg)](https://github.com/AnaseDouramane/Impacta/actions/workflows/ci.yml)
+[![Docs](https://github.com/AnaseDouramane/Impacta/actions/workflows/docs.yml/badge.svg)](https://anasedouramane.github.io/Impacta/)
 [![PyPI](https://img.shields.io/pypi/v/impacta)](https://pypi.org/project/impacta/)
-![Python](https://img.shields.io/badge/python-3.11%20%7C%203.12%20%7C%203.13-blue)
-![Status](https://img.shields.io/badge/status-early%20development-orange)
+[![Python](https://img.shields.io/pypi/pyversions/impacta)](https://pypi.org/project/impacta/)
+[![License](https://img.shields.io/github/license/AnaseDouramane/Impacta)](LICENSE)
+
+**[Documentation](https://anasedouramane.github.io/Impacta/)** ·
+[Quickstart](https://anasedouramane.github.io/Impacta/quickstart/) ·
+[Benchmark](bench/results/REPORT.md) ·
+[Changelog](CHANGELOG.md)
 
 ## The problem
 
@@ -37,8 +43,9 @@ locally, before the code is pushed.
 
 ## Results
 
-On 16 real commits from [click](https://github.com/pallets/click) and
-[humanize](https://github.com/python-humanize/humanize), with 28 injected bugs that
+On 16 real commits from [click](https://github.com/pallets/click),
+[humanize](https://github.com/python-humanize/humanize) and
+[itsdangerous](https://github.com/pallets/itsdangerous), with 28 injected bugs that
 the full test suite detects:
 
 | Strategy | Bugs caught | Tests run (mean) | Tests run (median) |
@@ -47,6 +54,8 @@ the full test suite detects:
 | Random tests, same number as Impacta | 22/28 (78.6%) | 47.6% | 28.8% |
 | Test files named after the changed module | 22/28 (78.6%) | 22.0% | 9.9% |
 | Import graph only | 28/28 (100%) | 100% | 100% |
+
+![Bugs caught against tests run, per strategy](bench/results/tradeoff.png)
 
 Impacta caught every bug while running about half of the suite on average, and
 under a third on a typical change. Picking the same number of tests at random
@@ -133,6 +142,9 @@ enabled = false
 - Non-Python files are traced when code names them; the rest are reported as
   untraced unless the optional model layer is enabled.
 - The map reflects the code it was built on. After many changes, rebuild it.
+
+The full list of known false negatives, and what to do about each, is in
+[the docs](https://anasedouramane.github.io/Impacta/limitations/).
 
 ## Development
 
