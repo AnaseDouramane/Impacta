@@ -999,7 +999,7 @@ wheels = [
 
 [[package]]
 name = "impacta"
-version = "0.0.1"
+version = "0.1.0"
 source = { editable = "." }
 dependencies = [
     { name = "coverage" },
