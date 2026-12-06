@@ -22,7 +22,7 @@ from impacta.log import event, get_logger
 
 logger = get_logger("store")
 
-SCHEMA_VERSION = 6
+SCHEMA_VERSION = 7
 MAP_FILENAME = "map.sqlite"
 HISTORY_RUNS = 200
 
@@ -98,6 +98,18 @@ CREATE TABLE IF NOT EXISTS llm_call (
     seconds       REAL NOT NULL,
     cached        INTEGER NOT NULL,
     cost          REAL
+);
+
+-- One row per run of selected tests (or the full suite): how much it ran
+-- compared with the whole suite, in tests and in seconds.
+CREATE TABLE IF NOT EXISTS savings (
+    id           INTEGER PRIMARY KEY,
+    at           TEXT NOT NULL,
+    full_suite   INTEGER NOT NULL,
+    ran_tests    INTEGER NOT NULL,
+    total_tests  INTEGER NOT NULL,
+    ran_seconds  REAL NOT NULL,
+    full_seconds REAL NOT NULL
 );
 
 -- Selection looks coverage up by file, so index that direction too.

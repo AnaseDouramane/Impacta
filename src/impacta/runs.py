@@ -14,6 +14,7 @@ from impacta.config import Config
 from impacta.coverage import CoverageRun, run_with_coverage
 from impacta.engine import EngineSelection
 from impacta.git import code_state
+from impacta.savings import record_savings
 from impacta.store import CoverageMap, read_coverage_data
 
 
@@ -123,3 +124,10 @@ def _record(config: Config, selection: EngineSelection, result: CoverageRun) -> 
         else:
             store.update(snapshot, config.root, result.results)
         store.record_run(code_state(config.root), result.results)
+        outcomes = result.results.values()
+        record_savings(
+            store,
+            full_suite=selection.needs_full_suite,
+            ran_tests=len(result.results),
+            ran_seconds=sum(r.duration for r in outcomes),
+        )
