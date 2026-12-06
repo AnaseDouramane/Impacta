@@ -39,6 +39,7 @@ nav:
       - Data files and the model layer: llm.md
   - How it works: architecture.md
   - Compared with other tools: comparison.md
+  - Limits: limitations.md
 
 markdown_extensions:
   - admonition

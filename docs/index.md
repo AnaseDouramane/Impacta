@@ -25,3 +25,4 @@ under a third of the tests on a typical change.
 - [Data files and the model layer](llm.md): changes that are not Python.
 - [How it works](architecture.md): coverage contexts, the import graph and the rules.
 - [Compared with other tools](comparison.md): testmon, hosted services, build systems.
+- [Limits and known false negatives](limitations.md): what can be missed, and what to do.
