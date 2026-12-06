@@ -10,9 +10,12 @@ from pathlib import Path
 
 from impacta.config import Config
 from impacta.coverage import CoverageRunError
+from impacta.discovery import discover_test_files
 from impacta.engine import EngineSelection, select
 from impacta.git import GitError, run_git
 from impacta.runs import RunReport, run_selection
+from impacta.select import SelectedTest
+from impacta.sharding import shard
 from impacta.status import map_status
 from impacta.store import MAP_FILENAME, CoverageMap
 
@@ -28,6 +31,7 @@ class CIResult:
     notes: list[str] = field(default_factory=list)
     would_select: EngineSelection | None = None  # full runs: what a selected run would pick
     misses: list[str] = field(default_factory=list)  # failures that selection would skip
+    sharded: bool = False
 
     @property
     def exit_code(self) -> int:
@@ -36,7 +40,12 @@ class CIResult:
     @property
     def map_rebuilt(self) -> bool:
         """A full run replaces the map; that is the version worth caching."""
-        return self.mode == "full" and self.report is not None and self.report.ran > 0
+        return (
+            self.mode == "full"
+            and not self.sharded
+            and self.report is not None
+            and self.report.ran > 0
+        )
 
     def outputs(self) -> dict[str, str]:
         report = self.report
@@ -127,16 +136,60 @@ def run_ci(
     mode: str = "auto",
     pytest_args: Sequence[str] = (),
     env: Mapping[str, str] | None = None,
+    shard_index: int = 1,
+    shards: int = 1,
 ) -> CIResult:
-    """Run the affected tests, or the full suite, depending on ``mode`` and the CI event."""
+    """Run the affected tests, or the full suite, depending on ``mode`` and the CI event.
+
+    With ``shards`` > 1, this job runs only its share (``shard_index``, 1-based).
+    """
     env = os.environ if env is None else env
+    if not 1 <= shard_index <= shards:
+        raise ValueError(f"shard {shard_index} of {shards} does not exist")
     mode = choose_mode(mode, env)
     base = resolve_base(config.root, base, env)
-    if mode == "full":
+    if shards > 1:
+        result = _run_shard(config, base, mode, pytest_args, shard_index, shards)
+    elif mode == "full":
         result = _run_full(config, base, pytest_args, env.get("GITHUB_EVENT_NAME") or "full mode")
     else:
         result = _run(config, base, pytest_args)
     write_outputs(result, env)
+    return result
+
+
+def _run_shard(
+    config: Config, base: str, mode: str, pytest_args: Sequence[str], index: int, total: int
+) -> CIResult:
+    """Run one shard. A sharded run updates the map but never replaces it."""
+    if mode == "full":
+        files = [str(p) for p in discover_test_files(config.root, config.test_paths)]
+        selection = EngineSelection(
+            base=base, tests=[SelectedTest(f, ("full suite, sharded",)) for f in files]
+        )
+        notes = ["sharded full runs do not refresh the cached map; keep one unsharded full job"]
+    else:
+        selection = select(config, base=base)
+        notes = []
+        if selection.needs_full_suite:
+            files = [str(p) for p in discover_test_files(config.root, config.test_paths)]
+            reasons = tuple(selection.full_suite_reasons)
+            selection.tests = [SelectedTest(f, reasons) for f in files]
+            selection.full_suite_reasons = []
+            mode = "full"
+    with CoverageMap.open(config) as store:
+        results = store.test_results()
+    mine = set(shard(selection.nodeids, results, index, total))
+    selection.tests = [test for test in selection.tests if test.path in mine]
+    notes.append(f"shard {index} of {total}: {len(selection.tests)} test(s)")
+    if not selection.tests:
+        return CIResult(mode, base, selection, None, notes)
+    try:
+        report = run_selection(config, selection, pytest_args=pytest_args)
+    except CoverageRunError as exc:
+        return CIResult(mode, base, selection, RunReport(2, mode == "full"), [*notes, str(exc)])
+    result = CIResult(mode, base, selection, report, notes)
+    result.sharded = True
     return result
 
 

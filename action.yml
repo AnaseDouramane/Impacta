@@ -23,6 +23,12 @@ inputs:
   working-directory:
     description: Directory of the Python project.
     default: "."
+  shard:
+    description: This job's shard, from 1 to 'shards' (for a matrix of parallel jobs).
+    default: "1"
+  shards:
+    description: Number of parallel jobs the tests are split across, balanced by duration.
+    default: "1"
   comment:
     description: >-
       Post (and keep updated) a comment on pull requests with what ran and why.
@@ -66,6 +72,7 @@ runs:
       run: >-
         impacta ci run --base "${{ inputs.base }}" --mode "${{ inputs.mode }}"
         --comment-file "${{ runner.temp }}/impacta-comment.md"
+        --shard "${{ inputs.shard }}" --shards "${{ inputs.shards }}"
         -- ${{ inputs.pytest-args }}
 
     - name: Save the coverage map
@@ -76,7 +83,7 @@ runs:
         key: impacta-map-${{ runner.os }}-${{ github.sha }}
 
     - name: Comment on the pull request
-      if: always() && inputs.comment == 'true' && github.event_name == 'pull_request'
+      if: always() && inputs.comment == 'true' && inputs.shards == '1' && github.event_name == 'pull_request'
       shell: bash
       env:
         GH_TOKEN: ${{ inputs.github-token }}
