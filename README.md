@@ -43,10 +43,10 @@ locally, before the code is pushed.
 
 ## Results
 
-On 16 real commits from [click](https://github.com/pallets/click),
-[humanize](https://github.com/python-humanize/humanize) and
-[itsdangerous](https://github.com/pallets/itsdangerous), with 28 injected bugs that
-the full test suite detects:
+On 16 real commits from [click](https://github.com/pallets/click) and
+[humanize](https://github.com/python-humanize/humanize), with 28 injected bugs that
+the full test suite detects (a third repository, itsdangerous, was sampled but none
+of its commits changed testable logic):
 
 | Strategy | Bugs caught | Tests run (mean) | Tests run (median) |
 | --- | ---: | ---: | ---: |
