@@ -23,6 +23,14 @@ inputs:
   working-directory:
     description: Directory of the Python project.
     default: "."
+  comment:
+    description: >-
+      Post (and keep updated) a comment on pull requests with what ran and why.
+      Needs the 'pull-requests: write' permission.
+    default: "true"
+  github-token:
+    description: Token used to post the comment.
+    default: ${{ github.token }}
 
 outputs:
   mode:
@@ -57,6 +65,7 @@ runs:
       working-directory: ${{ inputs.working-directory }}
       run: >-
         impacta ci run --base "${{ inputs.base }}" --mode "${{ inputs.mode }}"
+        --comment-file "${{ runner.temp }}/impacta-comment.md"
         -- ${{ inputs.pytest-args }}
 
     - name: Save the coverage map
@@ -65,3 +74,20 @@ runs:
       with:
         path: ${{ inputs.working-directory }}/.impacta
         key: impacta-map-${{ runner.os }}-${{ github.sha }}
+
+    - name: Comment on the pull request
+      if: always() && inputs.comment == 'true' && github.event_name == 'pull_request'
+      shell: bash
+      env:
+        GH_TOKEN: ${{ inputs.github-token }}
+        BODY: ${{ runner.temp }}/impacta-comment.md
+        NUMBER: ${{ github.event.pull_request.number }}
+      run: |
+        [ -f "$BODY" ] || exit 0
+        existing=$(gh api "repos/$GITHUB_REPOSITORY/issues/$NUMBER/comments" --paginate \
+          --jq '[.[] | select(.body | startswith("<!-- impacta -->"))][0].id // empty' | head -n 1)
+        if [ -n "$existing" ]; then
+          gh api -X PATCH "repos/$GITHUB_REPOSITORY/issues/comments/$existing" -F "body=@$BODY" > /dev/null
+        else
+          gh pr comment "$NUMBER" --repo "$GITHUB_REPOSITORY" --body-file "$BODY"
+        fi

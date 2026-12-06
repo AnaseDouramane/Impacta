@@ -407,12 +407,17 @@ def ci_run(
         str,
         typer.Option(help="selected, full, or auto: selected on pull requests, full elsewhere."),
     ] = "auto",
+    comment_file: Annotated[
+        Path | None,
+        typer.Option(help="Write a pull request comment, in Markdown, to this file."),
+    ] = None,
 ) -> None:
     """Run the tests affected by changes since --base, as a CI step.
 
     Extra arguments go to pytest. The exit code is pytest's.
     """
     from impacta.ci import run_ci
+    from impacta.ci_report import render_comment
 
     config = _load(project)
     try:
@@ -423,4 +428,6 @@ def ci_run(
         typer.echo(f"impacta: {note}")
     if result.report:
         typer.echo(result.report.output.rstrip())
+    if comment_file is not None:
+        comment_file.write_text(render_comment(config, result), encoding="utf-8")
     raise typer.Exit(result.exit_code)
