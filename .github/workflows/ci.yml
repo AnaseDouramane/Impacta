@@ -41,3 +41,21 @@ jobs:
           enable-cache: true
       - run: uv sync --locked --all-extras
       - run: uv run pytest --cov --cov-report=term
+
+  impacta:
+    # Impacta tests itself: affected tests only on pull requests, the full suite
+    # (which also refreshes the cached coverage map) on pushes to main.
+    name: Impacta (dogfooding)
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      pull-requests: write
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.13"
+      - run: python -m pip install --quiet -e ".[llm,mcp]" --group dev
+      - uses: ./
