@@ -37,6 +37,8 @@ app = typer.Typer(
 
 map_app = typer.Typer(help="Build and inspect the coverage map.", no_args_is_help=True)
 app.add_typer(map_app, name="map")
+ci_app = typer.Typer(help="Run Impacta in a CI pipeline.", no_args_is_help=True)
+app.add_typer(ci_app, name="ci")
 
 ProjectOption = Annotated[
     Path, typer.Option("--project", "-p", help="Project directory.", show_default=False)
@@ -387,3 +389,24 @@ def mcp(project: ProjectOption = Path()) -> None:
         typer.echo("The MCP server needs an extra: pip install 'impacta[mcp]'", err=True)
         raise typer.Exit(1) from exc
     create_server(config.root).run("stdio")
+
+
+@ci_app.command("run", context_settings={"allow_extra_args": True, "ignore_unknown_options": True})
+def ci_run(
+    ctx: typer.Context,
+    project: ProjectOption = Path(),
+    base: Annotated[str, typer.Option("--base", "-b", help="Git ref to compare against.")] = "HEAD",
+) -> None:
+    """Run the tests affected by changes since --base, as a CI step.
+
+    Extra arguments go to pytest. The exit code is pytest's.
+    """
+    from impacta.ci import run_ci
+
+    config = _load(project)
+    result = run_ci(config, base, pytest_args=ctx.args)
+    for note in result.notes:
+        typer.echo(f"impacta: {note}")
+    if result.report:
+        typer.echo(result.report.output.rstrip())
+    raise typer.Exit(result.exit_code)
