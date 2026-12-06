@@ -86,6 +86,10 @@ pytest --impacta --impacta-base=main
 
 `impacta select --json` and `--paths-only` give output for scripts.
 
+In CI, the GitHub Action runs only the affected tests on pull requests, the full
+suite on `main`, and checks on every full run whether selection would have missed a
+failure. See [docs/ci.md](docs/ci.md).
+
 For coding agents there is an MCP server (`pip install "impacta[mcp]"`, then
 `impacta mcp`): agents call `select_tests` and `run_impacted_tests` and get
 failures back as the failing line and the error. See [docs/mcp.md](docs/mcp.md).
