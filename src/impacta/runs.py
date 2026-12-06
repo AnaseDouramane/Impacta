@@ -91,7 +91,9 @@ def save_last_run(config: Config, selection: EngineSelection, report: RunReport)
 
 def load_last_run(config: Config) -> dict[str, Any] | None:
     try:
-        data: dict[str, Any] = json.loads((config.store_path / LAST_RUN_FILE).read_text())
+        data: dict[str, Any] = json.loads(
+            (config.store_path / LAST_RUN_FILE).read_text(encoding="utf-8")
+        )
     except (OSError, ValueError):
         return None
     return data

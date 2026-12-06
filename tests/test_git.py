@@ -211,3 +211,10 @@ def test_paths_with_spaces_and_unicode(numbered: GitRepo) -> None:
     numbered.commit()
     (change,) = changed_lines(numbered.root, base, "HEAD")
     assert change.new_path == "dir name/caffè.py"
+
+
+def test_changed_lines_survive_files_in_another_encoding(repo: GitRepo) -> None:
+    (repo.root / "src/app/core.py").write_bytes(b'VALUE = 1\nSYMBOL = "\x80"\n')
+    [change] = changed_lines(repo.root, "HEAD")
+    assert change.new_path == "src/app/core.py"
+    assert change.new_lines == {2}

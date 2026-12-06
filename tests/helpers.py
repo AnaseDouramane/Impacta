@@ -80,6 +80,6 @@ def build_map(repo: GitRepo) -> None:
 
 
 def edit_line(path: Path, number: int, text: str) -> None:
-    lines = path.read_text().splitlines()
+    lines = path.read_text(encoding="utf-8").splitlines()
     lines[number - 1] = text
-    path.write_text("\n".join(lines) + "\n")
+    path.write_text("\n".join(lines) + "\n", encoding="utf-8")

@@ -52,7 +52,7 @@ def test_cache_survives_reload(
 def test_changed_content_is_parsed_again(tmp_path: Path, module: Path) -> None:
     cache = ImportCache(tmp_path / "cache.json")
     cache.parse(module)
-    module.write_text("import json\n")
+    module.write_text("import json\n", encoding="utf-8")
     assert cache.parse(module) == [ImportStatement("json", lineno=1)]
     assert cache.misses == 2
 
@@ -62,7 +62,7 @@ def test_unused_entries_are_pruned_on_save(tmp_path: Path, module: Path) -> None
     cache = ImportCache(path)
     cache.parse(module)
     cache.save()
-    module.write_text("import json\n")
+    module.write_text("import json\n", encoding="utf-8")
     fresh = ImportCache(path)
     fresh.parse(module)
     fresh.save()
