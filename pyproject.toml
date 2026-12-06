@@ -85,6 +85,9 @@ dev = [
     "pyyaml>=6.0.4",
     "ruff>=0.17.6",
 ]
+docs = [
+    "mkdocs-material>=9.8.2",
+]
 
 [tool.ruff]
 line-length = 100

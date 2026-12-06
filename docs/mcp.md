@@ -73,5 +73,5 @@ next without parsing the rest.
 when the client cancels the call.
 
 [`agent-session.md`](agent-session.md) shows a full session, produced by
-[`examples/agent_session.py`](../examples/agent_session.py): a scripted agent
+[`examples/agent_session.py`](https://github.com/AnaseDouramane/Impacta/blob/main/examples/agent_session.py): a scripted agent
 introduces a bug, runs the selected tests, reads the failures and fixes it.

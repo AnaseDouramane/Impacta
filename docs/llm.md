@@ -53,7 +53,7 @@ for one run; `--llm` turns it on for one run.
 
 ## Evaluation
 
-[`bench/llm_eval/cases.json`](../bench/llm_eval/cases.json) holds cases built on the
+[`bench/llm_eval/cases.json`](https://github.com/AnaseDouramane/Impacta/blob/main/bench/llm_eval/cases.json) holds cases built on the
 sample project, each with the tests that really depend on the change. Without a
 model, Impacta finds the dependencies that are named and correctly adds nothing for
 an unused file:
