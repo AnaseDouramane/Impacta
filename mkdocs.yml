@@ -40,6 +40,7 @@ nav:
   - How it works: architecture.md
   - Compared with other tools: comparison.md
   - Limits: limitations.md
+  - "Write-up: what the benchmark taught me": writeup.md
 
 markdown_extensions:
   - admonition
