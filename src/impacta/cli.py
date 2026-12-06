@@ -437,3 +437,32 @@ def ci_run(
         comment_file.write_text(render_comment(config, result), encoding="utf-8")
     write_step_summary(config, result, os.environ.get("GITHUB_STEP_SUMMARY"))
     raise typer.Exit(result.exit_code)
+
+
+@app.command()
+def stats(
+    project: ProjectOption = Path(),
+    as_json: Annotated[bool, typer.Option("--json", help="Print machine-readable JSON.")] = False,
+) -> None:
+    """Show how much test time selection has saved so far."""
+    from impacta.savings import summarize_savings
+
+    config = _load(project)
+    with CoverageMap.open(config) as store:
+        summary = summarize_savings(store)
+    if as_json:
+        typer.echo(json.dumps({**asdict(summary), "share_saved": summary.share_saved}, indent=2))
+        return
+    console = Console(highlight=False)
+    if not summary.runs:
+        console.print("No runs recorded yet. Use [bold]impacta run[/bold].")
+        return
+    console.print(
+        f"{summary.runs} run(s), {summary.selected_runs} with selection: "
+        f"{summary.tests_run} tests run, {summary.tests_skipped} skipped."
+    )
+    console.print(
+        f"Time saved: [bold]{summary.seconds_saved:.1f}s[/bold] "
+        f"({summary.share_saved:.0%} of what running everything would have taken); "
+        f"median share of the suite run: {summary.median_share:.0%}."
+    )
