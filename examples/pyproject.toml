@@ -1,0 +1,25 @@
+# The [tool.impacta] settings, with their defaults. Copy the ones you need into
+# your project's pyproject.toml; every key is optional.
+
+[tool.impacta]
+# Where your package code lives. Changes here are traced through coverage and imports.
+source-paths = ["src"]
+# Where your tests live.
+test-paths = ["tests"]
+# Changes to these never need tests (glob patterns, relative to the project root).
+ignore = ["docs/*", "*.md"]
+# These tests run whenever anything changes, for what selection cannot see:
+# subprocesses, environment variables, services.
+always-run = ["tests/test_smoke.py"]
+# Where the coverage map and the last run are kept. Add it to .gitignore.
+store-dir = ".impacta"
+
+# Optional: a model adds tests for changes that no code names (data files read
+# through computed paths, for example). It can only add tests, never remove them.
+# Needs `pip install "impacta[llm]"`.
+[tool.impacta.llm]
+enabled = false
+provider = "openrouter"        # openrouter, openai, groq or anthropic
+model = "<model id>"
+# api-key-env = "MY_KEY"       # defaults to the provider's usual variable
+timeout = 30.0

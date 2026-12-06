@@ -1,0 +1,35 @@
+# Full runs for the merge queue and every night. Before each full run Impacta
+# computes what a selected run would have picked, and the job summary reports
+# any failing test that selection would have skipped.
+name: Full suite
+
+on:
+  merge_group:
+  schedule:
+    - cron: "17 3 * * *"
+  workflow_dispatch:
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.13"
+      - run: python -m pip install -e . --group dev
+      - id: impacta
+        uses: AnaseDouramane/Impacta@v0.1.0
+        with:
+          mode: full
+          comment: "false"
+      - name: Keep the selection check
+        if: always() && steps.impacta.outputs.misses != '0'
+        uses: actions/upload-artifact@v7
+        with:
+          name: impacta-misses
+          path: .impacta/misses.json

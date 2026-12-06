@@ -1,0 +1,29 @@
+# Selected tests split across four jobs, balanced by the test durations in the
+# coverage map. Every shard computes the same split, so each test runs once.
+# Keep an unsharded full run (tests.yml or nightly.yml) to refresh the map.
+name: Tests (sharded)
+
+on:
+  pull_request:
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [1, 2, 3, 4]
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.13"
+      - run: python -m pip install -e . --group dev
+      - uses: AnaseDouramane/Impacta@v0.1.0
+        with:
+          shard: ${{ matrix.shard }}
+          shards: 4
