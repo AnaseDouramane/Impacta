@@ -403,6 +403,10 @@ def ci_run(
             help="Git ref to compare against; 'auto' uses the pull request's merge base.",
         ),
     ] = "auto",
+    mode: Annotated[
+        str,
+        typer.Option(help="selected, full, or auto: selected on pull requests, full elsewhere."),
+    ] = "auto",
 ) -> None:
     """Run the tests affected by changes since --base, as a CI step.
 
@@ -411,7 +415,10 @@ def ci_run(
     from impacta.ci import run_ci
 
     config = _load(project)
-    result = run_ci(config, base, pytest_args=ctx.args)
+    try:
+        result = run_ci(config, base, mode=mode, pytest_args=ctx.args)
+    except ValueError as exc:
+        raise typer.BadParameter(str(exc)) from exc
     for note in result.notes:
         typer.echo(f"impacta: {note}")
     if result.report:

@@ -55,6 +55,21 @@ def write_outputs(result: CIResult, env: Mapping[str, str]) -> None:
 
 
 PR_EVENTS = {"pull_request", "pull_request_target"}
+MODES = ("auto", "selected", "full")
+
+
+def choose_mode(requested: str, env: Mapping[str, str]) -> str:
+    """``auto`` selects tests on pull requests and runs everything elsewhere.
+
+    Merge queues, pushes to a branch, nightly schedules and manual runs get
+    the full suite: that is the safety net that catches anything a selection
+    missed, and it rebuilds the coverage map for the next pull requests.
+    """
+    if requested not in MODES:
+        raise ValueError(f"mode must be one of {', '.join(MODES)}")
+    if requested != "auto":
+        return requested
+    return "selected" if env.get("GITHUB_EVENT_NAME") in PR_EVENTS else "full"
 
 
 def resolve_base(root: Path, requested: str, env: Mapping[str, str]) -> str:
@@ -102,15 +117,29 @@ def run_ci(
     config: Config,
     base: str = "auto",
     *,
+    mode: str = "auto",
     pytest_args: Sequence[str] = (),
     env: Mapping[str, str] | None = None,
 ) -> CIResult:
-    """Run the tests affected by changes since ``base`` (``auto``: chosen from the event)."""
+    """Run the affected tests, or the full suite, depending on ``mode`` and the CI event."""
     env = os.environ if env is None else env
+    mode = choose_mode(mode, env)
     base = resolve_base(config.root, base, env)
-    result = _run(config, base, pytest_args)
+    if mode == "full":
+        result = _run_full(config, base, pytest_args, env.get("GITHUB_EVENT_NAME") or "full mode")
+    else:
+        result = _run(config, base, pytest_args)
     write_outputs(result, env)
     return result
+
+
+def _run_full(config: Config, base: str, pytest_args: Sequence[str], why: str) -> CIResult:
+    selection = EngineSelection(base=base, full_suite_reasons=[f"{why} runs the full suite"])
+    try:
+        report = run_selection(config, selection, pytest_args=pytest_args)
+    except CoverageRunError as exc:
+        return CIResult("full", base, selection, RunReport(2, True), [str(exc)])
+    return CIResult("full", base, selection, report)
 
 
 def _run(config: Config, base: str, pytest_args: Sequence[str]) -> CIResult:
