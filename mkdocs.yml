@@ -31,6 +31,7 @@ theme:
 
 nav:
   - Home: index.md
+  - Quickstart: quickstart.md
   - Using Impacta:
       - CI (GitHub Actions): ci.md
       - Coding agents (MCP): mcp.md
