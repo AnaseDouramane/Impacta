@@ -38,6 +38,7 @@ nav:
       - Agent session example: agent-session.md
       - Data files and the model layer: llm.md
   - How it works: architecture.md
+  - Compared with other tools: comparison.md
 
 markdown_extensions:
   - admonition

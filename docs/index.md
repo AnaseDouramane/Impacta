@@ -24,3 +24,4 @@ under a third of the tests on a typical change.
 - [Coding agents](mcp.md): the MCP server and a recommended loop.
 - [Data files and the model layer](llm.md): changes that are not Python.
 - [How it works](architecture.md): coverage contexts, the import graph and the rules.
+- [Compared with other tools](comparison.md): testmon, hosted services, build systems.
