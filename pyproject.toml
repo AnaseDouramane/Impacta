@@ -1,6 +1,6 @@
 [project]
 name = "impacta"
-version = "0.0.1"
+version = "0.1.0"
 description = "Run only the tests your change affects."
 readme = "README.md"
 license = "MIT"

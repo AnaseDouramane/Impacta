@@ -7,6 +7,10 @@ version can change behaviour or configuration.
 
 ## [Unreleased]
 
+## [0.1.0] - 2026-12-06
+
+First release meant for use on real projects.
+
 ### Added
 
 - GitHub Action: affected tests on pull requests, full suite with a selection check
@@ -14,11 +18,17 @@ version can change behaviour or configuration.
   pull request comments and job summaries (`impacta ci run`).
 - `impacta stats`: test time saved so far.
 - Python 3.14 support; tests on macOS and Windows.
+- Releases published to PyPI from tags with trusted publishing.
+- Documentation site: quickstart, CI and MCP guides, architecture, comparison with
+  other tools, and known limits.
+- `examples/`: GitHub Actions workflows, a pre-push hook and a sample configuration.
 
 ### Fixed
 
 - On Python 3.14, coverage's default core recorded each line only for the first test
   that ran it; per-test coverage now uses the C tracer.
+- A file in an encoding other than UTF-8 no longer breaks reading the diff.
+- Failure locations use forward slashes on Windows too.
 
 ## [0.0.7] - 2026-12-01
 
@@ -70,7 +80,8 @@ version can change behaviour or configuration.
 
 - Project skeleton, CLI and configuration in `pyproject.toml`.
 
-[Unreleased]: https://github.com/AnaseDouramane/Impacta/compare/v0.0.7...HEAD
+[Unreleased]: https://github.com/AnaseDouramane/Impacta/compare/v0.1.0...HEAD
+[0.1.0]: https://github.com/AnaseDouramane/Impacta/compare/v0.0.7...v0.1.0
 [0.0.7]: https://github.com/AnaseDouramane/Impacta/compare/v0.0.6...v0.0.7
 [0.0.6]: https://github.com/AnaseDouramane/Impacta/compare/v0.0.5...v0.0.6
 [0.0.5]: https://github.com/AnaseDouramane/Impacta/compare/v0.0.4...v0.0.5
