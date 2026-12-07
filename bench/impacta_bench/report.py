@@ -41,6 +41,33 @@ def strategy_table(section: dict[str, Any]) -> str:
     return "\n".join(rows)
 
 
+def group_table(groups: dict[str, dict[str, Any]], label: str) -> str:
+    """One row per group: how Impacta and the baselines did on its detected bugs."""
+    rows = [
+        f"| {label} | Detected bugs | Impacta caught | Impacta tests run (mean / median) "
+        "| Random caught | Filename caught |",
+        "| --- | ---: | ---: | ---: | ---: | ---: |",
+    ]
+    for name, section in groups.items():
+        by_name = {s["strategy"]: s for s in section["strategies"]}
+        impacta = by_name.get("impacta")
+        if not section["killed"] or impacta is None:
+            continue
+
+        rows.append(
+            f"| {name} | {section['killed']} | {_caught(by_name, 'impacta')} "
+            f"| {_pct(impacta['mean_selection_ratio'])} / "
+            f"{_pct(impacta['median_selection_ratio'])} | {_caught(by_name, 'random')} "
+            f"| {_caught(by_name, 'filename')} |"
+        )
+    return "\n".join(rows)
+
+
+def _caught(by_name: dict[str, dict[str, Any]], strategy: str) -> str:
+    s = by_name.get(strategy)
+    return f"{s['caught']}/{s['mutants']}" if s else "-"
+
+
 def miss_section(misses: list[tuple[str, int]]) -> list[str]:
     """Markdown explaining Impacta's misses by cause."""
     from impacta_bench.misses import CATEGORIES
@@ -74,6 +101,26 @@ def render_markdown(
     ]
     for chart in charts:
         lines += [f"![{Path(chart).stem}]({chart})", ""]
+    if summary.get("kinds"):
+        lines += [
+            "## Libraries and applications",
+            "",
+            "Libraries are imported by other code; applications are programs people run,",
+            "with their own state (a database, files, a command line).",
+            "",
+            group_table(summary["kinds"], "Kind"),
+            "",
+        ]
+    if summary.get("sizes"):
+        lines += [
+            "## Single-line and multi-line changes",
+            "",
+            "A multi-line mutant combines several single-line ones on different lines,",
+            "in different files where the commit allows.",
+            "",
+            group_table(summary["sizes"], "Mutant"),
+            "",
+        ]
     if misses is not None:
         lines += ["## Why Impacta missed", "", *miss_section(misses)]
     lines += ["## Per repository", ""]
@@ -81,7 +128,8 @@ def render_markdown(
         lines += [
             f"### {name}",
             "",
-            f"Pinned at `{(section.get('ref') or '')[:12]}`; {section['commits']} commits, "
+            f"{section.get('kind', 'library').capitalize()}, pinned at "
+            f"`{(section.get('ref') or '')[:12]}`; {section['commits']} commits, "
             f"{section['mutants']} mutants ({section['killed']} detected by the suite), "
             f"about {section['suite_tests']} tests.",
             "",

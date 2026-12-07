@@ -11,6 +11,7 @@ def _record(repo: str, commit: str, status: str, caught: bool) -> dict[str, obje
         "repo": repo,
         "commit": commit,
         "status": status,
+        "mutant": {"size": 3 if not caught else 1},
         "map": {"tests": 40, "files": 3, "seconds": 1.0},
         "selections": [
             {
@@ -49,6 +50,10 @@ def test_build_summary(tmp_path: Path) -> None:
     assert impacta["safety"] == 0.5
     assert impacta["mean_selection_ratio"] == 0.1
     assert summary["overall"]["mutants"] == 3
+    assert click["kind"] == "library"
+    assert summary["kinds"]["library"]["mutants"] == 3
+    assert summary["sizes"]["single-line"]["mutants"] == 1
+    assert summary["sizes"]["multi-line"]["mutants"] == 2
 
 
 def test_report_command_writes_summary(tmp_path: Path) -> None:
