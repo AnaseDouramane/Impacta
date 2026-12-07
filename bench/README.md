@@ -17,12 +17,15 @@ For each repository in [`manifest.toml`](manifest.toml), pinned to an exact comm
    six existing Python source files, spread evenly over the last 400 commits.
 2. **Record the coverage map at the parent commit**, the way a developer would have
    it before making the change: the full suite runs once with per-test coverage.
-3. **Inject bugs into the lines the commit changed.** Each mutant changes one
-   expression on one line: an inverted comparison, an operator swap, an
-   off-by-one constant, `and`/`or` swapped, a dropped `not`, or `return None`.
-   Up to three mutants per commit, chosen reproducibly and spread over different
-   lines and kinds of change. Commits whose changes contain nothing to mutate
-   (version bumps, messages, annotations) are skipped.
+3. **Inject bugs into the lines the commit changed.** Each single-line mutant
+   changes one expression on one line: an inverted comparison, an operator swap,
+   an off-by-one constant, `and`/`or` swapped, a dropped `not`, or `return None`.
+   Up to three per commit, chosen reproducibly and spread over different lines
+   and kinds of change. With `--multi`, each commit also gets multi-line mutants:
+   several single-line mutants applied together on different lines, in different
+   files when the commit touched more than one, like a change that is wrong in
+   more than one place. Commits whose changes contain nothing to mutate (version
+   bumps, messages, annotations) are skipped.
 4. **Ground truth.** With the commit and the mutant applied, the full suite runs.
    Tests that already fail without the mutant are ignored. The mutant is
    *detected* if any other test fails; those tests are its *killers*.
@@ -71,18 +74,26 @@ these categories:
 - Durations come from one machine and include noise; ratios are more stable than seconds.
 - Old commits are tested with today's versions of pytest and other test dependencies.
   Commits whose suite no longer runs are skipped and listed in the results.
-- Three repositories, all pure Python libraries with fast suites. Applications with
-  databases, network calls or heavy fixtures are not covered yet.
+- Eight repositories: six libraries and two applications, both command line tools
+  that keep their state in SQLite. Web applications backed by a database server,
+  network calls and suites that take many minutes are not covered: on the machine
+  the results come from, a suite of ten minutes made the run impractical.
+- Each repository is labelled `library` or `application` in the manifest; the
+  report breaks results down by that label and by single-line and multi-line
+  mutants. Groups are small, so differences between them are indicative only.
 
 ## Reproduce
 
 Requires [uv](https://docs.astral.sh/uv/) and network access to GitHub and PyPI.
 
 ```bash
-uv run python bench/run_benchmark.py run --commits 8 --mutants 3 --jobs 3
+uv run python bench/run_benchmark.py run --commits 10 --mutants 3 --multi 1 --jobs 2
 uv run python bench/run_benchmark.py analyze
 uv run python bench/run_benchmark.py report
 ```
+
+The published results use five commits for llm, whose suite takes about three
+minutes (`--repo llm --commits 5`), and ten for every other repository.
 
 Repositories and virtual environments are created under `~/.cache/impacta-bench/`
 (`--work-dir` to change it), outside this repository so its pytest settings do not apply. Results go
@@ -91,4 +102,5 @@ to `bench/results/`: one JSON line per mutant in `<repo>.jsonl`, the aggregate i
 An interrupted `run` resumes where it stopped.
 
 To add a repository, append an entry to `manifest.toml` with its URL, a full commit
-sha, its source and test paths, and the packages its tests need.
+sha, its source and test paths, the packages its tests need, its `kind`, and a
+`timeout` in seconds for one run of its suite if it needs more than 900.
