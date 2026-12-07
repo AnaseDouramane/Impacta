@@ -7,6 +7,19 @@ version can change behaviour or configuration.
 
 ## [Unreleased]
 
+### Fixed
+
+- Projects without their own pytest configuration, inside a directory that has one:
+  test ids no longer get that directory's prefix, so changed test files are selected.
+- `source-paths = ["mypackage"]` in a flat layout: modules are named
+  `mypackage.module`, so the import graph finds the tests that depend on them.
+
+### Benchmark
+
+- Seven projects, including two applications that keep their state in SQLite, and
+  mutants that change two or three lines at once; results broken down by kind of
+  project and size of change.
+
 ## [0.1.0] - 2026-12-06
 
 First release meant for use on real projects.
