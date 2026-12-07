@@ -7,7 +7,9 @@ from impacta_bench.manifest import ManifestError, load_manifest, select_specs
 
 def test_bundled_manifest_is_valid() -> None:
     specs = load_manifest()
-    assert [spec.name for spec in specs] == ["itsdangerous", "humanize", "click"]
+    names = [spec.name for spec in specs]
+    assert names[:3] == ["itsdangerous", "humanize", "click"]
+    assert {"marshmallow", "more-itertools", "flask"} <= set(names)
     assert all(len(spec.ref) == 40 for spec in specs)
     humanize = specs[1]
     assert "--ignore=tests/test_benchmarks.py" in humanize.pytest_args
