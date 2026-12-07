@@ -27,6 +27,7 @@ class RepoSpec:
     pytest_args: tuple[str, ...] = field(default_factory=tuple)
     python: str = "3.13"
     kind: str = "library"  # a library others import, or an application people run
+    timeout: int = 900  # seconds for one run of the suite; mutants can loop forever
 
 
 def load_manifest(path: Path = MANIFEST_PATH) -> list[RepoSpec]:
@@ -45,9 +46,12 @@ def load_manifest(path: Path = MANIFEST_PATH) -> list[RepoSpec]:
                 pytest_args=tuple(entry.get("pytest-args", [])),
                 python=str(entry.get("python", "3.13")),
                 kind=str(entry.get("kind", "library")),
+                timeout=int(entry.get("timeout", 900)),
             )
         except KeyError as exc:
             raise ManifestError(f"{path}: repository entry is missing {exc}") from exc
+        if spec.timeout <= 0:
+            raise ManifestError(f"{path}: {spec.name} timeout must be positive")
         if spec.kind not in KINDS:
             raise ManifestError(f"{path}: {spec.name} kind must be one of {', '.join(KINDS)}")
         if len(spec.ref) != 40:

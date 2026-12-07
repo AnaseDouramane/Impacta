@@ -19,8 +19,6 @@ from impacta_bench.env import RepoEnv, checkout
 from impacta_bench.mutation import AnyMutant, Mutant, choose, combine, find_mutants
 from impacta_bench.sampling import SampledCommit
 
-SUITE_TIMEOUT = 900  # seconds; mutants can create infinite loops
-
 
 @dataclass
 class MapBuild:
@@ -107,7 +105,7 @@ def run_suite(env: RepoEnv) -> SuiteRun:
                 env=environment,
                 capture_output=True,
                 text=True,
-                timeout=SUITE_TIMEOUT,
+                timeout=env.spec.timeout,
                 check=False,
             )
         except subprocess.TimeoutExpired:
