@@ -48,3 +48,13 @@ def test_kinds_are_validated(tmp_path: Path) -> None:
     path.write_text(f'[[repo]]\nname = "x"\nurl = "u"\nref = "{sha}"\nkind = "app"\n')
     with pytest.raises(ManifestError, match="kind"):
         load_manifest(path)
+
+
+def test_timeout_defaults_and_validation(tmp_path: Path) -> None:
+    path = tmp_path / "manifest.toml"
+    sha = "a" * 40
+    path.write_text(f'[[repo]]\nname = "x"\nurl = "u"\nref = "{sha}"\n')
+    assert load_manifest(path)[0].timeout == 900
+    path.write_text(f'[[repo]]\nname = "x"\nurl = "u"\nref = "{sha}"\ntimeout = 0\n')
+    with pytest.raises(ManifestError, match="timeout"):
+        load_manifest(path)

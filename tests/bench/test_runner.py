@@ -1,3 +1,5 @@
+from dataclasses import replace
+
 from impacta.store import CoverageMap
 from impacta_bench.env import RepoEnv
 from impacta_bench.runner import (
@@ -137,3 +139,13 @@ def test_commit_mutants_add_multi_line_mutants(tiny_env: RepoEnv) -> None:
     assert all({p.line for p in m.parts} == {2, 3} for m in multis)
     truth = ground_truth(tiny_env, commit, multis[0], baseline_failures=set())
     assert truth.status == "killed"
+
+
+def test_run_suite_stops_at_the_repository_timeout(tiny_env: RepoEnv) -> None:
+    (tiny_env.root / "tests/test_slow.py").write_text(
+        "import time\n\n\ndef test_slow() -> None:\n    time.sleep(30)\n", encoding="utf-8"
+    )
+    env = replace(tiny_env, spec=replace(tiny_env.spec, timeout=3))
+    suite = run_suite(env)
+    assert suite.timed_out
+    assert suite.seconds < 20
