@@ -66,3 +66,29 @@ test-paths = ["tests"]
 install = ["pytest", "asgiref", "python-dotenv"]
 # The project turns warnings into errors; old commits warn about today's dependencies.
 pytest-args = ["-W", "ignore::DeprecationWarning", "-W", "ignore::pytest.PytestRemovedIn10Warning"]
+
+[[repo]]
+name = "sqlite-utils"
+kind = "application"
+url = "https://github.com/simonw/sqlite-utils.git"
+ref = "ced72c7bd160fd26a3475f3fdbcf1894436acb74"
+source-paths = ["sqlite_utils"]
+test-paths = ["tests"]
+install = ["pytest", "hypothesis", "cogapp"]
+
+[[repo]]
+name = "llm"
+kind = "application"
+url = "https://github.com/simonw/llm.git"
+ref = "9badf01f54699470a9bade3d2ea97869e0b38aab"
+source-paths = ["llm"]
+test-paths = ["tests"]
+install = [
+    "pytest",
+    "pytest-asyncio",
+    "pytest-recording",
+    "httpx2-pytest",
+    "cogapp",
+    "numpy",
+    "llm-echo==0.3a3",
+]
