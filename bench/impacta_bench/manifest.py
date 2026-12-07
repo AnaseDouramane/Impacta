@@ -7,6 +7,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 MANIFEST_PATH = Path(__file__).resolve().parent.parent / "manifest.toml"
+KINDS = ("library", "application")
 
 
 class ManifestError(ValueError):
@@ -25,6 +26,7 @@ class RepoSpec:
     install: tuple[str, ...] = ("pytest",)
     pytest_args: tuple[str, ...] = field(default_factory=tuple)
     python: str = "3.13"
+    kind: str = "library"  # a library others import, or an application people run
 
 
 def load_manifest(path: Path = MANIFEST_PATH) -> list[RepoSpec]:
@@ -42,9 +44,12 @@ def load_manifest(path: Path = MANIFEST_PATH) -> list[RepoSpec]:
                 install=tuple(entry.get("install", ["pytest"])),
                 pytest_args=tuple(entry.get("pytest-args", [])),
                 python=str(entry.get("python", "3.13")),
+                kind=str(entry.get("kind", "library")),
             )
         except KeyError as exc:
             raise ManifestError(f"{path}: repository entry is missing {exc}") from exc
+        if spec.kind not in KINDS:
+            raise ManifestError(f"{path}: {spec.name} kind must be one of {', '.join(KINDS)}")
         if len(spec.ref) != 40:
             raise ManifestError(f"{path}: {spec.name} must be pinned to a full commit sha")
         specs.append(spec)
