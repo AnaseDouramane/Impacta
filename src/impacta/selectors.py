@@ -83,7 +83,7 @@ class StaticSelector:
             if change.path in test_file_names:
                 changed_tests.add(change.path)
                 continue
-            module = module_for_path(change.path, config.source_paths)
+            module = module_for_path(change.path, config.source_paths, config.root)
             if module is not None and module in graph.modules:
                 result.changed_modules.add(module)
             elif is_test_file(PurePosixPath(change.path)) and change.status == "deleted":
@@ -92,7 +92,7 @@ class StaticSelector:
                 result.unmapped_files.append(change.path)
             if change.status in ("deleted", "renamed"):
                 gone = change.old_path if change.status == "renamed" else change.path
-                gone_module = module_for_path(gone or "", config.source_paths)
+                gone_module = module_for_path(gone or "", config.source_paths, config.root)
                 if gone_module is not None:
                     result.full_suite_reasons.append(
                         f"module {gone_module} was removed; its importers cannot be traced yet"

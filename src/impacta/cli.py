@@ -125,7 +125,9 @@ def _resolve_target(target: str, config: Config, dependency_graph: DependencyGra
             path = (Path.cwd() / path).resolve()
             if path.is_relative_to(config.root):
                 path = path.relative_to(config.root)
-        module = module_for_path(PurePosixPath(path.as_posix()).as_posix(), config.source_paths)
+        module = module_for_path(
+            PurePosixPath(path.as_posix()).as_posix(), config.source_paths, config.root
+        )
     if module is None or module not in dependency_graph.modules:
         hint = difflib.get_close_matches(target, list(dependency_graph.modules), n=3)
         suggestion = f" Did you mean: {', '.join(hint)}?" if hint else ""
