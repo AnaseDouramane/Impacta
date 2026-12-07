@@ -37,3 +37,32 @@ test-paths = ["tests"]
 install = ["pytest"]
 # Older commits use pytest features deprecated since; the projects run with warnings as errors.
 pytest-args = ["-W", "ignore::pytest.PytestRemovedIn10Warning", "-m", "not stress"]
+
+[[repo]]
+name = "marshmallow"
+kind = "library"
+url = "https://github.com/marshmallow-code/marshmallow.git"
+ref = "567dfde1763c0bf84434f0fc180e6eed4f2c6801"
+source-paths = ["src"]
+test-paths = ["tests"]
+install = ["pytest", "simplejson"]
+
+[[repo]]
+name = "more-itertools"
+kind = "library"
+url = "https://github.com/more-itertools/more-itertools.git"
+ref = "a6df84dc0cc1ba03a7e54f8e6c5a5450b1bfffe5"
+source-paths = ["more_itertools"]
+test-paths = ["tests"]
+install = ["pytest"]
+
+[[repo]]
+name = "flask"
+kind = "library"
+url = "https://github.com/pallets/flask.git"
+ref = "49943b5a94413a530761350f04e896f76e8d620e"
+source-paths = ["src"]
+test-paths = ["tests"]
+install = ["pytest", "asgiref", "python-dotenv"]
+# The project turns warnings into errors; old commits warn about today's dependencies.
+pytest-args = ["-W", "ignore::DeprecationWarning", "-W", "ignore::pytest.PytestRemovedIn10Warning"]
