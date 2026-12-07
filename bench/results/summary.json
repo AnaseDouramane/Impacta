@@ -1,59 +1,59 @@
 {
-  "generated_at": "2026-11-29T20:04:39+00:00",
-  "impacta_version": "0.0.1",
+  "generated_at": "2026-12-07T20:44:06+00:00",
+  "impacta_version": "0.1.0",
   "python": "3.13.18",
   "overall": {
-    "commits": 16,
-    "mutants": 35,
-    "killed": 28,
-    "survived": 7,
+    "commits": 56,
+    "mutants": 165,
+    "killed": 140,
+    "survived": 25,
     "timeout": 0,
     "suite_tests": 1657,
     "strategies": [
       {
         "strategy": "filename",
-        "mutants": 28,
-        "caught": 22,
-        "safety": 0.7857142857142857,
-        "mean_selection_ratio": 0.21995510642946117,
-        "median_selection_ratio": 0.09895833333333333,
-        "mean_time_ratio": 0.22203173796715361,
+        "mutants": 140,
+        "caught": 91,
+        "safety": 0.65,
+        "mean_selection_ratio": 0.27809868651279745,
+        "median_selection_ratio": 0.1812154988519972,
+        "mean_time_ratio": 0.39929776720718246,
         "full_suite_rate": 0.0
       },
       {
         "strategy": "impacta",
-        "mutants": 28,
-        "caught": 28,
+        "mutants": 140,
+        "caught": 140,
         "safety": 1.0,
-        "mean_selection_ratio": 0.47637029965561295,
-        "median_selection_ratio": 0.28827751196172247,
-        "mean_time_ratio": 0.4847342381023455,
-        "full_suite_rate": 0.07142857142857142
+        "mean_selection_ratio": 0.503576129286029,
+        "median_selection_ratio": 0.43738504515218984,
+        "mean_time_ratio": 0.6010145927581623,
+        "full_suite_rate": 0.02857142857142857
       },
       {
         "strategy": "impacta-static",
-        "mutants": 28,
-        "caught": 28,
+        "mutants": 140,
+        "caught": 140,
         "safety": 1.0,
-        "mean_selection_ratio": 1.0,
+        "mean_selection_ratio": 0.9128422753709531,
         "median_selection_ratio": 1.0,
-        "mean_time_ratio": 1.0,
-        "full_suite_rate": 0.07142857142857142
+        "mean_time_ratio": 0.9576478500440764,
+        "full_suite_rate": 0.02857142857142857
       },
       {
         "strategy": "random",
-        "mutants": 28,
-        "caught": 22,
-        "safety": 0.7857142857142857,
-        "mean_selection_ratio": 0.47637029965561295,
-        "median_selection_ratio": 0.28827751196172247,
-        "mean_time_ratio": 0.4832426955016508,
+        "mutants": 140,
+        "caught": 104,
+        "safety": 0.7428571428571429,
+        "mean_selection_ratio": 0.503576129286029,
+        "median_selection_ratio": 0.43738504515218984,
+        "mean_time_ratio": 0.501300724578334,
         "full_suite_rate": 0.0
       },
       {
         "strategy": "run-all",
-        "mutants": 28,
-        "caught": 28,
+        "mutants": 140,
+        "caught": 140,
         "safety": 1.0,
         "mean_selection_ratio": 1.0,
         "median_selection_ratio": 1.0,
@@ -62,39 +62,283 @@
       }
     ]
   },
+  "kinds": {
+    "application": {
+      "commits": 15,
+      "mutants": 47,
+      "killed": 44,
+      "survived": 3,
+      "timeout": 0,
+      "suite_tests": 1627,
+      "strategies": [
+        {
+          "strategy": "filename",
+          "mutants": 44,
+          "caught": 16,
+          "safety": 0.36363636363636365,
+          "mean_selection_ratio": 0.15771676880167476,
+          "median_selection_ratio": 0.14325931961543548,
+          "mean_time_ratio": 0.3970271557565209,
+          "full_suite_rate": 0.0
+        },
+        {
+          "strategy": "impacta",
+          "mutants": 44,
+          "caught": 44,
+          "safety": 1.0,
+          "mean_selection_ratio": 0.3842473630741372,
+          "median_selection_ratio": 0.43241041160466165,
+          "mean_time_ratio": 0.5674775029109606,
+          "full_suite_rate": 0.0
+        },
+        {
+          "strategy": "impacta-static",
+          "mutants": 44,
+          "caught": 44,
+          "safety": 1.0,
+          "mean_selection_ratio": 0.722679967089396,
+          "median_selection_ratio": 0.8987379572039599,
+          "mean_time_ratio": 0.8652431592311519,
+          "full_suite_rate": 0.0
+        },
+        {
+          "strategy": "random",
+          "mutants": 44,
+          "caught": 32,
+          "safety": 0.7272727272727273,
+          "mean_selection_ratio": 0.3842473630741372,
+          "median_selection_ratio": 0.43241041160466165,
+          "mean_time_ratio": 0.3845572475086984,
+          "full_suite_rate": 0.0
+        },
+        {
+          "strategy": "run-all",
+          "mutants": 44,
+          "caught": 44,
+          "safety": 1.0,
+          "mean_selection_ratio": 1.0,
+          "median_selection_ratio": 1.0,
+          "mean_time_ratio": 1.0,
+          "full_suite_rate": 1.0
+        }
+      ]
+    },
+    "library": {
+      "commits": 41,
+      "mutants": 118,
+      "killed": 96,
+      "survived": 22,
+      "timeout": 0,
+      "suite_tests": 1657,
+      "strategies": [
+        {
+          "strategy": "filename",
+          "mutants": 96,
+          "caught": 75,
+          "safety": 0.78125,
+          "mean_selection_ratio": 0.33327373213039535,
+          "median_selection_ratio": 0.19104524507750315,
+          "mean_time_ratio": 0.40033846412206897,
+          "full_suite_rate": 0.0
+        },
+        {
+          "strategy": "impacta",
+          "mutants": 96,
+          "caught": 96,
+          "safety": 1.0,
+          "mean_selection_ratio": 0.5582684804664795,
+          "median_selection_ratio": 0.5296735905044511,
+          "mean_time_ratio": 0.6163857589381296,
+          "full_suite_rate": 0.041666666666666664
+        },
+        {
+          "strategy": "impacta-static",
+          "mutants": 96,
+          "caught": 96,
+          "safety": 1.0,
+          "mean_selection_ratio": 1.0,
+          "median_selection_ratio": 1.0,
+          "mean_time_ratio": 1.0,
+          "full_suite_rate": 0.041666666666666664
+        },
+        {
+          "strategy": "random",
+          "mutants": 96,
+          "caught": 72,
+          "safety": 0.75,
+          "mean_selection_ratio": 0.5582684804664795,
+          "median_selection_ratio": 0.5296735905044511,
+          "mean_time_ratio": 0.5548081515685835,
+          "full_suite_rate": 0.0
+        },
+        {
+          "strategy": "run-all",
+          "mutants": 96,
+          "caught": 96,
+          "safety": 1.0,
+          "mean_selection_ratio": 1.0,
+          "median_selection_ratio": 1.0,
+          "mean_time_ratio": 1.0,
+          "full_suite_rate": 1.0
+        }
+      ]
+    }
+  },
+  "sizes": {
+    "multi-line": {
+      "commits": 36,
+      "mutants": 36,
+      "killed": 32,
+      "survived": 4,
+      "timeout": 0,
+      "suite_tests": 1657,
+      "strategies": [
+        {
+          "strategy": "filename",
+          "mutants": 32,
+          "caught": 23,
+          "safety": 0.71875,
+          "mean_selection_ratio": 0.28206200031583656,
+          "median_selection_ratio": 0.19844669718770439,
+          "mean_time_ratio": 0.4343954092649868,
+          "full_suite_rate": 0.0
+        },
+        {
+          "strategy": "impacta",
+          "mutants": 32,
+          "caught": 32,
+          "safety": 1.0,
+          "mean_selection_ratio": 0.4495547567749231,
+          "median_selection_ratio": 0.4350032965742723,
+          "mean_time_ratio": 0.5642230424081284,
+          "full_suite_rate": 0.0
+        },
+        {
+          "strategy": "impacta-static",
+          "mutants": 32,
+          "caught": 32,
+          "safety": 1.0,
+          "mean_selection_ratio": 0.8920032158245401,
+          "median_selection_ratio": 1.0,
+          "mean_time_ratio": 0.9487715859126999,
+          "full_suite_rate": 0.0
+        },
+        {
+          "strategy": "random",
+          "mutants": 32,
+          "caught": 23,
+          "safety": 0.71875,
+          "mean_selection_ratio": 0.4495547567749231,
+          "median_selection_ratio": 0.4350032965742723,
+          "mean_time_ratio": 0.43989269732806524,
+          "full_suite_rate": 0.0
+        },
+        {
+          "strategy": "run-all",
+          "mutants": 32,
+          "caught": 32,
+          "safety": 1.0,
+          "mean_selection_ratio": 1.0,
+          "median_selection_ratio": 1.0,
+          "mean_time_ratio": 1.0,
+          "full_suite_rate": 1.0
+        }
+      ]
+    },
+    "single-line": {
+      "commits": 56,
+      "mutants": 129,
+      "killed": 108,
+      "survived": 21,
+      "timeout": 0,
+      "suite_tests": 1657,
+      "strategies": [
+        {
+          "strategy": "filename",
+          "mutants": 108,
+          "caught": 68,
+          "safety": 0.6296296296296297,
+          "mean_selection_ratio": 0.276924371311897,
+          "median_selection_ratio": 0.1595495915831185,
+          "mean_time_ratio": 0.3888984658567219,
+          "full_suite_rate": 0.0
+        },
+        {
+          "strategy": "impacta",
+          "mutants": 108,
+          "caught": 108,
+          "safety": 1.0,
+          "mean_selection_ratio": 0.5195824618819123,
+          "median_selection_ratio": 0.4376443418013857,
+          "mean_time_ratio": 0.6119157928618759,
+          "full_suite_rate": 0.037037037037037035
+        },
+        {
+          "strategy": "impacta-static",
+          "mutants": 108,
+          "caught": 108,
+          "safety": 1.0,
+          "mean_selection_ratio": 0.9190168115328532,
+          "median_selection_ratio": 1.0,
+          "mean_time_ratio": 0.9602778542311509,
+          "full_suite_rate": 0.037037037037037035
+        },
+        {
+          "strategy": "random",
+          "mutants": 108,
+          "caught": 81,
+          "safety": 0.75,
+          "mean_selection_ratio": 0.5195824618819123,
+          "median_selection_ratio": 0.4376443418013857,
+          "mean_time_ratio": 0.5194956956154506,
+          "full_suite_rate": 0.0
+        },
+        {
+          "strategy": "run-all",
+          "mutants": 108,
+          "caught": 108,
+          "safety": 1.0,
+          "mean_selection_ratio": 1.0,
+          "median_selection_ratio": 1.0,
+          "mean_time_ratio": 1.0,
+          "full_suite_rate": 1.0
+        }
+      ]
+    }
+  },
   "repos": {
     "click": {
-      "commits": 8,
-      "mutants": 16,
-      "killed": 10,
+      "commits": 10,
+      "mutants": 29,
+      "killed": 23,
       "survived": 6,
       "timeout": 0,
       "suite_tests": 1657,
       "strategies": [
         {
           "strategy": "filename",
-          "mutants": 10,
-          "caught": 4,
-          "safety": 0.4,
-          "mean_selection_ratio": 0.03466879623711922,
-          "median_selection_ratio": 0.0160024154589372,
-          "mean_time_ratio": 0.024230113345512862,
+          "mutants": 23,
+          "caught": 10,
+          "safety": 0.43478260869565216,
+          "mean_selection_ratio": 0.03993402661287698,
+          "median_selection_ratio": 0.0320048309178744,
+          "mean_time_ratio": 0.0420053361760064,
           "full_suite_rate": 0.0
         },
         {
           "strategy": "impacta",
-          "mutants": 10,
-          "caught": 10,
+          "mutants": 23,
+          "caught": 23,
           "safety": 1.0,
-          "mean_selection_ratio": 0.3357436517448821,
-          "median_selection_ratio": 0.21428571428571427,
-          "mean_time_ratio": 0.34223992977523326,
+          "mean_selection_ratio": 0.4790174418398855,
+          "median_selection_ratio": 0.19230769230769232,
+          "mean_time_ratio": 0.45520827902011873,
           "full_suite_rate": 0.0
         },
         {
           "strategy": "impacta-static",
-          "mutants": 10,
-          "caught": 10,
+          "mutants": 23,
+          "caught": 23,
           "safety": 1.0,
           "mean_selection_ratio": 1.0,
           "median_selection_ratio": 1.0,
@@ -103,18 +347,18 @@
         },
         {
           "strategy": "random",
-          "mutants": 10,
-          "caught": 6,
-          "safety": 0.6,
-          "mean_selection_ratio": 0.3357436517448821,
-          "median_selection_ratio": 0.21428571428571427,
-          "mean_time_ratio": 0.361512295492072,
+          "mutants": 23,
+          "caught": 14,
+          "safety": 0.6086956521739131,
+          "mean_selection_ratio": 0.4790174418398855,
+          "median_selection_ratio": 0.19230769230769232,
+          "mean_time_ratio": 0.4758134447133584,
           "full_suite_rate": 0.0
         },
         {
           "strategy": "run-all",
-          "mutants": 10,
-          "caught": 10,
+          "mutants": 23,
+          "caught": 23,
           "safety": 1.0,
           "mean_selection_ratio": 1.0,
           "median_selection_ratio": 1.0,
@@ -122,60 +366,123 @@
           "full_suite_rate": 1.0
         }
       ],
-      "ref": "08b803cf32ceb2ae6a772c62d5da42757a897d44"
+      "ref": "08b803cf32ceb2ae6a772c62d5da42757a897d44",
+      "kind": "library"
+    },
+    "flask": {
+      "commits": 1,
+      "mutants": 4,
+      "killed": 1,
+      "survived": 3,
+      "timeout": 0,
+      "suite_tests": 494,
+      "strategies": [
+        {
+          "strategy": "filename",
+          "mutants": 1,
+          "caught": 0,
+          "safety": 0.0,
+          "mean_selection_ratio": 0.030364372469635626,
+          "median_selection_ratio": 0.030364372469635626,
+          "mean_time_ratio": 0.030587690434402858,
+          "full_suite_rate": 0.0
+        },
+        {
+          "strategy": "impacta",
+          "mutants": 1,
+          "caught": 1,
+          "safety": 1.0,
+          "mean_selection_ratio": 1.0,
+          "median_selection_ratio": 1.0,
+          "mean_time_ratio": 1.0,
+          "full_suite_rate": 0.0
+        },
+        {
+          "strategy": "impacta-static",
+          "mutants": 1,
+          "caught": 1,
+          "safety": 1.0,
+          "mean_selection_ratio": 1.0,
+          "median_selection_ratio": 1.0,
+          "mean_time_ratio": 1.0,
+          "full_suite_rate": 0.0
+        },
+        {
+          "strategy": "random",
+          "mutants": 1,
+          "caught": 1,
+          "safety": 1.0,
+          "mean_selection_ratio": 1.0,
+          "median_selection_ratio": 1.0,
+          "mean_time_ratio": 1.0,
+          "full_suite_rate": 0.0
+        },
+        {
+          "strategy": "run-all",
+          "mutants": 1,
+          "caught": 1,
+          "safety": 1.0,
+          "mean_selection_ratio": 1.0,
+          "median_selection_ratio": 1.0,
+          "mean_time_ratio": 1.0,
+          "full_suite_rate": 1.0
+        }
+      ],
+      "ref": "49943b5a94413a530761350f04e896f76e8d620e",
+      "kind": "library"
     },
     "humanize": {
-      "commits": 8,
-      "mutants": 19,
-      "killed": 18,
-      "survived": 1,
+      "commits": 10,
+      "mutants": 31,
+      "killed": 29,
+      "survived": 2,
       "timeout": 0,
       "suite_tests": 866,
       "strategies": [
         {
           "strategy": "filename",
-          "mutants": 18,
-          "caught": 18,
+          "mutants": 29,
+          "caught": 29,
           "safety": 1.0,
-          "mean_selection_ratio": 0.32289194542520666,
-          "median_selection_ratio": 0.30101554681180676,
-          "mean_time_ratio": 0.3319215294236207,
+          "mean_selection_ratio": 0.4050080256085217,
+          "median_selection_ratio": 0.4561200923787529,
+          "mean_time_ratio": 0.4912779194755782,
           "full_suite_rate": 0.0
         },
         {
           "strategy": "impacta",
-          "mutants": 18,
-          "caught": 18,
+          "mutants": 29,
+          "caught": 29,
           "safety": 1.0,
-          "mean_selection_ratio": 0.5544962151615745,
-          "median_selection_ratio": 0.3406466512702079,
-          "mean_time_ratio": 0.563897742728519,
-          "full_suite_rate": 0.1111111111111111
+          "mean_selection_ratio": 0.3766049972152077,
+          "median_selection_ratio": 0.3325635103926097,
+          "mean_time_ratio": 0.4875733123863298,
+          "full_suite_rate": 0.0
         },
         {
           "strategy": "impacta-static",
-          "mutants": 18,
-          "caught": 18,
+          "mutants": 29,
+          "caught": 29,
           "safety": 1.0,
           "mean_selection_ratio": 1.0,
           "median_selection_ratio": 1.0,
           "mean_time_ratio": 1.0,
-          "full_suite_rate": 0.1111111111111111
+          "full_suite_rate": 0.0
         },
         {
           "strategy": "random",
-          "mutants": 18,
-          "caught": 16,
-          "safety": 0.8888888888888888,
-          "mean_selection_ratio": 0.5544962151615745,
-          "median_selection_ratio": 0.3406466512702079,
-          "mean_time_ratio": 0.5508706955069723,
+          "mutants": 29,
+          "caught": 21,
+          "safety": 0.7241379310344828,
+          "mean_selection_ratio": 0.3766049972152077,
+          "median_selection_ratio": 0.3325635103926097,
+          "mean_time_ratio": 0.37682661365426195,
           "full_suite_rate": 0.0
         },
         {
           "strategy": "run-all",
-          "mutants": 18,
-          "caught": 18,
+          "mutants": 29,
+          "caught": 29,
           "safety": 1.0,
           "mean_selection_ratio": 1.0,
           "median_selection_ratio": 1.0,
@@ -183,7 +490,8 @@
           "full_suite_rate": 1.0
         }
       ],
-      "ref": "74f1c4ab64388a8e3449b7004f2b4c9b30f61e6d"
+      "ref": "74f1c4ab64388a8e3449b7004f2b4c9b30f61e6d",
+      "kind": "library"
     },
     "itsdangerous": {
       "commits": 0,
@@ -193,7 +501,256 @@
       "timeout": 0,
       "suite_tests": 0,
       "strategies": [],
-      "ref": "672971d66a2ef9f85151e53283113f33d642dabd"
+      "ref": "672971d66a2ef9f85151e53283113f33d642dabd",
+      "kind": "library"
+    },
+    "llm": {
+      "commits": 5,
+      "mutants": 13,
+      "killed": 12,
+      "survived": 1,
+      "timeout": 0,
+      "suite_tests": 1598,
+      "strategies": [
+        {
+          "strategy": "filename",
+          "mutants": 12,
+          "caught": 1,
+          "safety": 0.08333333333333333,
+          "mean_selection_ratio": 0.09152830767447444,
+          "median_selection_ratio": 0.10075093867334167,
+          "mean_time_ratio": 0.09274003668433929,
+          "full_suite_rate": 0.0
+        },
+        {
+          "strategy": "impacta",
+          "mutants": 12,
+          "caught": 12,
+          "safety": 1.0,
+          "mean_selection_ratio": 0.1944996624923388,
+          "median_selection_ratio": 0.06850182490464551,
+          "mean_time_ratio": 0.35275948798124873,
+          "full_suite_rate": 0.0
+        },
+        {
+          "strategy": "impacta-static",
+          "mutants": 12,
+          "caught": 12,
+          "safety": 1.0,
+          "mean_selection_ratio": 0.6548528909521308,
+          "median_selection_ratio": 0.8467792370231395,
+          "mean_time_ratio": 0.7079216600483144,
+          "full_suite_rate": 0.0
+        },
+        {
+          "strategy": "random",
+          "mutants": 12,
+          "caught": 5,
+          "safety": 0.4166666666666667,
+          "mean_selection_ratio": 0.1944996624923388,
+          "median_selection_ratio": 0.06850182490464551,
+          "mean_time_ratio": 0.1889252770105749,
+          "full_suite_rate": 0.0
+        },
+        {
+          "strategy": "run-all",
+          "mutants": 12,
+          "caught": 12,
+          "safety": 1.0,
+          "mean_selection_ratio": 1.0,
+          "median_selection_ratio": 1.0,
+          "mean_time_ratio": 1.0,
+          "full_suite_rate": 1.0
+        }
+      ],
+      "ref": "9badf01f54699470a9bade3d2ea97869e0b38aab",
+      "kind": "application"
+    },
+    "marshmallow": {
+      "commits": 10,
+      "mutants": 24,
+      "killed": 16,
+      "survived": 8,
+      "timeout": 0,
+      "suite_tests": 1192,
+      "strategies": [
+        {
+          "strategy": "filename",
+          "mutants": 16,
+          "caught": 9,
+          "safety": 0.5625,
+          "mean_selection_ratio": 0.08326122287281758,
+          "median_selection_ratio": 0.09121621621621621,
+          "mean_time_ratio": 0.08405694393430348,
+          "full_suite_rate": 0.0
+        },
+        {
+          "strategy": "impacta",
+          "mutants": 16,
+          "caught": 16,
+          "safety": 1.0,
+          "mean_selection_ratio": 0.627500649552234,
+          "median_selection_ratio": 0.6659628378378378,
+          "mean_time_ratio": 0.6526537590543247,
+          "full_suite_rate": 0.25
+        },
+        {
+          "strategy": "impacta-static",
+          "mutants": 16,
+          "caught": 16,
+          "safety": 1.0,
+          "mean_selection_ratio": 1.0,
+          "median_selection_ratio": 1.0,
+          "mean_time_ratio": 1.0,
+          "full_suite_rate": 0.25
+        },
+        {
+          "strategy": "random",
+          "mutants": 16,
+          "caught": 14,
+          "safety": 0.875,
+          "mean_selection_ratio": 0.627500649552234,
+          "median_selection_ratio": 0.6659628378378378,
+          "mean_time_ratio": 0.6292593375090109,
+          "full_suite_rate": 0.0
+        },
+        {
+          "strategy": "run-all",
+          "mutants": 16,
+          "caught": 16,
+          "safety": 1.0,
+          "mean_selection_ratio": 1.0,
+          "median_selection_ratio": 1.0,
+          "mean_time_ratio": 1.0,
+          "full_suite_rate": 1.0
+        }
+      ],
+      "ref": "567dfde1763c0bf84434f0fc180e6eed4f2c6801",
+      "kind": "library"
+    },
+    "more-itertools": {
+      "commits": 10,
+      "mutants": 30,
+      "killed": 27,
+      "survived": 3,
+      "timeout": 0,
+      "suite_tests": 705,
+      "strategies": [
+        {
+          "strategy": "filename",
+          "mutants": 27,
+          "caught": 27,
+          "safety": 1.0,
+          "mean_selection_ratio": 0.6654821848644421,
+          "median_selection_ratio": 0.8137931034482758,
+          "mean_time_ratio": 0.8090300505739055,
+          "full_suite_rate": 0.0
+        },
+        {
+          "strategy": "impacta",
+          "mutants": 27,
+          "caught": 27,
+          "safety": 1.0,
+          "mean_selection_ratio": 0.7635117648291814,
+          "median_selection_ratio": 0.8142201834862385,
+          "mean_time_ratio": 0.8563391198712949,
+          "full_suite_rate": 0.0
+        },
+        {
+          "strategy": "impacta-static",
+          "mutants": 27,
+          "caught": 27,
+          "safety": 1.0,
+          "mean_selection_ratio": 1.0,
+          "median_selection_ratio": 1.0,
+          "mean_time_ratio": 1.0,
+          "full_suite_rate": 0.0
+        },
+        {
+          "strategy": "random",
+          "mutants": 27,
+          "caught": 22,
+          "safety": 0.8148148148148148,
+          "mean_selection_ratio": 0.7635117648291814,
+          "median_selection_ratio": 0.8142201834862385,
+          "mean_time_ratio": 0.7526574861503337,
+          "full_suite_rate": 0.0
+        },
+        {
+          "strategy": "run-all",
+          "mutants": 27,
+          "caught": 27,
+          "safety": 1.0,
+          "mean_selection_ratio": 1.0,
+          "median_selection_ratio": 1.0,
+          "mean_time_ratio": 1.0,
+          "full_suite_rate": 1.0
+        }
+      ],
+      "ref": "a6df84dc0cc1ba03a7e54f8e6c5a5450b1bfffe5",
+      "kind": "library"
+    },
+    "sqlite-utils": {
+      "commits": 10,
+      "mutants": 34,
+      "killed": 32,
+      "survived": 2,
+      "timeout": 0,
+      "suite_tests": 1627,
+      "strategies": [
+        {
+          "strategy": "filename",
+          "mutants": 32,
+          "caught": 15,
+          "safety": 0.46875,
+          "mean_selection_ratio": 0.1825374417243749,
+          "median_selection_ratio": 0.2656023222060958,
+          "mean_time_ratio": 0.511134825408589,
+          "full_suite_rate": 0.0
+        },
+        {
+          "strategy": "impacta",
+          "mutants": 32,
+          "caught": 32,
+          "safety": 1.0,
+          "mean_selection_ratio": 0.45540275079231163,
+          "median_selection_ratio": 0.437125748502994,
+          "mean_time_ratio": 0.6479967585096025,
+          "full_suite_rate": 0.0
+        },
+        {
+          "strategy": "impacta-static",
+          "mutants": 32,
+          "caught": 32,
+          "safety": 1.0,
+          "mean_selection_ratio": 0.7481151206408705,
+          "median_selection_ratio": 0.9506966773847803,
+          "mean_time_ratio": 0.9242387214247161,
+          "full_suite_rate": 0.0
+        },
+        {
+          "strategy": "random",
+          "mutants": 32,
+          "caught": 27,
+          "safety": 0.84375,
+          "mean_selection_ratio": 0.45540275079231163,
+          "median_selection_ratio": 0.437125748502994,
+          "mean_time_ratio": 0.4579192364454947,
+          "full_suite_rate": 0.0
+        },
+        {
+          "strategy": "run-all",
+          "mutants": 32,
+          "caught": 32,
+          "safety": 1.0,
+          "mean_selection_ratio": 1.0,
+          "median_selection_ratio": 1.0,
+          "mean_time_ratio": 1.0,
+          "full_suite_rate": 1.0
+        }
+      ],
+      "ref": "ced72c7bd160fd26a3475f3fdbcf1894436acb74",
+      "kind": "application"
     }
   }
 }
