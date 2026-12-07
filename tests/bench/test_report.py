@@ -1,7 +1,7 @@
 from pathlib import Path
 from typing import Any
 
-from impacta_bench.report import render_markdown, strategy_table, write_report
+from impacta_bench.report import group_table, render_markdown, strategy_table, write_report
 
 
 def _strategy(name: str, safety: float, ratio: float) -> dict[str, Any]:
@@ -35,8 +35,10 @@ SUMMARY = {
     "impacta_version": "0.0.1",
     "python": "3.13.0",
     "overall": SECTION,
+    "kinds": {"application": SECTION, "library": {**SECTION, "killed": 0}},
+    "sizes": {"multi-line": SECTION, "single-line": SECTION},
     "repos": {
-        "click": {**SECTION, "ref": "08b803cf32ce" + "0" * 28},
+        "click": {**SECTION, "ref": "08b803cf32ce" + "0" * 28, "kind": "library"},
         "empty": {**SECTION, "killed": 0},
     },
 }
@@ -61,3 +63,17 @@ def test_write_report_draws_charts(tmp_path: Path) -> None:
     path = write_report(SUMMARY, tmp_path)
     assert path.read_text().startswith("# Impacta benchmark results")
     assert (tmp_path / "tradeoff.png").stat().st_size > 1000
+
+
+def test_group_table_skips_groups_without_detected_bugs() -> None:
+    table = group_table(SUMMARY["kinds"], "Kind").splitlines()
+    assert table[0].startswith("| Kind | Detected bugs |")
+    assert table[2] == "| application | 10 | 10/10 | 12.0% / 6.0% | 4/10 | - |"
+    assert len(table) == 3
+
+
+def test_markdown_breaks_results_down() -> None:
+    text = render_markdown(SUMMARY, [])
+    assert "## Libraries and applications" in text
+    assert "## Single-line and multi-line changes" in text
+    assert "Library, pinned at `08b803cf32ce`" in text

@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import platform
 from collections import Counter
+from collections.abc import Callable
 from dataclasses import asdict
 from datetime import UTC, datetime
 from pathlib import Path
@@ -28,17 +29,41 @@ def load_results(results_dir: Path) -> dict[str, list[dict[str, Any]]]:
 
 def build_summary(results_dir: Path) -> dict[str, Any]:
     by_repo = load_results(results_dir)
-    refs = {spec.name: spec.ref for spec in load_manifest()}
+    specs = {spec.name: spec for spec in load_manifest()}
     everything = [record for records in by_repo.values() for record in records]
+
+    def kind(record: dict[str, Any]) -> str:
+        spec = specs.get(record["repo"])
+        return spec.kind if spec else "library"
+
+    def size(record: dict[str, Any]) -> str:
+        return "multi-line" if record["mutant"].get("size", 1) > 1 else "single-line"
+
     return {
         "generated_at": datetime.now(UTC).isoformat(timespec="seconds"),
         "impacta_version": __version__,
         "python": platform.python_version(),
         "overall": _section(everything),
+        "kinds": _grouped(everything, kind),
+        "sizes": _grouped(everything, size),
         "repos": {
-            name: {**_section(records), "ref": refs.get(name)} for name, records in by_repo.items()
+            name: {
+                **_section(records),
+                "ref": specs[name].ref if name in specs else None,
+                "kind": specs[name].kind if name in specs else "library",
+            }
+            for name, records in by_repo.items()
         },
     }
+
+
+def _grouped(
+    records: list[dict[str, Any]], key: Callable[[dict[str, Any]], str]
+) -> dict[str, dict[str, Any]]:
+    groups: dict[str, list[dict[str, Any]]] = {}
+    for record in records:
+        groups.setdefault(key(record), []).append(record)
+    return {name: _section(group) for name, group in sorted(groups.items())}
 
 
 def write_summary(results_dir: Path) -> Path:
