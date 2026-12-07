@@ -1,8 +1,11 @@
 # Repositories the benchmark replays. Each one is pinned to an exact commit so
 # results are reproducible; commits are sampled from the history behind it.
+# `kind` is "library" (code other projects import) or "application" (a program
+# people run, with its own state: a database, files, a command line).
 
 [[repo]]
 name = "itsdangerous"
+kind = "library"
 url = "https://github.com/pallets/itsdangerous.git"
 ref = "672971d66a2ef9f85151e53283113f33d642dabd"
 source-paths = ["src"]
@@ -11,6 +14,7 @@ install = ["pytest", "freezegun"]
 
 [[repo]]
 name = "humanize"
+kind = "library"
 url = "https://github.com/python-humanize/humanize.git"
 ref = "74f1c4ab64388a8e3449b7004f2b4c9b30f61e6d"
 source-paths = ["src"]
@@ -25,6 +29,7 @@ pytest-args = [
 
 [[repo]]
 name = "click"
+kind = "library"
 url = "https://github.com/pallets/click.git"
 ref = "08b803cf32ceb2ae6a772c62d5da42757a897d44"
 source-paths = ["src"]
