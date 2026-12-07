@@ -114,6 +114,10 @@ def run_with_coverage(
         "impacta.coverage_plugin",
         "-p",
         "no:cacheprovider",
+        # Node ids are relative to pytest's rootdir. Without a pytest configuration
+        # in the project, pytest can pick a parent directory instead, and the ids
+        # would not match the paths Impacta works with.
+        f"--rootdir={config.root}",
         *pytest_args,
         *tests,
     ]

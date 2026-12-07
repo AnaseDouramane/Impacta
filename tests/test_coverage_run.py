@@ -1,3 +1,4 @@
+import shutil
 from pathlib import Path
 
 import coverage
@@ -112,3 +113,22 @@ def test_cancel_stops_the_run(sample_project: Path) -> None:
     with pytest.raises(CoverageRunError, match="cancelled"):
         run_with_coverage(load_config(sample_project), ["tests/test_slow.py"], cancel=cancel)
     assert time.monotonic() - started < 10
+
+
+def test_node_ids_are_relative_to_the_project(sample_project: Path, tmp_path: Path) -> None:
+    # A project without its own pytest configuration, inside a directory that has one:
+    # pytest would take the outer directory as rootdir and prefix every node id.
+    outer = tmp_path / "outer"
+    project = outer / "project"
+    shutil.copytree(sample_project, project)
+    (outer / "pytest.ini").write_text("[pytest]\n", encoding="utf-8")
+    pyproject = project / "pyproject.toml"
+    text = pyproject.read_text(encoding="utf-8")
+    pyproject.write_text(text.split("[tool.pytest.ini_options]")[0], encoding="utf-8")
+    (project / "conftest.py").write_text(
+        "import pathlib, sys\n\nsys.path.insert(0, str(pathlib.Path(__file__).parent / 'src'))\n",
+        encoding="utf-8",
+    )
+    run = run_with_coverage(load_config(project))
+    assert len(run.results) == 11
+    assert all(nodeid.startswith("tests/") for nodeid in run.results)
