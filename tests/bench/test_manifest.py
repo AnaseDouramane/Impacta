@@ -10,6 +10,8 @@ def test_bundled_manifest_is_valid() -> None:
     names = [spec.name for spec in specs]
     assert names[:3] == ["itsdangerous", "humanize", "click"]
     assert {"marshmallow", "more-itertools", "flask"} <= set(names)
+    kinds = {spec.name: spec.kind for spec in specs}
+    assert kinds["sqlite-utils"] == kinds["llm"] == "application"
     assert all(len(spec.ref) == 40 for spec in specs)
     humanize = specs[1]
     assert "--ignore=tests/test_benchmarks.py" in humanize.pytest_args
