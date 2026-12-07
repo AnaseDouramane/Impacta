@@ -58,6 +58,8 @@ def run_repo(
     seed: int,
     log: Log = print,
     llm: tuple[str, str] | None = None,
+    multi: int = 0,
+    multi_size: int = 3,
 ) -> Path:
     """Benchmark one repository, appending one JSON record per mutant.
 
@@ -78,7 +80,7 @@ def run_repo(
             break
         if commit.sha in finished:
             continue
-        chosen = commit_mutants(env, commit, mutants, seed)
+        chosen = commit_mutants(env, commit, mutants, seed, multi=multi, multi_size=multi_size)
         if not chosen:
             _append(path, {"type": "commit-skipped", "commit": commit.sha, "reason": "no mutants"})
             continue
@@ -130,7 +132,14 @@ def _mutant_record(
         "commit": commit.sha,
         "parent": commit.parent,
         "subject": commit.subject,
-        "mutant": {**asdict(mutant), "id": mutant.id},
+        "mutant": {
+            **asdict(mutant),
+            "id": mutant.id,
+            "path": mutant.path,
+            "paths": list(mutant.paths),
+            "line": mutant.line,
+            "size": mutant.size,
+        },
         "status": truth.status,
         "killers": sorted(truth.killers),
         "suite_seconds": round(truth.suite.seconds, 3),
@@ -153,17 +162,40 @@ def run_many(
     seed: int,
     jobs: int = 1,
     llm: tuple[str, str] | None = None,
+    multi: int = 0,
+    multi_size: int = 3,
 ) -> list[Path]:
     """Benchmark several repositories, ``jobs`` at a time."""
     if jobs <= 1:
         return [
-            run_repo(spec, work_dir, results_dir, commits, mutants, seed, llm=llm) for spec in specs
+            run_repo(
+                spec,
+                work_dir,
+                results_dir,
+                commits,
+                mutants,
+                seed,
+                llm=llm,
+                multi=multi,
+                multi_size=multi_size,
+            )
+            for spec in specs
         ]
     paths = []
     with ProcessPoolExecutor(max_workers=jobs) as pool:
         futures = {
             pool.submit(
-                run_repo, spec, work_dir, results_dir, commits, mutants, seed, print, llm
+                run_repo,
+                spec,
+                work_dir,
+                results_dir,
+                commits,
+                mutants,
+                seed,
+                print,
+                llm=llm,
+                multi=multi,
+                multi_size=multi_size,
             ): spec
             for spec in specs
         }

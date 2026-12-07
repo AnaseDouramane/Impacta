@@ -24,15 +24,19 @@ CATEGORIES = {
 }
 
 
-def diagnose(store: CoverageMap, path: str, killers: Iterable[str], fallback: bool) -> str:
+def diagnose(
+    store: CoverageMap, paths: str | Iterable[str], killers: Iterable[str], fallback: bool
+) -> str:
     """Pick the category that best explains a miss, from the parent's coverage map."""
+    paths = [paths] if isinstance(paths, str) else list(paths)
     known = set(store.test_results()) | _all_tests(store)
     killers = list(killers)
     if not any(k in known for k in killers):
         return "unknown-test"
     if fallback:
         return "graph-gap"
-    file_tests = set(store.tests_covering(path, set(range(1, 100_000))))
+    every_line = set(range(1, 100_000))
+    file_tests = {test for path in paths for test in store.tests_covering(path, every_line)}
     if not any(k in file_tests for k in killers):
         return "file-not-run"
     return "lines-not-run"
@@ -51,14 +55,14 @@ def annotate(record: dict[str, Any], env: RepoEnv) -> dict[str, Any]:
         return record
     commit = SampledCommit(record["commit"], record["parent"], record["subject"], ())
     build_parent_map(env, commit)
-    path = record["mutant"]["path"]
+    paths = record["mutant"].get("paths") or [record["mutant"]["path"]]
     with CoverageMap.open(bench_config(env)) as store:
         for selection in missed:
             fallback = (
-                path in selection.get("fallback_files", {})
+                any(path in selection.get("fallback_files", {}) for path in paths)
                 or selection["strategy"] == "impacta-static"
             )
-            selection["miss"] = diagnose(store, path, record["killers"], fallback)
+            selection["miss"] = diagnose(store, paths, record["killers"], fallback)
     return record
 
 

@@ -22,7 +22,11 @@ def build_parser() -> argparse.ArgumentParser:
     run = commands.add_parser("run", help="Run the benchmark.")
     run.add_argument("--repo", action="append", help="Only these repositories (repeatable).")
     run.add_argument("--commits", type=int, default=8, help="Commits sampled per repository.")
-    run.add_argument("--mutants", type=int, default=3, help="Mutants per commit.")
+    run.add_argument("--mutants", type=int, default=3, help="Single-line mutants per commit.")
+    run.add_argument(
+        "--multi", type=int, default=0, help="Multi-line mutants per commit, besides those."
+    )
+    run.add_argument("--multi-size", type=int, default=3, help="Lines changed by each one.")
     run.add_argument("--seed", type=int, default=0)
     run.add_argument("--jobs", type=int, default=1, help="Repositories benchmarked in parallel.")
     run.add_argument("--llm-provider", help="Also score Impacta with this model provider.")
@@ -56,6 +60,8 @@ def main(argv: Sequence[str] | None = None) -> int:
             args.seed,
             args.jobs,
             llm=llm,
+            multi=args.multi,
+            multi_size=args.multi_size,
         )
         for path in paths:
             print(f"results: {path}")

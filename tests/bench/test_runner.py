@@ -125,3 +125,15 @@ def test_impacta_selection_with_a_model(tiny_env: RepoEnv) -> None:
     assert outcome.caught
     # Only Python changed, so the model was never asked.
     assert client.prompts == []
+
+
+def test_commit_mutants_add_multi_line_mutants(tiny_env: RepoEnv) -> None:
+    (commit,) = sample_commits(tiny_env.root, tiny_env.spec, 5)
+    mutants = commit_mutants(tiny_env, commit, count=1, seed=0, multi=2, multi_size=2)
+    singles = [m for m in mutants if m.size == 1]
+    multis = [m for m in mutants if m.size > 1]
+    assert len(singles) == 1
+    assert multis
+    assert all({p.line for p in m.parts} == {2, 3} for m in multis)
+    truth = ground_truth(tiny_env, commit, multis[0], baseline_failures=set())
+    assert truth.status == "killed"
