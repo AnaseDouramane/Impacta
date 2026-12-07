@@ -94,6 +94,7 @@ def run_suite(env: RepoEnv) -> SuiteRun:
             "impacta.coverage_plugin",
             "-p",
             "no:cacheprovider",
+            f"--rootdir={env.root}",
             *env.spec.pytest_args,
             *env.spec.test_paths,
         ]

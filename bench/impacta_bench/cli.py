@@ -7,7 +7,9 @@ from collections.abc import Sequence
 from pathlib import Path
 
 BENCH_DIR = Path(__file__).resolve().parent.parent
-DEFAULT_WORK_DIR = BENCH_DIR / ".work"
+# Outside this repository: a checkout inside it would pick up this project's pytest
+# configuration whenever the benchmarked repository has none of its own.
+DEFAULT_WORK_DIR = Path.home() / ".cache" / "impacta-bench"
 DEFAULT_RESULTS_DIR = BENCH_DIR / "results"
 
 

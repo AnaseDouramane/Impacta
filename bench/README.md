@@ -84,7 +84,8 @@ uv run python bench/run_benchmark.py analyze
 uv run python bench/run_benchmark.py report
 ```
 
-Repositories and virtual environments are created under `bench/.work/`. Results go
+Repositories and virtual environments are created under `~/.cache/impacta-bench/`
+(`--work-dir` to change it), outside this repository so its pytest settings do not apply. Results go
 to `bench/results/`: one JSON line per mutant in `<repo>.jsonl`, the aggregate in
 `summary.json`, and the readable report in [`REPORT.md`](results/REPORT.md).
 An interrupted `run` resumes where it stopped.
