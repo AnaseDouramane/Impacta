@@ -34,13 +34,34 @@ def module_name(relative_path: PurePosixPath) -> str | None:
     return ".".join(parts)
 
 
+def import_roots(root: Path, source_paths: Iterable[str]) -> tuple[str, ...]:
+    """The directories module names are counted from, one per source path.
+
+    A source path is usually the directory that holds packages (``src``). When it
+    is a package itself (``source-paths = ["mypkg"]`` in a flat layout), its
+    modules are still imported as ``mypkg.module``, so names are counted from the
+    directory above the outermost package.
+    """
+    roots: list[str] = []
+    for source in source_paths:
+        path = PurePosixPath(source)
+        while path != PurePosixPath(".") and (root / path / "__init__.py").is_file():
+            path = path.parent
+        if path.as_posix() not in roots:
+            roots.append(path.as_posix())
+    return tuple(roots)
+
+
 def discover_modules(root: Path, source_paths: Iterable[str]) -> dict[str, Module]:
     """Map every importable module under the source paths to its file."""
     modules: dict[str, Module] = {}
-    for source in source_paths:
+    source_paths = tuple(source_paths)
+    for source, import_root in zip(
+        source_paths, _import_root_each(root, source_paths), strict=True
+    ):
         source_root = root / source
         for file in _iter_python_files(source_root):
-            name = module_name(PurePosixPath(file.relative_to(source_root).as_posix()))
+            name = module_name(PurePosixPath(file.relative_to(root / import_root).as_posix()))
             if name is None or name in modules:
                 continue
             modules[name] = Module(
@@ -51,15 +72,26 @@ def discover_modules(root: Path, source_paths: Iterable[str]) -> dict[str, Modul
     return dict(sorted(modules.items()))
 
 
-def module_for_path(path: str, source_paths: Iterable[str]) -> str | None:
-    """Return the module name for a path relative to the project root, if any."""
+def _import_root_each(root: Path, source_paths: tuple[str, ...]) -> list[str]:
+    return [import_roots(root, [source])[0] for source in source_paths]
+
+
+def module_for_path(path: str, source_paths: Iterable[str], root: Path | None = None) -> str | None:
+    """Return the module name for a path relative to the project root, if any.
+
+    With ``root``, a source path that is itself a package is handled as in
+    ``discover_modules``.
+    """
     file = PurePosixPath(path)
-    for source in source_paths:
+    sources = tuple(source_paths)
+    imports = _import_root_each(root, sources) if root is not None else list(sources)
+    for source, import_root in zip(sources, imports, strict=True):
         source_root = PurePosixPath(source)
-        if source_root == PurePosixPath("."):
+        if source_root != PurePosixPath(".") and not file.is_relative_to(source_root):
+            continue
+        if import_root == ".":
             return module_name(file)
-        if file.is_relative_to(source_root):
-            return module_name(file.relative_to(source_root))
+        return module_name(file.relative_to(import_root))
     return None
 
 

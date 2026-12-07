@@ -210,7 +210,7 @@ def _trace_references(
             if file in test_files:
                 selected.setdefault(file, []).append(f"reads {changed}")
                 continue
-            module = module_for_path(file, config.source_paths)
+            module = module_for_path(file, config.source_paths, config.root)
             if module is None:
                 continue
             static = StaticSelector().select(
@@ -403,7 +403,7 @@ def _explain_fallbacks(
     """Say why a file was handled at file level instead of line level."""
     why_by_module: dict[str, str] = {}
     for path, why in fallback_files.items():
-        module = module_for_path(path, config.source_paths)
+        module = module_for_path(path, config.source_paths, config.root)
         if module is not None:
             why_by_module[module] = why
     for reasons in static.tests.values():

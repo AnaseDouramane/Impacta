@@ -3,14 +3,18 @@ from typing import Any
 
 import pytest
 
+from helpers import GitRepo
+from impacta.config import Config
 from impacta.discovery import (
     Module,
     discover_modules,
     discover_test_files,
+    import_roots,
     is_test_file,
     module_for_path,
     module_name,
 )
+from impacta.engine import select
 
 
 @pytest.mark.parametrize(
@@ -95,3 +99,37 @@ def test_discovers_nested_and_single_file_test_paths(tmp_path: Path) -> None:
         file.write_text("")
     tests = discover_test_files(tmp_path, ["tests", "checks/smoke_test.py", "missing"])
     assert tests == [PurePosixPath("checks/smoke_test.py"), PurePosixPath("tests/unit/test_a.py")]
+
+
+def _flat_project(tmp_path: Path) -> Path:
+    for path in ["mypkg/__init__.py", "mypkg/core.py", "mypkg/sub/__init__.py", "mypkg/sub/x.py"]:
+        (tmp_path / path).parent.mkdir(parents=True, exist_ok=True)
+        (tmp_path / path).write_text("", encoding="utf-8")
+    (tmp_path / "setup.py").write_text("", encoding="utf-8")
+    return tmp_path
+
+
+def test_a_source_path_that_is_a_package_keeps_its_name(tmp_path: Path) -> None:
+    root = _flat_project(tmp_path)
+    assert import_roots(root, ["mypkg", "mypkg/sub", "src"]) == (".", "src")
+    modules = discover_modules(root, ["mypkg"])
+    assert sorted(modules) == ["mypkg", "mypkg.core", "mypkg.sub", "mypkg.sub.x"]
+    assert module_for_path("mypkg/sub/x.py", ["mypkg"], root) == "mypkg.sub.x"
+    # Files outside the source path are still not modules of the project.
+    assert module_for_path("setup.py", ["mypkg"], root) is None
+
+
+def test_selection_follows_imports_in_a_flat_layout(tmp_path: Path) -> None:
+    root = _flat_project(tmp_path)
+    (root / "mypkg/__init__.py").write_text("from .core import *\n", encoding="utf-8")
+    (root / "mypkg/core.py").write_text("def f():\n    return 1\n", encoding="utf-8")
+    (root / "tests").mkdir()
+    (root / "tests/test_f.py").write_text(
+        "import mypkg\n\n\ndef test_f():\n    assert mypkg.f() == 1\n", encoding="utf-8"
+    )
+    repo = GitRepo(root)
+    repo.commit("initial")
+    (root / "mypkg/core.py").write_text("def f():\n    return 2\n", encoding="utf-8")
+    config = Config(root=root, source_paths=("mypkg",), test_paths=("tests",))
+    selection = select(config, base="HEAD", use_map=False)
+    assert selection.nodeids == ["tests/test_f.py"]

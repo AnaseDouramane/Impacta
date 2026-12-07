@@ -2,7 +2,9 @@
 # your project's pyproject.toml; every key is optional.
 
 [tool.impacta]
-# Where your package code lives. Changes here are traced through coverage and imports.
+# Where your package code lives: the directory that holds it ("src"), or the
+# package itself in a flat layout ("mypackage"). Changes here are traced through
+# coverage and imports.
 source-paths = ["src"]
 # Where your tests live.
 test-paths = ["tests"]
