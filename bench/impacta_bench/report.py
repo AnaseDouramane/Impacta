@@ -170,15 +170,18 @@ def render_charts(summary: dict[str, Any], out_dir: Path) -> list[str]:
             s = by_name[name]
             key = (round(s["mean_selection_ratio"] * 100, 1), round(s["safety"] * 100, 1))
             points.setdefault(key, []).append(name)
+        # Labels of points on the right stack downwards, so neighbours do not overlap.
+        right_points = sorted((p for p in points if p[0] > 70), key=lambda p: (-p[1], p[0]))
         for (x, y), group in points.items():
             colour = ACCENT if "impacta" in group else INK if "run-all" in group else MUTED
             ax.scatter([x], [y], s=60, color=colour, zorder=3)
             right_side = x > 70
             above = not right_side and y > 90  # keeps clear of labels along the top edge
+            drop = 14 * right_points.index((x, y)) if right_side else 0
             ax.annotate(
                 "\n".join(STRATEGY_LABELS[n] for n in group),
                 (x, y),
-                xytext=(-8, -4) if right_side else (8, 6) if above else (8, -4),
+                xytext=(-8, -4 - drop) if right_side else (8, 6) if above else (8, -4),
                 textcoords="offset points",
                 ha="right" if right_side else "left",
                 va="bottom" if above else "top",
