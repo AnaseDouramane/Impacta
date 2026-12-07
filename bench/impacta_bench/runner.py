@@ -16,7 +16,7 @@ from impacta.git import changed_lines
 from impacta.llm.client import LLMClient
 from impacta.store import MAP_FILENAME, CoverageMap, read_coverage_data
 from impacta_bench.env import RepoEnv, checkout
-from impacta_bench.mutation import Mutant, choose, find_mutants
+from impacta_bench.mutation import AnyMutant, Mutant, choose, combine, find_mutants
 from impacta_bench.sampling import SampledCommit
 
 SUITE_TIMEOUT = 900  # seconds; mutants can create infinite loops
@@ -115,8 +115,20 @@ def run_suite(env: RepoEnv) -> SuiteRun:
         return SuiteRun(read_results(report), time.perf_counter() - started)
 
 
-def commit_mutants(env: RepoEnv, commit: SampledCommit, count: int, seed: int) -> list[Mutant]:
-    """Mutants on the lines the commit added or changed in its source files."""
+def commit_mutants(
+    env: RepoEnv,
+    commit: SampledCommit,
+    count: int,
+    seed: int,
+    *,
+    multi: int = 0,
+    multi_size: int = 3,
+) -> list[AnyMutant]:
+    """Mutants on the lines the commit added or changed in its source files.
+
+    ``count`` single-line mutants, then up to ``multi`` mutants that combine
+    ``multi_size`` of them on different lines.
+    """
     checkout(env.root, commit.sha)
     candidates: list[Mutant] = []
     for change in changed_lines(env.root, commit.parent, commit.sha):
@@ -125,7 +137,8 @@ def commit_mutants(env: RepoEnv, commit: SampledCommit, count: int, seed: int) -
             continue
         source = (env.root / path).read_text(encoding="utf-8")
         candidates.extend(find_mutants(source, path, change.new_lines))
-    return choose(candidates, count, seed)
+    singles: list[AnyMutant] = list(choose(candidates, count, seed))
+    return singles + list(combine(candidates, multi_size, multi, seed))
 
 
 @dataclass
@@ -138,15 +151,14 @@ class GroundTruth:
 
 
 def ground_truth(
-    env: RepoEnv, commit: SampledCommit, mutant: Mutant, baseline_failures: set[str]
+    env: RepoEnv, commit: SampledCommit, mutant: AnyMutant, baseline_failures: set[str]
 ) -> GroundTruth:
     """Apply the mutant on top of the commit and run the full suite.
 
     Tests that already fail without the mutant are not counted as killers.
     """
     checkout(env.root, commit.sha)
-    target = env.root / mutant.path
-    target.write_text(mutant.apply(target.read_text(encoding="utf-8")), encoding="utf-8")
+    mutant.apply_to(env.root)
     suite = run_suite(env)
     if suite.timed_out:
         return GroundTruth("timeout", set(), suite)

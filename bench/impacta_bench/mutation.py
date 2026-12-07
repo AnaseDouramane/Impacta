@@ -4,6 +4,10 @@ Each mutant changes one expression on one line, the kind of slip a person
 or a coding agent makes: an inverted comparison, an off-by-one constant, a
 swapped operator, a dropped return value. The rest of the file keeps its
 exact text, so a line-level diff shows only the mutated line.
+
+A multi-line mutant combines several of them, on different lines and, when
+the commit allows, in different files: closer to an agent's change that is
+wrong in more than one place.
 """
 
 from __future__ import annotations
@@ -12,6 +16,8 @@ import ast
 import random
 from collections.abc import Callable, Iterator
 from dataclasses import dataclass
+from itertools import groupby
+from pathlib import Path
 
 _COMPARE_SWAP: dict[type[ast.cmpop], type[ast.cmpop]] = {
     ast.Eq: ast.NotEq,
@@ -62,6 +68,62 @@ class Mutant:
             raw[: self.start] + self.replacement.encode("utf-8") + raw[self.end :]
         ).decode("utf-8")
         return "".join(lines)
+
+    @property
+    def paths(self) -> tuple[str, ...]:
+        return (self.path,)
+
+    @property
+    def size(self) -> int:
+        return 1
+
+    def apply_to(self, root: Path) -> None:
+        """Mutate the file under ``root`` in place."""
+        target = root / self.path
+        target.write_text(self.apply(target.read_text(encoding="utf-8")), encoding="utf-8")
+
+
+@dataclass(frozen=True)
+class MultiMutant:
+    """Several single-line mutants applied together, each on its own line."""
+
+    parts: tuple[Mutant, ...]
+    operator: str = "multi"
+
+    def __post_init__(self) -> None:
+        lines = {(part.path, part.line) for part in self.parts}
+        if len(self.parts) < 2 or len(lines) != len(self.parts):
+            raise ValueError("a multi-line mutant needs two or more parts on distinct lines")
+
+    @property
+    def id(self) -> str:
+        return "multi:" + "+".join(part.id for part in self.parts)
+
+    @property
+    def path(self) -> str:
+        return self.parts[0].path
+
+    @property
+    def line(self) -> int:
+        return self.parts[0].line
+
+    @property
+    def paths(self) -> tuple[str, ...]:
+        return tuple(sorted({part.path for part in self.parts}))
+
+    @property
+    def size(self) -> int:
+        return len(self.parts)
+
+    def apply_to(self, root: Path) -> None:
+        """Mutate every file under ``root`` in place."""
+        ordered = sorted(self.parts, key=lambda part: part.path)
+        for path, parts in groupby(ordered, key=lambda part: part.path):
+            target = root / path
+            source = target.read_text(encoding="utf-8")
+            for part in parts:  # distinct lines: offsets on other lines do not move
+                source = part.apply(source)
+            target.write_text(source, encoding="utf-8")
 
 
 Operator = Callable[[ast.AST], ast.AST | None]
@@ -183,6 +245,45 @@ def choose(mutants: list[Mutant], count: int, seed: int) -> list[Mutant]:
             used_lines.add((mutant.path, mutant.line))
             used_operators.add(mutant.operator)
     return chosen
+
+
+def combine(mutants: list[Mutant], size: int, count: int, seed: int) -> list[MultiMutant]:
+    """Up to ``count`` multi-line mutants of ``size`` parts, reproducibly.
+
+    Each picks its parts from different lines, preferring different files, so a
+    selection has to account for every place the change went wrong.
+    """
+    lines = {(m.path, m.line) for m in mutants}
+    size = min(size, len(lines))
+    if size < 2 or count < 1:
+        return []
+    rng = random.Random(f"multi-{seed}")
+    combined: list[MultiMutant] = []
+    seen: set[str] = set()
+    for _ in range(count * 10):
+        if len(combined) == count:
+            break
+        pool = list(mutants)
+        rng.shuffle(pool)
+        parts: list[Mutant] = []
+        for strict in (True, False):
+            for mutant in pool:
+                if len(parts) == size:
+                    break
+                taken = {(p.path, p.line) for p in parts}
+                if (mutant.path, mutant.line) in taken:
+                    continue
+                if strict and mutant.path in {p.path for p in parts}:
+                    continue
+                parts.append(mutant)
+        candidate = MultiMutant(tuple(sorted(parts, key=lambda m: (m.path, m.line, m.start))))
+        if candidate.id not in seen:
+            seen.add(candidate.id)
+            combined.append(candidate)
+    return combined
+
+
+AnyMutant = Mutant | MultiMutant
 
 
 def _nodes(tree: ast.AST) -> Iterator[ast.AST]:

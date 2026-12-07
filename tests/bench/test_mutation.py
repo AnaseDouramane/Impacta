@@ -1,8 +1,9 @@
 import ast
+from pathlib import Path
 
 import pytest
 
-from impacta_bench.mutation import Mutant, choose, find_mutants
+from impacta_bench.mutation import MultiMutant, Mutant, choose, combine, find_mutants
 
 SOURCE = '''\
 def check(n: int, items: list[int]) -> bool:
@@ -75,3 +76,55 @@ def test_choose_is_reproducible_and_diverse() -> None:
 
 def test_syntax_errors_yield_nothing() -> None:
     assert find_mutants("def broken(:\n", "m.py", {1}) == []
+
+
+TWO_FILES = {
+    "a.py": "def f(x):\n    return x + 1\n\n\ndef g(x):\n    return x > 2\n",
+    "b.py": "LIMIT = 3\n\n\ndef h(x):\n    return x * 2\n",
+}
+
+
+def _candidates() -> list[Mutant]:
+    return find_mutants(TWO_FILES["a.py"], "a.py", {2, 6}) + find_mutants(
+        TWO_FILES["b.py"], "b.py", {1, 5}
+    )
+
+
+def test_combine_spreads_over_lines_and_files() -> None:
+    combined = combine(_candidates(), size=3, count=4, seed=1)
+    assert len(combined) == 4
+    assert len({m.id for m in combined}) == 4
+    for mutant in combined:
+        assert mutant.size == 3
+        assert len({(p.path, p.line) for p in mutant.parts}) == 3
+        assert mutant.paths == ("a.py", "b.py")
+    assert combine(_candidates(), size=3, count=4, seed=1) == combined
+
+
+def test_combine_needs_two_distinct_lines() -> None:
+    single_line = find_mutants(TWO_FILES["a.py"], "a.py", {2})
+    assert combine(single_line, size=3, count=2, seed=0) == []
+    assert combine(_candidates(), size=2, count=0, seed=0) == []
+
+
+def test_multi_mutant_applies_every_part(tmp_path: Path) -> None:
+    for name, source in TWO_FILES.items():
+        (tmp_path / name).write_text(source, encoding="utf-8")
+    (mutant,) = combine(_candidates(), size=4, count=1, seed=3)
+    mutant.apply_to(tmp_path)
+    changed = set()
+    for name, source in TWO_FILES.items():
+        mutated = (tmp_path / name).read_text(encoding="utf-8")
+        ast.parse(mutated)
+        pairs = zip(source.splitlines(), mutated.splitlines(), strict=True)
+        for number, (a, b) in enumerate(pairs, 1):
+            if a != b:
+                changed.add((name, number))
+    assert changed == {(p.path, p.line) for p in mutant.parts}
+    assert mutant.id.startswith("multi:")
+
+
+def test_multi_mutant_rejects_parts_on_one_line() -> None:
+    first = find_mutants(TWO_FILES["a.py"], "a.py", {2})[0]
+    with pytest.raises(ValueError, match="distinct lines"):
+        MultiMutant((first, first))
