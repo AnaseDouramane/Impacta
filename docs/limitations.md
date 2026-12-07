@@ -28,10 +28,11 @@ known to cause one, what Impacta does about each, and what you can do.
 
 ## What is measured
 
-On the benchmark (16 commits, 28 injected bugs that the suite detects), Impacta
-missed none. That is a small sample of pure-Python libraries with fast suites, and
-the injected bugs are single-line changes. Applications with databases, network
-calls and heavy fixtures are not covered yet. The [benchmark
+On the benchmark (56 commits from five libraries and two applications, 140 injected
+bugs that the suite detects, 32 of them spread over two or three lines), Impacta
+missed none. Both applications are command line tools that keep their state in
+SQLite and have suites of a few minutes at most. Web applications backed by a
+database server, network calls and suites that take many minutes are not covered. The [benchmark
 method](https://github.com/AnaseDouramane/Impacta/blob/main/bench/README.md) explains
 how to run it on your own repositories, which is the measurement that matters.
 

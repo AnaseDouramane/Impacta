@@ -43,25 +43,32 @@ locally, before the code is pushed.
 
 ## Results
 
-On 16 real commits from [click](https://github.com/pallets/click) and
-[humanize](https://github.com/python-humanize/humanize), with 28 injected bugs that
-the full test suite detects (a third repository, itsdangerous, was sampled but none
-of its commits changed testable logic):
+On 56 real commits from seven open source projects, with 140 injected bugs that the
+full test suite detects. Five are libraries
+([click](https://github.com/pallets/click),
+[humanize](https://github.com/python-humanize/humanize),
+[marshmallow](https://github.com/marshmallow-code/marshmallow),
+[more-itertools](https://github.com/more-itertools/more-itertools),
+[flask](https://github.com/pallets/flask)) and two are applications that keep their
+state in SQLite ([sqlite-utils](https://github.com/simonw/sqlite-utils),
+[llm](https://github.com/simonw/llm)). 32 of the bugs change two or three lines at
+once, four of them across files.
 
 | Strategy | Bugs caught | Tests run (mean) | Tests run (median) |
 | --- | ---: | ---: | ---: |
-| **Impacta** | **28/28 (100%)** | **47.6%** | **28.8%** |
-| Random tests, same number as Impacta | 22/28 (78.6%) | 47.6% | 28.8% |
-| Test files named after the changed module | 22/28 (78.6%) | 22.0% | 9.9% |
-| Import graph only | 28/28 (100%) | 100% | 100% |
+| **Impacta** | **140/140 (100%)** | **50.4%** | **43.7%** |
+| Random tests, same number as Impacta | 104/140 (74.3%) | 50.4% | 43.7% |
+| Test files named after the changed module | 91/140 (65.0%) | 27.8% | 18.1% |
+| Import graph only | 140/140 (100%) | 91.3% | 100% |
 
 ![Bugs caught against tests run, per strategy](bench/results/tradeoff.png)
 
-Impacta caught every bug while running about half of the suite on average, and
-under a third on a typical change. Picking the same number of tests at random
-misses one bug in five, so the selection is informed, not just large. The sample
-is small; the [method](bench/README.md), the [full report](bench/results/REPORT.md)
-and the raw results are in [`bench/`](bench).
+Impacta caught every bug while running about half of the suite. Picking the same
+number of tests at random misses one bug in four, so the selection is informed, not
+just large. The savings depend on the project: on the applications Impacta ran 38%
+of the tests on average (llm: 19%), on more-itertools, whose code sits in two large
+modules, 76%. The [method](bench/README.md), the
+[full report](bench/results/REPORT.md) and the raw results are in [`bench/`](bench).
 
 ## Usage
 

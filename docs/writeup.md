@@ -53,7 +53,7 @@ I compared four strategies:
 The random baseline matters most. Without it, a high catch rate could just mean the
 selection is large.
 
-## Results
+## First results
 
 Sixteen commits from click and humanize produced 35 mutants, 28 of which the full suite
 detects. (A third repository, itsdangerous, was sampled too, but none of its commits
@@ -115,6 +115,71 @@ numbers, and only files that also changed since the base are kept.
 Neither imprecision made Impacta miss a bug; both made it run too much. That is the
 direction I want errors to go, but a selection tool that runs too much loses its point.
 
+## Widening the benchmark
+
+The first round left the obvious objection open: two libraries with fast suites and
+one-line bugs are the easy case. So I extended it in three ways:
+
+- **More libraries:** marshmallow, more-itertools and flask.
+- **Applications:** sqlite-utils and llm, two command line tools that keep their
+  state in SQLite. llm also loads plugins through entry points, the kind of dynamic
+  dependency an import graph cannot see.
+- **Multi-line bugs:** besides single-line mutants, each commit gets one that
+  combines several of them on different lines, and in different files when the
+  commit touched more than one, like a change that is wrong in more than one place.
+
+Before the new numbers, the wider benchmark found two more bugs in Impacta.
+
+**Node ids with the wrong prefix.** sqlite-utils has no pytest configuration of its
+own, and the benchmark checkouts lived inside Impacta's repository, which has one.
+pytest walked up, took Impacta's directory as its rootdir, and every node id came
+out as `bench/.work/sqlite-utils/repo/tests/...`. Impacta selects changed test files
+by their path, `tests/...`, so they matched nothing and the first run reported misses
+that were not real. The fix is one argument: Impacta now runs pytest with
+`--rootdir` set to the project root. The same thing would have happened to anyone
+whose project sits inside a directory with a pytest configuration.
+
+**Flat layouts named wrong.** In more-itertools the import graph alone selected no
+test at all for some changes, while the coverage map caught them. The quickstart
+tells flat-layout projects to write `source-paths = ["mypackage"]`, and Impacta then
+counted module names from inside the package: `recipes` instead of
+`more_itertools.recipes`. Tests import the latter, so in the graph nothing depended on
+the changed module. Coverage hid the bug, because it works on file paths. Module names
+are now counted from the directory above the outermost package.
+
+Both bugs made selection smaller, not larger: the direction that loses bugs. Both were
+invisible in my own tests, which used one layout and one directory structure.
+
+With them fixed, the run covered 56 commits from seven projects (itsdangerous again had
+no usable commits), and 140 detected bugs:
+
+| Strategy | Bugs caught | Tests run (mean) | Tests run (median) |
+| --- | ---: | ---: | ---: |
+| Impacta | 140/140 | 50.4% | 43.7% |
+| Imports only | 140/140 | 91.3% | 100% |
+| Filename match | 91/140 | 27.8% | 18.1% |
+| Random, same size | 104/140 | 50.4% | 43.7% |
+
+Impacta still missed nothing, including all 32 multi-line bugs. What changed is how
+much it saves, and that depends on the project more than on anything else:
+
+| Project | Kind | Detected bugs | Impacta tests run (mean) |
+| --- | --- | ---: | ---: |
+| llm | application | 12 | 19% |
+| humanize | library | 29 | 38% |
+| sqlite-utils | application | 32 | 46% |
+| click | library | 23 | 48% |
+| marshmallow | library | 16 | 63% |
+| more-itertools | library | 27 | 76% |
+
+llm saved the most, probably because its code and its tests are split by feature, so
+a change reaches few of them. more-itertools saved the least: almost all of its code
+sits in two large modules that every test imports. A third of its bugs were in code
+that runs at import time, which goes to the import graph, and there the graph selects
+nearly everything. It is also the one project where naming
+conventions alone do well: `test_more.py` tests `more.py`, and filename matching
+caught all 27 bugs with fewer tests. On click, the same heuristic caught 10 of 23.
+
 ## What running it on itself found
 
 Impacta's own CI runs through Impacta: pull requests run the affected tests, pushes to
@@ -140,10 +205,13 @@ same suite on the new version showed it.
 
 ## Limits
 
-The sample is small: two libraries, sixteen commits, single-line mutants. Pure-Python
-libraries with fast suites are the easy case. Applications with databases, network
-calls, subprocesses and data loaded through computed paths have dependencies no
-coverage map sees. The [limits page](limitations.md) lists those cases and what to do
+The sample is still small: seven projects, 56 commits, mutants of up to three lines.
+Both applications run their whole suite in minutes against a local SQLite file. Web
+applications backed by a database server, network calls, subprocesses and data loaded
+through computed paths have dependencies no coverage map sees. I tried two larger
+web applications, whose suites took between five and fifteen minutes on the two-core
+machine the benchmark ran on; ten commits each would have taken most of a day. They
+are the next thing to measure, on better hardware. The [limits page](limitations.md) lists those cases and what to do
 about each.
 
 The honest answer to "is it safe to skip tests?" is that it depends on the codebase,
@@ -153,7 +221,7 @@ is a better benchmark than mine.
 
 ## What I would do next
 
-- Run the benchmark on applications, not just libraries, and with multi-line mutants.
+- Run the benchmark on web applications with a database server and long suites.
 - Track dependencies through subprocesses by enabling coverage in child processes.
 - Use the selection check's history to decide when a repository has earned
   selection on pull requests, instead of turning it on by default.
