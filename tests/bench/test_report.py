@@ -52,7 +52,7 @@ SUMMARY = {
 
 def test_strategy_table_orders_and_formats() -> None:
     table = strategy_table(SECTION).splitlines()
-    assert table[2].startswith("| Impacta (coverage + imports) | 10/10 (100.0%) | 12.0% | 6.0%")
+    assert table[2].startswith("| Impacta | 10/10 (100.0%) | 12.0% | 6.0%")
     assert table[3].startswith("| Random, same size as Impacta | 4/10 (40.0%)")
     assert table[4].startswith("| Run everything |")
 
