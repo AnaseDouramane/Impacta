@@ -56,6 +56,7 @@ class CoverageSelection:
 
     tests: dict[str, list[str]] = field(default_factory=dict)  # node id -> reasons
     fallback: dict[str, str] = field(default_factory=dict)  # path -> reason
+    never_imported: list[str] = field(default_factory=list)  # no test imported these
 
     def add(self, nodeid: str, reason: str) -> None:
         self.tests.setdefault(nodeid, []).append(reason)
@@ -65,6 +66,7 @@ def select_by_coverage(
     store: CoverageMap,
     changes: Iterable[FileLineChanges],
     read_source: SourceReader | None = None,
+    is_source: Callable[[str], bool] | None = None,
 ) -> CoverageSelection:
     """Pick the tests that execute at least one changed line.
 
@@ -74,6 +76,10 @@ def select_by_coverage(
     call runs the function's body, so the tests that run the body are the
     ones to pick. ``read_source`` returns a file's content at the map's
     commit, which is needed to find function signatures.
+
+    A project source file (``is_source``) that a map of the whole suite never
+    saw was never imported by any test: a change to it selects nothing by
+    itself. Whatever would now import it is changed too, and selected for.
     """
     selection = CoverageSelection()
     stale = store.stale_files()
@@ -85,7 +91,10 @@ def select_by_coverage(
             selection.fallback[change.old_path] = "file deleted"
             continue
         if not store.has_file(change.old_path):
-            selection.fallback[change.old_path] = "not in the coverage map"
+            if store.complete and is_source is not None and is_source(change.old_path):
+                selection.never_imported.append(change.old_path)
+            else:
+                selection.fallback[change.old_path] = "not in the coverage map"
             continue
         if change.old_path in stale:
             selection.fallback[change.old_path] = "coverage of this file is out of date"
