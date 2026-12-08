@@ -22,6 +22,7 @@ from impacta_bench.runner import (
     run_suite,
 )
 from impacta_bench.sampling import candidate_commits, spread
+from impacta_bench.tools import build_testmon
 
 MAX_SELECTED_KEPT = 200  # node ids kept per selection in the results, for analysis
 
@@ -93,6 +94,9 @@ def run_repo(
             _append(path, {"type": "commit-skipped", "commit": commit.sha, "reason": reason})
             log(f"[{spec.name}] skipped {commit.sha[:10]}: {reason}")
             continue
+        testmon = build_testmon(env)  # at the parent, like the map
+        if not testmon.ok:
+            log(f"[{spec.name}] testmon could not record {commit.sha[:10]}: {testmon.error[-200:]}")
         checkout(env.root, commit.sha)
         baseline = run_suite(env)
         for mutant in chosen:

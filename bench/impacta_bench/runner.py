@@ -15,7 +15,7 @@ from impacta.coverage_plugin import ENV_REPORT
 from impacta.git import changed_lines
 from impacta.llm.client import LLMClient
 from impacta.store import MAP_FILENAME, CoverageMap, read_coverage_data
-from impacta_bench.env import RepoEnv, checkout
+from impacta_bench.env import DISABLE_TOOLS, RepoEnv, checkout
 from impacta_bench.mutation import AnyMutant, Mutant, choose, combine, find_mutants
 from impacta_bench.sampling import SampledCommit
 
@@ -51,7 +51,7 @@ def build_parent_map(env: RepoEnv, commit: SampledCommit) -> MapBuild:
         config,
         list(env.spec.test_paths),
         python=str(env.python),
-        pytest_args=env.spec.pytest_args,
+        pytest_args=[*DISABLE_TOOLS, *env.spec.pytest_args],
     )
     with CoverageMap.open(config) as store:
         stats = store.replace_all(
@@ -95,6 +95,7 @@ def run_suite(env: RepoEnv) -> SuiteRun:
             "-p",
             "no:cacheprovider",
             f"--rootdir={env.root}",
+            *DISABLE_TOOLS,
             *env.spec.pytest_args,
             *env.spec.test_paths,
         ]
@@ -179,6 +180,7 @@ class SelectionOutcome:
     total_seconds: float = 0.0
     selected: list[str] = field(default_factory=list)
     fallback_files: dict[str, str] = field(default_factory=dict)
+    error: str = ""  # set when the strategy could not select at all
 
 
 def covers(selected: str, nodeid: str) -> bool:
