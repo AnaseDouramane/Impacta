@@ -23,7 +23,6 @@ version can change behaviour or configuration.
 
 - A changed test helper (`tests/base.py`) selects the tests that import it.
 - unittest test classes are recognised whatever their name.
-
 - Projects without their own pytest configuration, inside a directory that has one:
   test ids no longer get that directory's prefix, so changed test files are selected.
 - `source-paths = ["mypackage"]` in a flat layout: modules are named
