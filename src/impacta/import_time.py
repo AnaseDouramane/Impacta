@@ -377,3 +377,56 @@ def _parameters(function: ast.FunctionDef | ast.AsyncFunctionDef) -> list[str]:
 def _show(state: _State) -> str:
     names = sorted({n for names in state.names.values() for n in names} | state.attributes)
     return ", ".join(names[:3]) + ("…" if len(names) > 3 else "")
+
+
+def changed_tests_by_name(
+    file: str, old: tuple[str, set[int]], new: tuple[str, set[int]]
+) -> list[str] | None:
+    """Tests of an edited test file that its changes outside any test can reach.
+
+    ``old`` and ``new`` are the file before and after, each with its changed
+    lines. A changed helper function, fixture, constant or import is followed by
+    name to the tests that read it or request it, inside the file. Returns
+    ``None`` when the change cannot be followed that way (code run for its
+    effect, an autouse fixture), and the whole file has to run.
+    """
+    try:
+        new_tree = ast.parse(new[0])
+        bindings = compare(
+            changed_bindings(*old, other=new[0]), changed_bindings(*new, other=old[0])
+        )
+    except (Untraceable, SyntaxError):
+        return None
+    names = set(bindings.names)
+    if any(_is_hook(name) for name in names):
+        return None
+    for node in new_tree.body:  # an edited helper or fixture body rebinds its name
+        if (
+            isinstance(node, ast.FunctionDef | ast.AsyncFunctionDef)
+            and not node.name.startswith("test")
+            and set(range(node.lineno, (node.end_lineno or node.lineno) + 1)) & new[1]
+        ):
+            if _is_hook(node.name):
+                return None
+            names.add(node.name)
+    fixtures: set[str] = set()
+    for _ in range(MAX_ROUNDS):
+        before = (len(names), len(fixtures))
+        matcher = Matcher(names=set(names))
+        try:
+            use = uses(new_tree, matcher, strict=False)
+        except Untraceable:
+            return None
+        names |= use.names
+        names |= {r.name for r in use.readers if r.owner is None and not r.name.startswith("test")}
+        for function, is_autouse in _fixtures(new_tree):
+            if function.name in names or set(_parameters(function)) & fixtures:
+                if is_autouse:
+                    return None
+                fixtures.add(function.name)
+        if (len(names), len(fixtures)) == before:
+            break
+    everything, tests = _reads_in_test_file(new_tree, Matcher(names=names), fixtures)
+    if everything:
+        return None
+    return [f"{file}::{test}" for test in sorted(tests)]

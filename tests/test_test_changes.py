@@ -57,13 +57,19 @@ def test_engine_runs_only_the_edited_test(git_repo: GitRepo) -> None:
     assert selection.explain("tests/test_money.py::test_format_price") == ("test changed",)
 
 
-def test_engine_runs_whole_file_for_import_changes(git_repo: GitRepo) -> None:
+def test_engine_follows_an_import_change_to_the_tests_that_read_it(git_repo: GitRepo) -> None:
     repo = sample_repo_with_map(git_repo)
-    edit_line(
-        repo.root / "tests/test_money.py",
-        1,
-        "from shop.money import format_price, to_cents  # noqa",
-    )
+    test_file = repo.root / "tests/test_money.py"
+    edit_line(test_file, 1, "from shop.money import format_price, to_cents  # noqa")
+    assert select(load_config(repo.root)).nodeids == []  # same bindings: nothing to run
+    edit_line(test_file, 1, "from shop.money import format_price as to_cents, format_price")
+    assert select(load_config(repo.root)).nodeids == ["tests/test_money.py::test_to_cents_rounds"]
+
+
+def test_engine_runs_whole_file_for_effects_at_import(git_repo: GitRepo) -> None:
+    repo = sample_repo_with_map(git_repo)
+    test_file = repo.root / "tests/test_money.py"
+    test_file.write_text("import os\nos.environ['X'] = '1'\n" + test_file.read_text())
     assert select(load_config(repo.root)).nodeids == ["tests/test_money.py"]
 
 
@@ -73,3 +79,9 @@ def test_unittest_classes_are_test_classes() -> None:
         "    def test_basic(self):\n        assert True\n"
     )
     assert changed_tests(source, "tests/t.py", [6]) == ["tests/t.py::FlattenTests::test_basic"]
+
+
+def test_hooks_and_module_setup_reach_every_test() -> None:
+    old = "def setup_module():\n    pass\n\n\ndef test_a():\n    pass\n"
+    new = old.replace("pass\n\n\ndef test_a", "print('x')\n\n\ndef test_a", 1)
+    assert changed_tests(new, "tests/t.py", [2], (old, {2})) is None

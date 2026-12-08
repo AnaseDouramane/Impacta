@@ -162,7 +162,7 @@ def select(
             selection.fallback_files = dict(coverage.fallback_files)
             selection.never_imported = list(coverage.never_imported)
             _explain_fallbacks(static, coverage.fallback_files, config)
-            _narrow_changed_test_files(static, line_changes, root)
+            _narrow_changed_test_files(static, line_changes, root, base)
             _merge(selection, static, coverage=coverage)
     finally:
         if store is not None:
@@ -456,18 +456,23 @@ def _trace_import_time(context: SelectionContext, coverage: SelectorResult) -> N
 
 
 def _narrow_changed_test_files(
-    static: SelectorResult, line_changes: list[FileLineChanges], root: Path
+    static: SelectorResult, line_changes: list[FileLineChanges], root: Path, base: str
 ) -> None:
-    """Run only the edited tests of a test file that was selected just for being edited."""
-    lines_by_file = {c.new_path: c.new_lines for c in line_changes if c.new_path and c.old_path}
+    """Run only the tests an edit reaches, in a test file selected just for being edited."""
+    by_file = {c.new_path: c for c in line_changes if c.new_path and c.old_path}
     for nodeid, reasons in list(static.tests.items()):
-        if reasons != ["test file changed"] or nodeid not in lines_by_file:
+        if reasons != ["test file changed"] or nodeid not in by_file:
             continue
+        change = by_file[nodeid]
         try:
             source = (root / nodeid).read_text(encoding="utf-8")
         except OSError:
             continue
-        narrowed = changed_tests(source, nodeid, lines_by_file[nodeid])
+        try:
+            before = (run_git(root, "show", f"{base}:{change.old_path}"), set(change.old_lines))
+        except GitError:
+            before = None
+        narrowed = changed_tests(source, nodeid, change.new_lines, before)
         if narrowed is None:
             continue
         del static.tests[nodeid]
