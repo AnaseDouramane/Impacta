@@ -65,3 +65,11 @@ def test_engine_runs_whole_file_for_import_changes(git_repo: GitRepo) -> None:
         "from shop.money import format_price, to_cents  # noqa",
     )
     assert select(load_config(repo.root)).nodeids == ["tests/test_money.py"]
+
+
+def test_unittest_classes_are_test_classes() -> None:
+    source = (
+        "import unittest\n\n\nclass FlattenTests(unittest.TestCase):\n"
+        "    def test_basic(self):\n        assert True\n"
+    )
+    assert changed_tests(source, "tests/t.py", [6]) == ["tests/t.py::FlattenTests::test_basic"]

@@ -6,6 +6,7 @@ from dataclasses import dataclass, field
 from fnmatch import fnmatch
 from pathlib import Path
 
+from impacta.bindings import Untraceable
 from impacta.budget import apply_budget
 from impacta.cache import ImportCache
 from impacta.config import Config
@@ -20,6 +21,7 @@ from impacta.git import (
     working_tree_changes,
 )
 from impacta.graph import DependencyGraph, Parser
+from impacta.import_time import ImportTimeTracer
 from impacta.llm.client import LLMClient
 from impacta.llm.usage import Prices
 from impacta.noncode import runtime_changes
@@ -29,7 +31,7 @@ from impacta.rules import conftest_scopes, full_suite_reasons, is_in_scope, is_r
 from impacta.select import SelectedTest
 from impacta.selectors import CoverageSelector, SelectionContext, SelectorResult, StaticSelector
 from impacta.status import map_status
-from impacta.store import MAP_FILENAME, CoverageMap
+from impacta.store import MAP_FILENAME, CoverageMap, file_sha
 from impacta.test_changes import changed_tests
 
 
@@ -148,6 +150,7 @@ def select(
                 store=store,
             )
             coverage = CoverageSelector().select(context)
+            _trace_import_time(context, coverage)
             in_diff = {c.old_path for c in line_changes} | {c.new_path for c in line_changes}
             needs_static = [
                 change
@@ -390,6 +393,66 @@ def _is_strict_ancestor(root: Path, older: str, newer: str) -> bool:
     except GitError:
         return False
     return True
+
+
+IMPORT_TIME = "changes code that runs at import time"
+
+
+def _trace_import_time(context: SelectionContext, coverage: SelectorResult) -> None:
+    """Follow import-time changes by name instead of handing whole files to the import graph.
+
+    A file stays with the import graph when its change cannot be followed by
+    the names it binds; the reason says why.
+    """
+    pending = {p for p, why in coverage.fallback_files.items() if why.startswith(IMPORT_TIME)}
+    store = context.store
+    if not pending or store is None or store.commit is None:
+        return
+    config = context.config
+    root = config.root
+    hashes = store.file_hashes()
+    commit = store.commit
+
+    def read_current(path: str) -> str | None:
+        try:
+            return (root / path).read_text(encoding="utf-8")
+        except (OSError, UnicodeDecodeError):
+            return None
+
+    def read_source(path: str) -> str | None:
+        file = root / path
+        if file.is_file() and hashes.get(path) == file_sha(file):
+            return read_current(path)
+        try:
+            return run_git(root, "show", f"{commit}:{path}")
+        except GitError:
+            return None
+
+    tracer = ImportTimeTracer(
+        graph=context.graph,
+        store=store,
+        read_source=read_source,
+        read_current=read_current,
+        test_files=python_files(root, config.test_paths),
+    )
+    by_path = {c.old_path: c for c in context.line_changes if c.old_path}
+    for path in sorted(pending):
+        change = by_path.get(path)
+        module = module_for_path(path, config.source_paths, root)
+        old_source = read_source(path)
+        if change is None or module is None or old_source is None:
+            continue
+        new_source = read_current(change.new_path) if change.new_path else None
+        new = (new_source, set(change.new_lines)) if new_source is not None else None
+        try:
+            traced = tracer.trace(path, module, (old_source, set(change.old_lines)), new)
+        except Untraceable as exc:
+            coverage.fallback_files[path] += f"; not followed by name: {exc}"
+            continue
+        del coverage.fallback_files[path]
+        for nodeid, reasons in traced.tests.items():
+            for reason in reasons:
+                coverage.add(nodeid, reason)
 
 
 def _narrow_changed_test_files(

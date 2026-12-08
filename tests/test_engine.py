@@ -31,18 +31,53 @@ def test_body_change_selects_single_tests(repo: GitRepo) -> None:
     assert selection.tests[0].reasons == ("runs src/shop/discounts.py:9",)
 
 
-def test_import_time_change_falls_back_to_the_graph(repo: GitRepo) -> None:
+def test_an_added_import_that_nothing_reads_selects_nothing(repo: GitRepo) -> None:
     edit_line(repo.root / "src/shop/discounts.py", 1, "from .money import format_price, to_cents")
     selection = select(load_config(repo.root))
-    assert "import time" in selection.fallback_files["src/shop/discounts.py"]
+    assert selection.fallback_files == {}
+    # to_cents still comes from the same place; format_price is not read in discounts.
+    assert selection.nodeids == []
+
+
+def test_an_import_that_rebinds_a_name_selects_its_readers(repo: GitRepo) -> None:
+    edit_line(repo.root / "src/shop/discounts.py", 1, "from .money import format_price as to_cents")
+    selection = select(load_config(repo.root))
+    assert selection.fallback_files == {}
+    assert selection.nodeids == ["tests/test_discounts.py::test_apply_fixed_never_negative"]
+    assert selection.explain(selection.nodeids[0]) == ("runs apply_fixed(), which uses to_cents",)
+
+
+def test_a_rebound_constant_selects_the_tests_that_run_its_readers(repo: GitRepo) -> None:
+    money = repo.root / "src/shop/money.py"
+    money.write_text(
+        "CENTS = 100\n\n\ndef to_cents(amount: float) -> int:\n    return round(amount * CENTS)\n"
+        '\n\ndef format_price(cents: int) -> str:\n    return f"€{cents / 100:.2f}"\n',
+        encoding="utf-8",
+    )
+    repo.commit("a constant")
+    build_map(repo)
+    edit_line(money, 5, "    return round(amount * CENTS) + 0")
+    body_change = select(load_config(repo.root)).nodeids
+    edit_line(money, 5, "    return round(amount * CENTS)")
+    edit_line(money, 1, "CENTS = 1000")
+    selection = select(load_config(repo.root))
+    assert selection.fallback_files == {}
+    assert body_change  # some tests run to_cents...
+    assert selection.nodeids == body_change  # ...and exactly those read CENTS
+
+
+def test_import_time_side_effect_falls_back_to_the_graph(repo: GitRepo) -> None:
+    edit_line(repo.root / "src/shop/discounts.py", 1, "from .money import to_cents; print('hi')")
+    selection = select(load_config(repo.root))
+    assert "not followed by name" in selection.fallback_files["src/shop/discounts.py"]
     # The import graph takes over at file level, absorbing single-test hits.
     assert sorted(selection.nodeids) == [
         "tests/test_cart.py",
         "tests/test_checkout.py",
         "tests/test_discounts.py",
     ]
-    assert selection.explain("tests/test_discounts.py")[0] == (
-        "depends on shop.discounts (file level: changes code that runs at import time (line 1))"
+    assert selection.explain("tests/test_discounts.py")[0].startswith(
+        "depends on shop.discounts (file level: changes code that runs at import time (line 1)"
     )
 
 
