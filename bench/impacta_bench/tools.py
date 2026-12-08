@@ -15,6 +15,7 @@ from __future__ import annotations
 import os
 import subprocess
 import time
+from collections.abc import Sequence
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -66,7 +67,10 @@ def select_with_testmon(env: RepoEnv, build: ToolBuild, truth: GroundTruth) -> S
 def select_with_picked(env: RepoEnv, commit: SampledCommit, truth: GroundTruth) -> SelectionOutcome:
     """The test files pytest-picked would run for everything changed since the parent."""
     args = ["--picked", "--mode=branch", f"--parent-branch={commit.parent}"]
-    return _collected("picked", env, args, truth)
+    # picked warns about its default branch even when given one; projects that turn
+    # warnings into errors would stop there. Filters given last take precedence.
+    last = ["-W", "ignore:Now:UserWarning"]
+    return _collected("picked", env, args, truth, last)
 
 
 def parse_collected(output: str) -> list[str]:
@@ -74,9 +78,11 @@ def parse_collected(output: str) -> list[str]:
     return [line.strip() for line in output.splitlines() if "::" in line and " " not in line]
 
 
-def _collected(name: str, env: RepoEnv, args: list[str], truth: GroundTruth) -> SelectionOutcome:
+def _collected(
+    name: str, env: RepoEnv, args: list[str], truth: GroundTruth, last: Sequence[str] = ()
+) -> SelectionOutcome:
     started = time.perf_counter()
-    result = _pytest(env, ["--collect-only", "-q", *args], timeout=env.spec.timeout)
+    result = _pytest(env, ["--collect-only", "-q", *args], timeout=env.spec.timeout, last=last)
     seconds = time.perf_counter() - started
     if result is None:
         return _failed(name, truth, "timed out")
@@ -94,7 +100,7 @@ def _failed(name: str, truth: GroundTruth, error: str) -> SelectionOutcome:
 
 
 def _pytest(
-    env: RepoEnv, args: list[str], timeout: float
+    env: RepoEnv, args: list[str], timeout: float, last: Sequence[str] = ()
 ) -> subprocess.CompletedProcess[str] | None:
     environment = os.environ.copy()
     environment["TESTMON_DATAFILE"] = str(datafile_of_testmon(env))
@@ -107,6 +113,7 @@ def _pytest(
         f"--rootdir={env.root}",
         *args,
         *env.spec.pytest_args,
+        *last,
         *env.spec.test_paths,
     ]
     try:

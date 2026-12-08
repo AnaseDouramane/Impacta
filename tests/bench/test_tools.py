@@ -1,3 +1,5 @@
+from dataclasses import replace
+
 from impacta_bench.env import RepoEnv, checkout
 from impacta_bench.mutation import find_mutants
 from impacta_bench.runner import ground_truth, run_suite
@@ -84,3 +86,12 @@ def test_picked_runs_test_files_changed_since_the_parent(tiny_env: RepoEnv) -> N
         "tests/test_checks.py::test_positive",
     ]
     assert not picked.caught
+
+
+def test_picked_works_when_warnings_are_errors(tiny_env: RepoEnv) -> None:
+    (commit,) = sample_commits(tiny_env.root, tiny_env.spec, 5)
+    checkout(tiny_env.root, commit.sha)
+    source = (tiny_env.root / "src/calc/ops.py").read_text(encoding="utf-8")
+    truth = ground_truth(tiny_env, commit, find_mutants(source, "src/calc/ops.py", {2})[0], set())
+    strict = replace(tiny_env, spec=replace(tiny_env.spec, pytest_args=("-W", "error")))
+    assert not select_with_picked(strict, commit, truth).error
