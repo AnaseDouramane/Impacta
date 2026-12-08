@@ -36,7 +36,16 @@ source-paths = ["src"]
 test-paths = ["tests"]
 install = ["pytest"]
 # Older commits use pytest features deprecated since; the projects run with warnings as errors.
-pytest-args = ["-W", "ignore::pytest.PytestRemovedIn10Warning", "-m", "not stress"]
+# The stress tests (30,000 iterations) live in one file and are left out by path, not with
+# the project's own -m "not stress": testmon treats a run narrowed by -m as incomplete and
+# would select every test, every time.
+pytest-args = [
+    "-o",
+    "addopts=",
+    "-W",
+    "ignore::pytest.PytestRemovedIn10Warning",
+    "--ignore=tests/test_stream_lifecycle.py",
+]
 
 [[repo]]
 name = "marshmallow"
