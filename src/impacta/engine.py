@@ -4,14 +4,19 @@ from __future__ import annotations
 
 from dataclasses import dataclass, field
 from fnmatch import fnmatch
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 
 from impacta.bindings import Untraceable
 from impacta.budget import apply_budget
 from impacta.cache import ImportCache
 from impacta.config import Config
 from impacta.coverage import TestResult
-from impacta.discovery import discover_modules, discover_test_files, module_for_path
+from impacta.discovery import (
+    discover_modules,
+    discover_test_files,
+    is_test_file,
+    module_for_path,
+)
 from impacta.git import (
     ChangedFile,
     FileLineChanges,
@@ -21,7 +26,7 @@ from impacta.git import (
     working_tree_changes,
 )
 from impacta.graph import DependencyGraph, Parser
-from impacta.import_time import ImportTimeTracer
+from impacta.import_time import ImportTimeTracer, helper_importers
 from impacta.llm.client import LLMClient
 from impacta.llm.usage import Prices
 from impacta.noncode import runtime_changes
@@ -29,7 +34,12 @@ from impacta.ordering import order_tests
 from impacta.references import find_references, python_files
 from impacta.rules import conftest_scopes, full_suite_reasons, is_in_scope, is_rule_file
 from impacta.select import SelectedTest
-from impacta.selectors import CoverageSelector, SelectionContext, SelectorResult, StaticSelector
+from impacta.selectors import (
+    CoverageSelector,
+    SelectionContext,
+    SelectorResult,
+    StaticSelector,
+)
 from impacta.status import map_status
 from impacta.store import MAP_FILENAME, CoverageMap, file_sha
 from impacta.test_changes import changed_tests
@@ -316,6 +326,7 @@ def _apply_rules(selection: EngineSelection, changes: list[ChangedFile], config:
         for nodeid in config.always_run:
             selected.setdefault(nodeid, []).append("always run (configured)")
     scopes = conftest_scopes(changes)
+    _add_helper_importers(selected, changes, config, scopes)
     for test_file in discover_test_files(config.root, config.test_paths):
         path = str(test_file)
         for directory, conftest in sorted(scopes.items()):
@@ -327,6 +338,40 @@ def _apply_rules(selection: EngineSelection, changes: list[ChangedFile], config:
         SelectedTest(path=nodeid, reasons=tuple(dict.fromkeys(why)))
         for nodeid, why in sorted(selected.items())
     ]
+
+
+def _add_helper_importers(
+    selected: dict[str, list[str]],
+    changes: list[ChangedFile],
+    config: Config,
+    scopes: dict[PurePosixPath, str],
+) -> None:
+    """Select the test files that import a changed test helper (``tests/base.py``)."""
+    test_dirs = [PurePosixPath(p) for p in config.test_paths]
+    helpers = {
+        PurePosixPath(change.path)
+        for change in changes
+        if change.path.endswith(".py")
+        and any(PurePosixPath(change.path).is_relative_to(d) for d in test_dirs)
+        and not is_test_file(PurePosixPath(change.path))
+        and PurePosixPath(change.path).name != "conftest.py"
+    }
+    if not helpers:
+        return
+
+    def read(path: str) -> str | None:
+        try:
+            return (config.root / path).read_text(encoding="utf-8")
+        except (OSError, UnicodeDecodeError):
+            return None
+
+    files = python_files(config.root, config.test_paths)
+    importers, conftest_dirs = helper_importers(files, read, helpers)
+    shown = ", ".join(sorted(str(h) for h in helpers))
+    for test_file in importers:
+        selected.setdefault(str(test_file), []).append(f"imports {shown}, which changed")
+    for directory in conftest_dirs:
+        scopes.setdefault(directory, f"{directory / 'conftest.py'} (imports {shown})")
 
 
 def _open_usable_map(config: Config) -> CoverageMap | None:
