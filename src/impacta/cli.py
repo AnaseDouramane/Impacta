@@ -16,7 +16,7 @@ from rich.console import Console
 from impacta import __version__
 from impacta.cache import ImportCache
 from impacta.config import Config, ConfigError, load_config
-from impacta.coverage import CoverageRunError, run_with_coverage
+from impacta.coverage import CoverageRunError, run_with_coverage, runs_whole_suite
 from impacta.discovery import discover_modules, module_for_path
 from impacta.engine import EngineSelection
 from impacta.engine import select as select_affected
@@ -181,7 +181,10 @@ def map_build(
         raise typer.Exit(1) from exc
     with CoverageMap.open(config) as store:
         stats = store.replace_all(
-            read_coverage_data(run.data_file, config.root), config.root, run.results
+            read_coverage_data(run.data_file, config.root),
+            config.root,
+            run.results,
+            complete=runs_whole_suite(ctx.args),
         )
         store.stamp(config.root)
         store.record_run(code_state(config.root), run.results)

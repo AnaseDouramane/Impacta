@@ -11,7 +11,7 @@ from datetime import UTC, datetime
 from typing import Any
 
 from impacta.config import Config
-from impacta.coverage import CoverageRun, run_with_coverage
+from impacta.coverage import CoverageRun, run_with_coverage, runs_whole_suite
 from impacta.engine import EngineSelection
 from impacta.git import code_state
 from impacta.savings import record_savings
@@ -66,7 +66,7 @@ def run_selection(
     result = run_with_coverage(
         config, tests, python=python, pytest_args=pytest_args, timeout=timeout, cancel=cancel
     )
-    _record(config, selection, result)
+    _record(config, selection, result, pytest_args)
     report = summarize_run(result, selection.needs_full_suite)
     save_last_run(config, selection, report)
     return report
@@ -117,11 +117,18 @@ def summarize_run(result: CoverageRun, full_suite: bool) -> RunReport:
     )
 
 
-def _record(config: Config, selection: EngineSelection, result: CoverageRun) -> None:
+def _record(
+    config: Config,
+    selection: EngineSelection,
+    result: CoverageRun,
+    pytest_args: Sequence[str] = (),
+) -> None:
     snapshot = read_coverage_data(result.data_file, config.root)
     with CoverageMap.open(config) as store:
         if selection.needs_full_suite:
-            store.replace_all(snapshot, config.root, result.results)
+            store.replace_all(
+                snapshot, config.root, result.results, complete=runs_whole_suite(pytest_args)
+            )
             store.stamp(config.root)
         else:
             store.update(snapshot, config.root, result.results)

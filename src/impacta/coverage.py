@@ -164,3 +164,61 @@ def _run(
                 process.kill()
                 process.communicate()
                 raise CoverageRunError(f"test run timed out after {timeout:g}s") from None
+
+
+# pytest options that run only part of the suite, or stop it early.
+_NARROWING = {
+    "-k",
+    "-m",
+    "-x",
+    "--exitfirst",
+    "--deselect",
+    "--lf",
+    "--last-failed",
+    "--sw",
+    "--stepwise",
+    "--maxfail",
+    "--ff",
+    "--failed-first",
+}
+# Common options that take their value as the next argument.
+_WITH_VALUE = {
+    "-W",
+    "-o",
+    "-p",
+    "-c",
+    "-n",
+    "-r",
+    "--ignore",
+    "--ignore-glob",
+    "--rootdir",
+    "--confcutdir",
+    "--import-mode",
+    "--tb",
+    "--durations",
+    "--timeout",
+    "--dist",
+    "--basetemp",
+    "--log-level",
+}
+
+
+def runs_whole_suite(pytest_args: Sequence[str]) -> bool:
+    """Whether a run with these extra pytest arguments collects and finishes every test.
+
+    A test path or a node id narrows the run, and so do selection and early-exit
+    options. Options that only exclude files (``--ignore``) define the suite. An
+    argument this cannot place counts as narrowing.
+    """
+    expects_value = False
+    for arg in pytest_args:
+        if expects_value:
+            expects_value = False
+            continue
+        if not arg.startswith("-"):
+            return False
+        option = arg.split("=", 1)[0]
+        if option in _NARROWING or (len(arg) > 2 and arg[:2] in ("-k", "-m")):
+            return False
+        expects_value = option in _WITH_VALUE and "=" not in arg and len(arg) == len(option)
+    return True

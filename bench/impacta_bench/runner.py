@@ -55,7 +55,7 @@ def build_parent_map(env: RepoEnv, commit: SampledCommit) -> MapBuild:
     )
     with CoverageMap.open(config) as store:
         stats = store.replace_all(
-            read_coverage_data(run.data_file, env.root), env.root, run.results
+            read_coverage_data(run.data_file, env.root), env.root, run.results, complete=True
         )
         store.stamp(env.root)
     return MapBuild(
