@@ -7,6 +7,7 @@ from impacta_bench.tools import (
     build_testmon,
     datafile_of_testmon,
     parse_collected,
+    select_with_picked,
     select_with_testmon,
 )
 
@@ -50,6 +51,12 @@ def test_testmon_selects_tests_that_ran_the_mutated_function(tiny_env: RepoEnv) 
     assert testmon.selected == ["tests/test_add.py::test_add"]
     assert not testmon.error
 
+    # The commit changed no test file, so picked has nothing to run.
+    picked = select_with_picked(tiny_env, commit, truth)
+    assert picked.selected == []
+    assert not picked.caught
+    assert not picked.error
+
 
 def test_a_failed_build_selects_nothing_and_says_why(tiny_env: RepoEnv) -> None:
     (commit,) = sample_commits(tiny_env.root, tiny_env.spec, 5)
@@ -60,3 +67,20 @@ def test_a_failed_build_selects_nothing_and_says_why(tiny_env: RepoEnv) -> None:
     outcome = select_with_testmon(tiny_env, ToolBuild(False, 1.0, "boom\nno data"), truth)
     assert outcome.selected == []
     assert outcome.error == "no data"
+
+
+def test_picked_runs_test_files_changed_since_the_parent(tiny_env: RepoEnv) -> None:
+    (commit,) = sample_commits(tiny_env.root, tiny_env.spec, 5)
+    checkout(tiny_env.root, commit.sha)
+    test_file = tiny_env.root / "tests/test_checks.py"
+    test_file.write_text(test_file.read_text(encoding="utf-8") + "\n", encoding="utf-8")
+    source = (tiny_env.root / "src/calc/ops.py").read_text(encoding="utf-8")
+    mutant = find_mutants(source, "src/calc/ops.py", {2})[0]
+    truth = ground_truth(tiny_env, commit, mutant, set())
+    test_file.write_text(test_file.read_text(encoding="utf-8") + "\n", encoding="utf-8")
+    picked = select_with_picked(tiny_env, commit, truth)
+    assert picked.selected == [
+        "tests/test_checks.py::test_clamp",
+        "tests/test_checks.py::test_positive",
+    ]
+    assert not picked.caught

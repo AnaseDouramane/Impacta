@@ -22,7 +22,12 @@ from impacta_bench.runner import (
     run_suite,
 )
 from impacta_bench.sampling import candidate_commits, spread
-from impacta_bench.tools import ToolBuild, build_testmon, select_with_testmon
+from impacta_bench.tools import (
+    ToolBuild,
+    build_testmon,
+    select_with_picked,
+    select_with_testmon,
+)
 
 MAX_SELECTED_KEPT = 200  # node ids kept per selection in the results, for analysis
 
@@ -131,7 +136,10 @@ def _mutant_record(
             run_all(truth),
         ]
         if testmon is not None:
-            selections.append(select_with_testmon(env, testmon, truth))
+            selections += [
+                select_with_testmon(env, testmon, truth),
+                select_with_picked(env, commit, truth),
+            ]
         if llm is not None:
             selections.insert(1, impacta_selection(env, commit, truth, llm=llm))
     record: dict[str, Any] = {

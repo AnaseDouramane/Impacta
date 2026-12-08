@@ -6,7 +6,9 @@ them. The ground truth then says whether those tests catch the mutant.
 
 - pytest-testmon records which code each test runs, like Impacta's map, and
   selects the tests whose recorded code changed. Its database is built at the
-  commit's parent, the same point where Impacta's map is built."""
+  commit's parent, the same point where Impacta's map is built.
+- pytest-picked runs the test files that git reports as changed.
+"""
 
 from __future__ import annotations
 
@@ -18,6 +20,7 @@ from pathlib import Path
 
 from impacta_bench.env import RepoEnv
 from impacta_bench.runner import GroundTruth, SelectionOutcome, evaluate
+from impacta_bench.sampling import SampledCommit
 
 TESTMON_DATAFILE = "testmondata"
 
@@ -58,6 +61,12 @@ def select_with_testmon(env: RepoEnv, build: ToolBuild, truth: GroundTruth) -> S
     # --testmon-nocollect selects without updating the database, so every mutant
     # of the commit is compared with the same parent.
     return _collected("testmon", env, ["--testmon-nocollect"], truth)
+
+
+def select_with_picked(env: RepoEnv, commit: SampledCommit, truth: GroundTruth) -> SelectionOutcome:
+    """The test files pytest-picked would run for everything changed since the parent."""
+    args = ["--picked", "--mode=branch", f"--parent-branch={commit.parent}"]
+    return _collected("picked", env, args, truth)
 
 
 def parse_collected(output: str) -> list[str]:
