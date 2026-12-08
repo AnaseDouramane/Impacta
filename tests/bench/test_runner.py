@@ -1,7 +1,8 @@
 from dataclasses import replace
 
 from impacta.store import CoverageMap
-from impacta_bench.env import RepoEnv
+from impacta_bench.env import RepoEnv, checkout
+from impacta_bench.mutation import find_mutants
 from impacta_bench.runner import (
     bench_config,
     build_parent_map,
@@ -149,3 +150,19 @@ def test_run_suite_stops_at_the_repository_timeout(tiny_env: RepoEnv) -> None:
     suite = run_suite(env)
     assert suite.timed_out
     assert suite.seconds < 20
+
+
+def test_a_same_size_mutant_right_after_a_run_is_not_hidden_by_bytecode(
+    tiny_env: RepoEnv,
+) -> None:
+    # "a + b" becomes "a - b": same size, written within a second of the last import.
+    (commit,) = sample_commits(tiny_env.root, tiny_env.spec, 5)
+    checkout(tiny_env.root, commit.sha)
+    assert not run_suite(tiny_env).failing
+    source = (tiny_env.root / "src/calc/ops.py").read_text(encoding="utf-8")
+    (mutant,) = [
+        m for m in find_mutants(source, "src/calc/ops.py", {2}) if m.operator == "arithmetic"
+    ]
+    assert len(mutant.replacement) == len(mutant.original)
+    truth = ground_truth(tiny_env, commit, mutant, baseline_failures=set())
+    assert truth.status == "killed"

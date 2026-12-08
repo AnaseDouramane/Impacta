@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import hashlib
 import os
+import shutil
 import subprocess
 import sys
 from collections.abc import Sequence
@@ -96,6 +97,19 @@ def checkout(root: Path, commit: str) -> None:
     """Switch the working tree to ``commit``, discarding any local change."""
     git(root, "checkout", "--quiet", "--force", "--detach", commit)
     git(root, "clean", "--quiet", "--force", "-d")
+    clear_bytecode(root)
+
+
+def clear_bytecode(root: Path) -> None:
+    """Remove cached bytecode under ``root``.
+
+    Python trusts a ``.pyc`` file when the source's size and modification time,
+    in whole seconds, match the ones recorded in it. A checkout or a mutant that
+    keeps a file's size (``a + b`` to ``a - b``) within the same second would run
+    the old code.
+    """
+    for cache in root.rglob("__pycache__"):
+        shutil.rmtree(cache, ignore_errors=True)
 
 
 def _install_fingerprint(spec: RepoSpec) -> str:
