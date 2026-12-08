@@ -2,9 +2,11 @@
 
 from __future__ import annotations
 
-from collections.abc import Iterable
+import tomllib
+from collections.abc import Callable, Iterable
 from fnmatch import fnmatch
 from pathlib import PurePosixPath
+from typing import Any
 
 from impacta.git import ChangedFile
 
@@ -34,16 +36,94 @@ def is_rule_file(path: str) -> bool:
     return name == "conftest.py" or any(fnmatch(name, p) for p in FULL_SUITE_PATTERNS)
 
 
-def full_suite_reasons(changes: Iterable[ChangedFile]) -> list[str]:
-    """Reasons to run every test, one per triggering file."""
+# Parts of pyproject.toml that tests cannot see: metadata shown on package indexes,
+# and the settings of tools other than the test runner and the build.
+_PROJECT_METADATA = {
+    "version",
+    "description",
+    "readme",
+    "authors",
+    "maintainers",
+    "keywords",
+    "classifiers",
+    "urls",
+    "license",
+    "license-files",
+}
+_OTHER_TOOLS = {
+    "ruff",
+    "mypy",
+    "pyright",
+    "black",
+    "isort",
+    "pylint",
+    "flake8",
+    "codespell",
+    "towncrier",
+    "bumpversion",
+    "commitizen",
+    "coverage",
+    "docformatter",
+    "pydocstyle",
+    "interrogate",
+    "pyupgrade",
+    "repo-review",
+    "impacta",
+}
+
+ContentPair = Callable[[str], tuple[str | None, str | None]]
+
+
+def full_suite_reasons(
+    changes: Iterable[ChangedFile], contents: ContentPair | None = None
+) -> list[str]:
+    """Reasons to run every test, one per triggering file.
+
+    With ``contents``, which returns a file before and after the change, a
+    ``pyproject.toml`` whose changes are all in metadata or in other tools'
+    settings (a version bump, a new linter rule) does not count.
+    """
     reasons = []
     for change in changes:
         for path in filter(None, (change.path, change.old_path)):
             name = PurePosixPath(path).name
-            if any(fnmatch(name, pattern) for pattern in FULL_SUITE_PATTERNS):
-                reasons.append(f"{path} changed and can affect every test")
+            if not any(fnmatch(name, pattern) for pattern in FULL_SUITE_PATTERNS):
+                continue
+            if (
+                name == "pyproject.toml"
+                and contents is not None
+                and not pyproject_affects_tests(*contents(path))
+            ):
                 break
+            reasons.append(f"{path} changed and can affect every test")
+            break
     return reasons
+
+
+def pyproject_affects_tests(before: str | None, after: str | None) -> bool:
+    """Whether a pyproject.toml change touches what tests can see.
+
+    Dependencies, the Python version, entry points, the build, packaging and
+    pytest's own settings can; package metadata and other tools' settings
+    cannot. When either version cannot be read, it is assumed that it can.
+    """
+    if before is None or after is None:
+        return True
+    try:
+        return _relevant(tomllib.loads(before)) != _relevant(tomllib.loads(after))
+    except tomllib.TOMLDecodeError:
+        return True
+
+
+def _relevant(data: dict[str, Any]) -> dict[str, Any]:
+    relevant = dict(data)
+    if isinstance(relevant.get("project"), dict):
+        relevant["project"] = {
+            k: v for k, v in relevant["project"].items() if k not in _PROJECT_METADATA
+        }
+    if isinstance(relevant.get("tool"), dict):
+        relevant["tool"] = {k: v for k, v in relevant["tool"].items() if k not in _OTHER_TOOLS}
+    return relevant
 
 
 def conftest_scopes(changes: Iterable[ChangedFile]) -> dict[PurePosixPath, str]:

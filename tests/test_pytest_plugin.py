@@ -45,7 +45,7 @@ def test_failing_selected_test_fails_the_run(repo: GitRepo) -> None:
 
 def test_full_suite_when_dependencies_change(repo: GitRepo) -> None:
     pyproject = repo.root / "pyproject.toml"
-    pyproject.write_text(pyproject.read_text() + "\n")
+    pyproject.write_text(pyproject.read_text().replace(">=3.11", ">=3.11,<4"))
     result = _pytest(repo, "--impacta")
     assert "impacta: running the full suite" in result.stdout
     assert "11 passed" in result.stdout
