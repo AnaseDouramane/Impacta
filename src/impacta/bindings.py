@@ -1,0 +1,652 @@
+"""What a change to code that runs at import time can affect, by name.
+
+Code at module level runs once, when the module is imported, outside any test,
+so the coverage map cannot tell which tests depend on it. What it does is bind
+names: an import binds the imported names, an assignment its targets, a
+``def`` or ``class`` statement the function or class. A change there can only
+reach a test through code that reads one of those names.
+
+This module finds the names a change rebinds, and the code that reads them.
+When a change does something else at import time (calls a function, edits
+``__all__``, imports with ``*``), the names are not enough to follow it, and
+the caller falls back to the import graph.
+"""
+
+from __future__ import annotations
+
+import ast
+from collections.abc import Collection, Iterable, Iterator
+from contextlib import suppress
+from dataclasses import dataclass, field
+
+# Names whose change affects a module in ways that name lookups do not show.
+_OPAQUE_NAMES = {"__getattr__", "__dir__", "__path__", "__builtins__"}
+ALL = "__all__"  # resolved by comparing the lists before and after: see exported_names
+
+
+class Untraceable(Exception):
+    """A change at import time that cannot be followed by the names it binds."""
+
+
+@dataclass
+class Bindings:
+    """What a change at import time rebinds.
+
+    ``names`` live in the module's namespace and are read as bare names, or as
+    attributes of the module; ``attributes`` are class members, read as
+    attributes of any object (``self.limit``). Names bound by a changed import
+    are kept apart, with where they come from, so that rewriting an import
+    without changing what it binds changes nothing.
+    """
+
+    names: set[str] = field(default_factory=set)
+    attributes: set[str] = field(default_factory=set)
+    imports: dict[str, str] = field(default_factory=dict)  # name -> where it is imported from
+    # Functions whose decorators or signature changed: their callers run the body.
+    headers: list[ast.FunctionDef | ast.AsyncFunctionDef] = field(default_factory=list)
+
+
+def changed_bindings(source: str, lines: Iterable[int], other: str | None = None) -> Bindings:
+    """Bindings altered by the changed ``lines`` of ``source`` that run at import time.
+
+    Lines inside function bodies are ignored: they do not run at import time.
+    With ``other``, the file on the other side of the change, a statement that
+    appears unchanged there does not count (a diff marks the lines next to an
+    insertion as changed), and imports are compared over the whole file.
+    Raises ``Untraceable`` for a change whose effect names cannot describe.
+    """
+    wanted = set(lines)
+    if not wanted:
+        return Bindings()
+    try:
+        tree = ast.parse(source)
+        other_tree = ast.parse(other) if other is not None else None
+    except SyntaxError as exc:
+        raise Untraceable("the file does not parse") from exc
+    functions = {
+        node.name: node
+        for node in tree.body
+        if isinstance(node, ast.FunctionDef | ast.AsyncFunctionDef)
+    }
+    known = _prints(other_tree.body, owner=None) if other_tree is not None else set()
+    scope = _Scope(_module_locals(tree), functions, known, whole_file=other_tree is not None)
+    result = Bindings()
+    if scope.whole_file:
+        result.imports = _module_imports(tree.body)
+    _visit_block(tree.body, wanted, result, scope, owner=None)
+    opaque = (result.names | set(result.imports)) & _OPAQUE_NAMES
+    if opaque:
+        raise Untraceable(f"changes {sorted(opaque)[0]}")
+    return result
+
+
+def compare(old: Bindings, new: Bindings) -> Bindings:
+    """The bindings a change alters, from the file before (``old``) and after (``new``).
+
+    An import counts only for the names it adds, removes or takes from
+    somewhere else. Function headers are those of the file before, whose line
+    numbers the coverage map knows.
+    """
+    imports = {
+        name
+        for name in old.imports.keys() | new.imports.keys()
+        if old.imports.get(name) != new.imports.get(name)
+    }
+    return Bindings(
+        names=old.names | new.names | imports,
+        attributes=old.attributes | new.attributes,
+        headers=list(old.headers),
+    )
+
+
+@dataclass
+class _Scope:
+    locals: set[str]  # names the module binds itself, not by importing them
+    functions: dict[str, ast.FunctionDef | ast.AsyncFunctionDef]
+    known: set[str] = field(default_factory=set)  # statements as they are on the other side
+    whole_file: bool = False  # imports are compared over the whole file
+
+
+def exported_names(source: str) -> set[str] | None:
+    """The strings in a module's ``__all__``, or None if it is not a plain list of strings."""
+    try:
+        tree = ast.parse(source)
+    except SyntaxError:
+        return None
+    names: set[str] = set()
+    for statement in tree.body:
+        value: ast.expr | None = None
+        if isinstance(statement, ast.Assign) and any(
+            isinstance(t, ast.Name) and t.id == ALL for t in statement.targets
+        ):
+            names = set()
+            value = statement.value
+        elif isinstance(statement, ast.AugAssign | ast.AnnAssign) and _target_names(
+            statement.target
+        ) == {ALL}:
+            value = statement.value
+        elif (
+            isinstance(statement, ast.Expr)
+            and isinstance(statement.value, ast.Call)
+            and isinstance(statement.value.func, ast.Attribute)
+            and isinstance(statement.value.func.value, ast.Name)
+            and statement.value.func.value.id == ALL
+        ):
+            call = statement.value
+            if call.func.attr == "extend" and len(call.args) == 1:  # type: ignore[attr-defined]
+                value = call.args[0]
+            elif call.func.attr == "append":  # type: ignore[attr-defined]
+                value = ast.List(elts=list(call.args))
+            else:
+                return None
+        elif Matcher(names={ALL}).matches(statement):
+            return None
+        if value is None:
+            continue
+        try:
+            literal = ast.literal_eval(value)
+        except ValueError:
+            return None
+        items = [literal] if isinstance(literal, str) else literal
+        if not isinstance(items, list | tuple) or not all(isinstance(i, str) for i in items):
+            return None
+        names |= set(items)
+    return names
+
+
+def bound_names(statement: ast.stmt, mutable: Collection[str] = ()) -> set[str]:
+    """Names a module-level or class-level statement binds when it runs.
+
+    A method call on one of the module's own objects (``MAPPING.update(...)``,
+    with ``MAPPING`` in ``mutable``), or a call handed one, changes that object,
+    so it counts as rebinding it. Raises ``Untraceable`` for any other statement that runs for
+    its side effects.
+    """
+    if isinstance(statement, ast.Expr) and isinstance(statement.value, ast.Call):
+        call = statement.value
+        root = _root_name(call.func) if isinstance(call.func, ast.Attribute) else None
+        if root is not None and root in mutable:
+            return {root}
+        # Code from elsewhere handed the module's objects (pm.hook.register_commands(
+        # cli=cli)) can change them, and only them: they count as rebound. A function
+        # of the module itself can change anything in it, so it is not followed.
+        callee = _root_name(call.func)
+        handed = (
+            set()
+            if callee in mutable
+            else {
+                arg.id
+                for arg in (*call.args, *(k.value for k in call.keywords))
+                if isinstance(arg, ast.Name) and arg.id in mutable
+            }
+        )
+        if handed:
+            return handed
+    if isinstance(statement, ast.Import | ast.ImportFrom):
+        return set(import_origins(statement))
+    if isinstance(statement, ast.Assign | ast.AnnAssign | ast.AugAssign):
+        targets = statement.targets if isinstance(statement, ast.Assign) else [statement.target]
+        for target in targets:
+            # Setting an attribute or item of something imported (os.environ["X"] = ...)
+            # changes state outside the module.
+            for part in ast.walk(target):
+                if isinstance(part, ast.Attribute | ast.Subscript):
+                    root = _root_name(part)
+                    if root is not None and root not in mutable:
+                        raise Untraceable(f"sets {ast.unparse(target)} at import time")
+        return {name for target in targets for name in _target_names(target)}
+    if isinstance(statement, ast.FunctionDef | ast.AsyncFunctionDef | ast.ClassDef):
+        return {statement.name}
+    type_alias = getattr(ast, "TypeAlias", None)  # Python 3.12+: type X = ...
+    if type_alias is not None and isinstance(statement, type_alias):
+        return _target_names(statement.name)
+    if isinstance(statement, ast.Pass) or _is_docstring(statement):
+        return set()
+    if isinstance(statement, ast.If | ast.Try | ast.With | ast.For | ast.While):
+        names: set[str] = set()
+        for child in _children(statement):
+            names |= bound_names(child, mutable)
+        if isinstance(statement, ast.With):
+            for item in statement.items:
+                if item.optional_vars is not None:
+                    names |= _target_names(item.optional_vars)
+        if isinstance(statement, ast.For):
+            names |= _target_names(statement.target)
+        return names
+    raise Untraceable(
+        f"a {type(statement).__name__.lower()} statement runs at import time "
+        f"(line {statement.lineno})"
+    )
+
+
+def import_origins(statement: ast.Import | ast.ImportFrom) -> dict[str, str]:
+    """Names an import binds, with where each comes from."""
+    origins = {}
+    for alias in statement.names:
+        if alias.name == "*":
+            raise Untraceable("a star import changed")
+        if isinstance(statement, ast.ImportFrom):
+            source = f"{'.' * statement.level}{statement.module or ''}:{alias.name}"
+            origins[alias.asname or alias.name] = source
+        elif alias.asname:
+            origins[alias.asname] = alias.name
+        else:
+            top = alias.name.split(".")[0]
+            origins[top] = top
+    return origins
+
+
+@dataclass
+class Matcher:
+    """What reading a changed binding looks like in one module.
+
+    ``names`` are read as bare names (they are in the module's namespace);
+    ``attributes`` as an attribute of anything; ``module_attributes`` as an
+    attribute of one of the ``modules`` the module imported (``mod.LIMIT``).
+    """
+
+    names: set[str] = field(default_factory=set)
+    attributes: set[str] = field(default_factory=set)
+    module_attributes: set[str] = field(default_factory=set)
+    modules: set[str] = field(default_factory=set)
+
+    def __bool__(self) -> bool:
+        return bool(self.names or self.attributes or self.module_attributes)
+
+    def matches(self, node: ast.AST) -> bool:
+        """Whether ``node`` reads a changed binding."""
+        for child in ast.walk(node):
+            if isinstance(child, ast.Name) and child.id in self.names:
+                if not isinstance(child.ctx, ast.Store):
+                    return True
+            elif isinstance(child, ast.Attribute):
+                if child.attr in self.attributes:
+                    return True
+                if child.attr in self.module_attributes and _root_name(child) in self.modules:
+                    return True
+        return False
+
+
+@dataclass
+class Reader:
+    """A function that reads a changed binding, and the lines of its body."""
+
+    name: str
+    body: frozenset[int]
+    node: ast.FunctionDef | ast.AsyncFunctionDef
+    owner: str | None
+
+
+@dataclass
+class ModuleUse:
+    """How one module uses changed bindings."""
+
+    readers: list[Reader] = field(default_factory=list)  # functions to find tests for
+    names: set[str] = field(default_factory=set)  # names it rebinds from them, at import
+    attributes: set[str] = field(default_factory=set)  # class members it rebinds
+    at_import: bool = False  # code outside any function reads one
+
+
+def uses(tree: ast.Module, matcher: Matcher, *, strict: bool = True) -> ModuleUse:
+    """Functions of ``tree`` that read changed bindings, and what it rebinds from them.
+
+    A function that reads one in its body is a reader. One that reads it in its
+    header (a decorator, a default value) is rebound at import time, and so is a
+    class whose body reads one. A module-level statement that reads one rebinds
+    whatever it binds; one that binds nothing raises ``Untraceable``, unless
+    ``strict`` is false: then it only sets ``at_import``. Test files are read that
+    way, since whatever they do at import time stays within the file.
+    """
+    use = ModuleUse()
+    if matcher:
+        _uses_in_block(
+            tree.body, matcher, use, owner=None, strict=strict, mutable=_module_locals(tree)
+        )
+    return use
+
+
+def _uses_in_block(
+    statements: list[ast.stmt],
+    matcher: Matcher,
+    use: ModuleUse,
+    owner: str | None,
+    *,
+    strict: bool = True,
+    mutable: Collection[str] = (),
+) -> None:
+    for statement in statements:
+        if isinstance(statement, ast.Import | ast.ImportFrom) or _is_main_guard(statement):
+            continue  # imports are worked out by the caller; `if __name__ == "__main__"` never
+            # runs on import
+        if isinstance(statement, ast.FunctionDef | ast.AsyncFunctionDef):
+            if any(matcher.matches(part) for part in _header_parts(statement)):
+                use.at_import = True
+                _rebind(use, _function_names(statement, owner), owner)
+            body = _body_lines(statement)
+            if body and any(matcher.matches(child) for child in statement.body):
+                use.readers.append(Reader(statement.name, body, statement, owner))
+            continue
+        if isinstance(statement, ast.ClassDef):
+            header = [*statement.decorator_list, *statement.bases, *statement.keywords]
+            if any(matcher.matches(part) for part in header):
+                use.at_import = True
+                _rebind(use, {statement.name}, owner)
+            members = len(use.attributes)
+            _uses_in_block(
+                statement.body, matcher, use, statement.name, strict=strict, mutable=mutable
+            )
+            if len(use.attributes) > members:
+                _rebind(use, {statement.name}, owner)
+            continue
+        if isinstance(statement, ast.If | ast.Try | ast.With | ast.For | ast.While):
+            if any(matcher.matches(part) for part in _header_nodes(statement)):
+                use.at_import = True
+                try:
+                    _rebind(use, bound_names(statement, mutable), owner)
+                except Untraceable:
+                    if strict:
+                        raise
+            _uses_in_block(
+                list(_children(statement)), matcher, use, owner, strict=strict, mutable=mutable
+            )
+            continue
+        if not matcher.matches(statement):
+            continue
+        use.at_import = True
+        if not strict:
+            with suppress(Untraceable):  # code run for its effect: the caller decides
+                _rebind(use, bound_names(statement, mutable), owner)
+            continue
+        try:
+            names = bound_names(statement, mutable)
+        except Untraceable as exc:
+            raise Untraceable(
+                f"a changed name is used by code that runs at import time (line {statement.lineno})"
+            ) from exc
+        _rebind(use, names, owner)
+
+
+def _rebind(use: ModuleUse, names: set[str], owner: str | None) -> None:
+    if owner is None:
+        use.names |= names
+    else:
+        use.attributes |= names
+        use.names.add(owner)
+
+
+def _visit_block(
+    statements: list[ast.stmt],
+    wanted: set[int],
+    result: Bindings,
+    scope: _Scope,
+    owner: str | None,
+) -> None:
+    for statement in statements:
+        span = _spans(statement)
+        if not span & wanted:
+            continue
+        unchanged = _print(statement, owner) in scope.known
+        if isinstance(statement, ast.FunctionDef | ast.AsyncFunctionDef):
+            header = set(range(_first_line(statement), _body_start(statement)))
+            if header & wanted and not unchanged:
+                _bind(result, _function_names(statement, owner), owner)
+                result.names |= _registries(statement, scope)
+                result.headers.append(statement)
+            continue  # body lines run when called, not at import
+        if isinstance(statement, ast.ClassDef):
+            header = set(range(_first_line(statement), statement.body[0].lineno))
+            if header & wanted and not unchanged:
+                _bind(result, {statement.name}, owner)
+                result.names |= _registries(statement, scope)
+            _visit_block(statement.body, wanted, result, scope, owner=statement.name)
+            continue
+        if isinstance(statement, ast.If | ast.Try | ast.With | ast.For | ast.While):
+            inner = [child for child in _children(statement) if _spans(child) & wanted]
+            outside = wanted & span - set().union(*(_spans(child) for child in inner))
+            if outside - _blank_or_keyword_lines(statement, inner) and not unchanged:
+                _bind(result, bound_names(statement, scope.locals), owner)  # its header changed
+            _visit_block(inner, wanted, result, scope, owner)
+            continue
+        if _is_docstring(statement) or unchanged:
+            continue
+        if isinstance(statement, ast.Import | ast.ImportFrom) and owner is None:
+            if not scope.whole_file:
+                result.imports.update(import_origins(statement))
+            continue
+        _bind(result, bound_names(statement, scope.locals), owner)
+
+
+def _print(statement: ast.stmt, owner: str | None) -> str:
+    """What a statement does at import time, independent of where it sits in the file.
+
+    For a function or class, its header; for a block, its condition or items;
+    for anything else, the whole statement.
+    """
+    if isinstance(statement, ast.FunctionDef | ast.AsyncFunctionDef):
+        parts: list[ast.AST] = [*_header_parts(statement), statement.args]
+        detail = f"{type(statement).__name__}:{statement.name}"
+    elif isinstance(statement, ast.ClassDef):
+        parts = [*statement.decorator_list, *statement.bases, *statement.keywords]
+        detail = f"class:{statement.name}"
+    elif isinstance(statement, ast.If | ast.Try | ast.With | ast.For | ast.While):
+        parts = _header_nodes(statement)
+        detail = type(statement).__name__
+    else:
+        parts = [statement]
+        detail = "statement"
+    dumped = "|".join(ast.dump(part, include_attributes=False) for part in parts)
+    return f"{owner}:{detail}:{dumped}"
+
+
+def _prints(statements: list[ast.stmt], owner: str | None) -> set[str]:
+    """Prints of every statement that runs at import time, nested ones included."""
+    prints = set()
+    for statement in statements:
+        prints.add(_print(statement, owner))
+        if isinstance(statement, ast.ClassDef):
+            prints |= _prints(statement.body, statement.name)
+        elif isinstance(statement, ast.If | ast.Try | ast.With | ast.For | ast.While):
+            prints |= _prints(list(_children(statement)), owner)
+    return prints
+
+
+def _module_imports(statements: list[ast.stmt]) -> dict[str, str]:
+    """Every name a module binds by importing, outside functions and classes."""
+    origins: dict[str, str] = {}
+    for statement in statements:
+        if isinstance(statement, ast.Import | ast.ImportFrom):
+            with suppress(Untraceable):  # a star import binds names no one can list
+                origins.update(import_origins(statement))
+        elif isinstance(statement, ast.If | ast.Try | ast.With | ast.For | ast.While):
+            origins.update(_module_imports(list(_children(statement))))
+    return origins
+
+
+def _bind(result: Bindings, names: set[str], owner: str | None) -> None:
+    """Record names bound in the module (no owner) or in the body of class ``owner``."""
+    if owner is None:
+        result.names |= names
+    else:
+        result.attributes |= names
+        result.names.add(owner)
+
+
+def _function_names(
+    function: ast.FunctionDef | ast.AsyncFunctionDef, owner: str | None
+) -> set[str]:
+    # Dunder methods are reached through the class, and their names are everywhere
+    # (super().__init__): the class is the precise handle.
+    if owner is not None and function.name.startswith("__") and function.name.endswith("__"):
+        return set()
+    return {function.name}
+
+
+def _registries(
+    node: ast.FunctionDef | ast.AsyncFunctionDef | ast.ClassDef, scope: _Scope
+) -> set[str]:
+    """Module-level objects a decorator registers ``node`` with (``@cli.command()``).
+
+    A decorator that is a method of a module-level object (``@app.route(...)``)
+    changes that object. A decorator function of the module itself is followed
+    only when it does nothing to module state: no ``global``, no call on a
+    module-level object (``registry.append(func)``).
+    """
+    roots = set()
+    for decorator in node.decorator_list:
+        call = decorator.func if isinstance(decorator, ast.Call) else decorator
+        root = call
+        while isinstance(root, ast.Call | ast.Attribute | ast.Subscript):
+            root = root.func if isinstance(root, ast.Call) else root.value
+        if not isinstance(root, ast.Name) or root.id not in scope.locals:
+            continue
+        if not isinstance(call, ast.Name):
+            roots.add(root.id)
+        elif not _is_pure(scope.functions.get(call.id), scope.locals):
+            raise Untraceable(f"the decorator {root.id} may change module state")
+    return roots
+
+
+def _is_pure(
+    function: ast.FunctionDef | ast.AsyncFunctionDef | None, module_names: set[str]
+) -> bool:
+    """Whether a module's own decorator leaves module state alone, as far as code shows."""
+    if function is None:
+        return False
+    for child in ast.walk(function):
+        if isinstance(child, ast.Global | ast.Nonlocal):
+            return False
+        if isinstance(child, ast.Call):
+            root = child.func
+            while isinstance(root, ast.Attribute | ast.Subscript | ast.Call):
+                root = root.func if isinstance(root, ast.Call) else root.value
+            if (
+                isinstance(root, ast.Name)
+                and root.id in module_names
+                and root is not child.func  # a method call on it, not calling it
+            ):
+                return False
+    return True
+
+
+def _module_locals(tree: ast.Module) -> set[str]:
+    """Names the module binds itself, not by importing them."""
+    names = set()
+    for statement in tree.body:
+        if isinstance(statement, ast.Import | ast.ImportFrom):
+            continue
+        try:
+            names |= bound_names(statement)
+        except Untraceable:
+            continue
+    return names
+
+
+def _target_names(target: ast.expr) -> set[str]:
+    if isinstance(target, ast.Name):
+        return {target.id}
+    if isinstance(target, ast.Tuple | ast.List):
+        return {name for element in target.elts for name in _target_names(element)}
+    if isinstance(target, ast.Starred):
+        return _target_names(target.value)
+    if isinstance(target, ast.Attribute):
+        return {target.attr, *_target_names(target.value)}
+    if isinstance(target, ast.Subscript):
+        return _target_names(target.value)
+    return set()
+
+
+def _header_nodes(statement: ast.stmt) -> list[ast.AST]:
+    """The parts of a block statement that are not statements: its condition, items, target."""
+    if isinstance(statement, ast.If | ast.While):
+        return [statement.test]
+    if isinstance(statement, ast.For):
+        return [statement.target, statement.iter]
+    if isinstance(statement, ast.With):
+        return list(statement.items)
+    if isinstance(statement, ast.Try):
+        return [h.type for h in statement.handlers if h.type is not None]
+    return []
+
+
+def _children(statement: ast.stmt) -> Iterator[ast.stmt]:
+    for name in ("body", "orelse", "finalbody"):
+        yield from getattr(statement, name, [])
+    for handler in getattr(statement, "handlers", []):
+        yield from handler.body
+
+
+def _header_parts(function: ast.FunctionDef | ast.AsyncFunctionDef) -> list[ast.AST]:
+    args = function.args
+    defaults = [*args.defaults, *(d for d in args.kw_defaults if d is not None)]
+    annotations = [
+        a.annotation
+        for a in (*args.posonlyargs, *args.args, *args.kwonlyargs, args.vararg, args.kwarg)
+        if a is not None and a.annotation is not None
+    ]
+    returns = [function.returns] if function.returns is not None else []
+    return [*function.decorator_list, *defaults, *annotations, *returns]
+
+
+def _first_line(statement: ast.stmt) -> int:
+    decorators: list[ast.expr] = getattr(statement, "decorator_list", [])
+    return min([statement.lineno, *(d.lineno for d in decorators)])
+
+
+def _body_start(function: ast.FunctionDef | ast.AsyncFunctionDef) -> int:
+    first = function.body[0]
+    start = first.lineno
+    if start == function.lineno:  # one-liner: the whole function is its header
+        return (function.end_lineno or start) + 1
+    return start
+
+
+def _body_lines(function: ast.FunctionDef | ast.AsyncFunctionDef) -> frozenset[int]:
+    start = _body_start(function)
+    end = function.end_lineno or start
+    return frozenset(range(start, end + 1))
+
+
+def _spans(statement: ast.stmt) -> set[int]:
+    return set(range(_first_line(statement), (statement.end_lineno or statement.lineno) + 1))
+
+
+def _blank_or_keyword_lines(statement: ast.stmt, inner: list[ast.stmt]) -> set[int]:
+    """Lines of a block that hold only ``else:``, ``finally:`` or ``except ...:``.
+
+    An edited ``except`` clause changes which errors are caught, so it is not
+    listed here and counts as a change to the block itself.
+    """
+    lines: set[int] = set()
+    for name in ("orelse", "finalbody"):
+        block = getattr(statement, name, [])
+        if block:
+            lines.add(block[0].lineno - 1)
+    return lines
+
+
+def _is_main_guard(statement: ast.stmt) -> bool:
+    """``if __name__ == "__main__":``, whose body runs only as a script."""
+    if not isinstance(statement, ast.If) or not isinstance(statement.test, ast.Compare):
+        return False
+    test = statement.test
+    sides = [test.left, *test.comparators]
+    return (
+        len(sides) == 2
+        and isinstance(test.ops[0], ast.Eq)
+        and any(isinstance(s, ast.Name) and s.id == "__name__" for s in sides)
+        and any(isinstance(s, ast.Constant) and s.value == "__main__" for s in sides)
+    )
+
+
+def _root_name(node: ast.expr) -> str | None:
+    while isinstance(node, ast.Attribute | ast.Subscript | ast.Call):
+        node = node.func if isinstance(node, ast.Call) else node.value
+    return node.id if isinstance(node, ast.Name) else None
+
+
+def _is_docstring(statement: ast.stmt) -> bool:
+    return (
+        isinstance(statement, ast.Expr)
+        and isinstance(statement.value, ast.Constant)
+        and isinstance(statement.value.value, str)
+    )

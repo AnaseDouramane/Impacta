@@ -1,0 +1,379 @@
+"""Select tests for changes to code that runs at import time, by following bindings.
+
+The coverage map cannot attribute import-time code to tests. The import graph
+can, but at file level: every test that imports the module, which in a package
+that re-exports its API from ``__init__`` is every test. This follows instead
+what the change rebinds, and who reads it:
+
+- the changed module's own functions that read a rebound name;
+- in every module that imports one of those names (``from m import LIMIT``), or
+  reads it from the module (``m.LIMIT``), or re-exports it, the same, in turn;
+- a changed class member, through its class: instances and subclasses are made by
+  code that names the class;
+- functions whose decorators or signature changed;
+- module-level code that reads a rebound name rebinds names of its own, which
+  are followed the same way;
+- test files that read a rebound name: the tests that read it, or the whole
+  file when module-level code or a fixture does.
+
+Readers are mapped to tests through the coverage map: the tests that ran their
+body. Anything bindings cannot describe raises ``Untraceable``, and the caller
+keeps the import graph's answer.
+"""
+
+from __future__ import annotations
+
+import ast
+from collections.abc import Callable
+from dataclasses import dataclass, field
+from pathlib import PurePosixPath
+
+from impacta.bindings import (
+    ALL,
+    Bindings,
+    Matcher,
+    Untraceable,
+    bound_names,
+    changed_bindings,
+    compare,
+    exported_names,
+    uses,
+)
+from impacta.discovery import is_test_file
+from impacta.graph import DependencyGraph
+from impacta.imports import ImportStatement, absolute_module
+from impacta.rules import is_in_scope
+from impacta.store import CoverageMap
+from impacta.test_changes import is_test_class
+
+SourceReader = Callable[[str], str | None]
+MAX_ROUNDS = 20
+
+
+@dataclass
+class TracedChange:
+    """Tests that can observe a change made at import time, with why."""
+
+    tests: dict[str, list[str]] = field(default_factory=dict)
+    names: set[str] = field(default_factory=set)
+
+    def add(self, nodeid: str, reason: str) -> None:
+        reasons = self.tests.setdefault(nodeid, [])
+        if reason not in reasons:
+            reasons.append(reason)
+
+
+@dataclass
+class _State:
+    """Rebound names per module, and class members rebound anywhere."""
+
+    names: dict[str, set[str]] = field(default_factory=dict)
+    attributes: set[str] = field(default_factory=set)
+
+    def size(self) -> int:
+        return sum(len(n) for n in self.names.values()) + len(self.attributes)
+
+
+@dataclass
+class ImportTimeTracer:
+    """Follows import-time changes through the modules and test files of a project."""
+
+    graph: DependencyGraph
+    store: CoverageMap
+    read_source: SourceReader  # a file's content at the map's commit
+    read_current: SourceReader  # a file's content in the working tree
+    test_files: list[PurePosixPath]  # every Python file under the test paths
+    _trees: dict[tuple[str, bool], ast.Module | None] = field(default_factory=dict)
+
+    def trace(
+        self,
+        path: str,
+        module: str,
+        old: tuple[str, set[int]],
+        new: tuple[str, set[int]] | None,
+    ) -> TracedChange:
+        """Tests for the import-time changes of one file.
+
+        ``old`` is the file at the map's commit with the changed lines in its
+        numbering; ``new`` the file as it is now, with its changed lines.
+        """
+        if new is None:
+            bindings = compare(changed_bindings(*old), Bindings())
+        else:
+            bindings = compare(
+                changed_bindings(*old, other=new[0]), changed_bindings(*new, other=old[0])
+            )
+        if ALL in bindings.names:
+            # What `from module import *` gives changes by the names added or removed.
+            before = exported_names(old[0])
+            after = exported_names(new[0]) if new is not None else set()
+            if before is None or after is None:
+                raise Untraceable("__all__ changed in a way that is not a plain list")
+            bindings.names = (bindings.names - {ALL}) | (before ^ after)
+        traced = TracedChange(names=bindings.names | bindings.attributes)
+        for function in bindings.headers:
+            body = set(range(function.body[0].lineno, (function.end_lineno or 0) + 1))
+            for nodeid in self.store.tests_covering(path, body):
+                traced.add(nodeid, f"runs {function.name}(), whose definition changed in {path}")
+        if bindings.names or bindings.attributes:
+            state = _State(names={module: set(bindings.names)}, attributes=set(bindings.attributes))
+            self._follow(module, state, traced)
+        return traced
+
+    def _follow(self, module: str, state: _State, traced: TracedChange) -> None:
+        # A package's __main__ runs only as `python -m package`, never on import.
+        modules = sorted(
+            name
+            for name in self.graph.affected_by({module}) | {module}
+            if name == module or name.split(".")[-1] != "__main__"
+        )
+        for _ in range(MAX_ROUNDS):
+            before = state.size()
+            for name in modules:
+                tree = self._source_tree(name)
+                matcher, imported = self._visible(tree, name, state)
+                try:
+                    use = uses(tree, matcher)
+                except Untraceable as exc:
+                    raise Untraceable(f"{self.graph.modules[name].path}: {exc}") from exc
+                own = state.names.setdefault(name, set())
+                own |= use.names | imported  # re-exported names belong to this module too
+                state.attributes |= use.attributes
+            if state.size() == before:
+                break
+        else:
+            raise Untraceable("the changed names keep spreading")
+        shown = _show(state)
+        traced.names = {n for names in state.names.values() for n in names} | state.attributes
+        for name in modules:
+            tree = self._source_tree(name)
+            matcher, _ = self._visible(tree, name, state)
+            path = str(self.graph.modules[name].path)
+            for reader in uses(tree, matcher).readers:
+                for nodeid in self.store.tests_covering(path, set(reader.body)):
+                    traced.add(nodeid, f"runs {reader.name}(), which uses {shown}")
+        self._test_files(module, state, shown, traced)
+
+    def _visible(self, tree: ast.Module, module: str, state: _State) -> tuple[Matcher, set[str]]:
+        """How code in ``module`` can read rebound bindings, and the names it imports."""
+        info = self.graph.modules.get(module)
+        is_package = info.is_package if info is not None else False
+        # A class member is reached through an instance or a subclass of its class,
+        # and both are made by code that names the class: the class name is enough.
+        matcher = Matcher(names=set(state.names.get(module, ())))
+        imported: set[str] = set()
+        for node in ast.walk(tree):
+            if isinstance(node, ast.ImportFrom):
+                statement = ImportStatement(
+                    module=node.module or "",
+                    names=tuple(a.name for a in node.names),
+                    level=node.level,
+                )
+                base = absolute_module(statement, module, is_package=is_package)
+                if base is None:
+                    continue
+                rebound = state.names.get(base, set())
+                for alias in node.names:
+                    local = alias.asname or alias.name
+                    if alias.name == "*":
+                        imported |= {n for n in rebound if not n.startswith("_")}
+                    elif alias.name in rebound:
+                        imported.add(local)
+                    submodule = state.names.get(f"{base}.{alias.name}")
+                    if submodule:
+                        matcher.modules.add(local)
+                        matcher.module_attributes |= submodule
+            elif isinstance(node, ast.Import):
+                for alias in node.names:
+                    if alias.asname:
+                        rebound = state.names.get(alias.name, set())
+                        local = alias.asname
+                    else:
+                        local = alias.name.split(".")[0]
+                        rebound = {
+                            n
+                            for m, names in state.names.items()
+                            if m == local or m.startswith(f"{local}.")
+                            for n in names
+                        }
+                    if rebound:
+                        matcher.modules.add(local)
+                        matcher.module_attributes |= rebound
+        matcher.names |= imported
+        return matcher, imported
+
+    def _test_files(self, module: str, state: _State, shown: str, traced: TracedChange) -> None:
+        """Tests that read a rebound binding: directly, through a helper, or a fixture.
+
+        Helper modules, conftest files and test files are followed like source
+        modules: what they bind from a rebound name is rebound too, including
+        their own helper functions. A fixture that reads one is followed by its
+        name to the tests and fixtures that request it.
+        """
+        files = {f: ".".join(f.with_suffix("").parts) for f in self.test_files}
+        trees = {f: t for f in files if (t := self._tree(str(f), current=True)) is not None}
+        fixtures: set[str] = set()
+        autouse: set[PurePosixPath] = set()  # files whose autouse fixture is affected
+        for _ in range(MAX_ROUNDS):
+            before = (state.size(), len(fixtures), len(autouse))
+            for file, tree in trees.items():
+                name = files[file]
+                matcher, imported = self._visible(tree, name, state)
+                own = state.names.setdefault(name, set())
+                own |= imported
+                if not (matcher or fixtures):
+                    continue
+                use = uses(tree, matcher, strict=False)
+                own |= use.names
+                for reader in use.readers:
+                    if reader.owner is None and not reader.name.startswith("test"):
+                        own.add(reader.name)  # a helper function of the file
+                for function, is_autouse in _fixtures(tree):
+                    requested = set(_parameters(function)) & fixtures
+                    if requested or function.name in own or matcher.matches(function):
+                        fixtures.add(function.name)
+                        if is_autouse:
+                            autouse.add(file)
+            if (state.size(), len(fixtures), len(autouse)) == before:
+                break
+        else:
+            raise Untraceable("the changed names keep spreading through the tests")
+        scopes = [f.parent for f in autouse if f.name == "conftest.py"]
+        for file, tree in trees.items():
+            if not is_test_file(file):
+                continue
+            path = str(file)
+            if file in autouse or any(is_in_scope(path, directory) for directory in scopes):
+                traced.add(path, f"an autouse fixture uses {shown}")
+                continue
+            matcher, _ = self._visible(tree, files[file], state)
+            everything, tests = _reads_in_test_file(tree, matcher, fixtures)
+            if everything:
+                traced.add(path, f"uses {shown}, changed at import time")
+            for test in sorted(tests):
+                traced.add(f"{path}::{test}", f"uses {shown}, changed at import time")
+
+    def _source_tree(self, module: str) -> ast.Module:
+        path = str(self.graph.modules[module].path)
+        tree = self._tree(path)
+        if tree is None:
+            raise Untraceable(f"cannot read {path}")
+        return tree
+
+    def _tree(self, path: str, *, current: bool = False) -> ast.Module | None:
+        key = (path, current)
+        if key not in self._trees:
+            source = (self.read_current if current else self.read_source)(path)
+            try:
+                self._trees[key] = ast.parse(source) if source is not None else None
+            except SyntaxError:
+                self._trees[key] = None
+        return self._trees[key]
+
+
+def _reads_in_test_file(
+    tree: ast.Module, matcher: Matcher, fixtures: set[str]
+) -> tuple[bool, set[str]]:
+    """Where a test file reads a changed binding: everywhere, or in these tests.
+
+    A test that reads one (in its body, or its decorators such as
+    ``parametrize``) or requests an affected fixture is affected alone; a test
+    class that does outside its tests, as a whole. Module-level code that reads
+    one can reach any test of the file.
+    """
+    tests: set[str] = set()
+    for statement in tree.body:
+        if isinstance(statement, ast.Import | ast.ImportFrom):
+            continue
+        if isinstance(statement, ast.FunctionDef | ast.AsyncFunctionDef):
+            if _is_hook(statement.name) and _affected(statement, matcher, fixtures):
+                return True, set()  # a pytest hook or xunit setup reaches every test
+            if statement.name.startswith("test") and _affected(statement, matcher, fixtures):
+                tests.add(statement.name)
+            continue
+        if isinstance(statement, ast.ClassDef):
+            if not is_test_class(statement):
+                continue  # a helper class: followed by its name, like a helper function
+            methods = [
+                part
+                for part in statement.body
+                if isinstance(part, ast.FunctionDef | ast.AsyncFunctionDef)
+            ]
+            outside = [
+                *statement.decorator_list,
+                *statement.bases,
+                *(part for part in statement.body if part not in methods),
+            ]
+            setup = [m for m in methods if not m.name.startswith("test")]
+            if any(matcher.matches(part) for part in outside) or any(
+                _affected(m, matcher, fixtures) for m in setup
+            ):
+                tests.add(statement.name)
+                continue
+            for method in methods:
+                if method.name.startswith("test") and _affected(method, matcher, fixtures):
+                    tests.add(f"{statement.name}::{method.name}")
+            continue
+        if not matcher.matches(statement):
+            continue
+        try:
+            bound_names(statement)  # an assignment is followed by the names it binds
+        except Untraceable:
+            return True, set()  # code run for its effect can reach any test of the file
+    return False, tests
+
+
+_XUNIT = {
+    "setup_module",
+    "teardown_module",
+    "setup_function",
+    "teardown_function",
+    "setUpModule",
+    "tearDownModule",
+}
+
+
+def _is_hook(name: str) -> bool:
+    """Functions pytest calls for the whole file: hooks and module-level setup."""
+    return name.startswith("pytest_") or name in _XUNIT
+
+
+def _affected(
+    function: ast.FunctionDef | ast.AsyncFunctionDef, matcher: Matcher, fixtures: set[str]
+) -> bool:
+    if matcher.matches(function) or set(_parameters(function)) & fixtures:
+        return True
+    return any(  # @pytest.mark.usefixtures("name")
+        isinstance(node, ast.Constant) and node.value in fixtures
+        for decorator in function.decorator_list
+        for node in ast.walk(decorator)
+    )
+
+
+def _fixtures(tree: ast.Module) -> list[tuple[ast.FunctionDef | ast.AsyncFunctionDef, bool]]:
+    """Fixture functions of a module or its classes, with whether each is autouse."""
+    found = []
+    for node in ast.walk(tree):
+        if not isinstance(node, ast.FunctionDef | ast.AsyncFunctionDef):
+            continue
+        for decorator in node.decorator_list:
+            call = decorator.func if isinstance(decorator, ast.Call) else decorator
+            name = call.attr if isinstance(call, ast.Attribute) else getattr(call, "id", "")
+            if name == "fixture":
+                autouse = isinstance(decorator, ast.Call) and any(
+                    k.arg == "autouse" and isinstance(k.value, ast.Constant) and k.value.value
+                    for k in decorator.keywords
+                )
+                found.append((node, autouse))
+                break
+    return found
+
+
+def _parameters(function: ast.FunctionDef | ast.AsyncFunctionDef) -> list[str]:
+    args = function.args
+    return [a.arg for a in (*args.posonlyargs, *args.args, *args.kwonlyargs)]
+
+
+def _show(state: _State) -> str:
+    names = sorted({n for names in state.names.values() for n in names} | state.attributes)
+    return ", ".join(names[:3]) + ("…" if len(names) > 3 else "")

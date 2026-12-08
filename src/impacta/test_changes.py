@@ -22,7 +22,7 @@ def changed_tests(source: str, file: str, lines: Iterable[int]) -> list[str] | N
     for node in tree.body:
         if _is_test_function(node):
             spans.append((_start(node), node.end_lineno or node.lineno, f"{file}::{node.name}"))
-        elif isinstance(node, ast.ClassDef) and node.name.startswith("Test"):
+        elif is_test_class(node):
             for item in node.body:
                 if _is_test_function(item):
                     nodeid = f"{file}::{node.name}::{item.name}"
@@ -43,3 +43,16 @@ def _is_test_function(node: ast.stmt) -> TypeGuard[ast.FunctionDef | ast.AsyncFu
 
 def _start(node: ast.FunctionDef | ast.AsyncFunctionDef) -> int:
     return min([node.lineno, *(decorator.lineno for decorator in node.decorator_list)])
+
+
+def is_test_class(node: ast.stmt) -> TypeGuard[ast.ClassDef]:
+    """Whether pytest collects tests from this class.
+
+    A ``Test*`` class, or a ``unittest.TestCase`` subclass under any name: a class
+    with bases and ``test*`` methods is taken to be one.
+    """
+    if not isinstance(node, ast.ClassDef):
+        return False
+    if node.name.startswith("Test"):
+        return True
+    return bool(node.bases) and any(_is_test_function(item) for item in node.body)

@@ -1,0 +1,201 @@
+import ast
+
+import pytest
+
+from impacta.bindings import (
+    Matcher,
+    ModuleUse,
+    Untraceable,
+    changed_bindings,
+    compare,
+    exported_names,
+    uses,
+)
+
+SOURCE = '''\
+"""Module docstring."""
+import os
+from collections import deque as Deque
+
+LIMIT = 10
+"""How many items to keep."""
+
+registry = []
+
+
+def register(func):
+    registry.append(func)
+    return func
+
+
+@register
+def plain(x=LIMIT):
+    return x + 1
+
+
+class Shape:
+    sides = 4
+    kind: str = "square"
+
+    def area(self):
+        return self.sides * 2
+
+    def __init__(self):
+        self.size = LIMIT
+
+
+if os.name == "nt":
+    SEP = "\\\\"
+else:
+    SEP = "/"
+
+register(Shape)
+__all__ = ["plain"]
+'''
+
+
+def lines_of(text: str) -> set[int]:
+    return {i for i, line in enumerate(SOURCE.splitlines(), 1) if text in line}
+
+
+@pytest.mark.parametrize(
+    ("marker", "names"),
+    [
+        ("LIMIT = 10", {"LIMIT"}),
+        ("sides = 4", {"Shape"}),
+        ('kind: str = "square"', {"Shape"}),
+        ("class Shape:", {"Shape"}),
+        ('if os.name == "nt":', {"SEP"}),
+        ("def area(self):", {"Shape"}),
+    ],
+)
+def test_changed_bindings_name_what_a_statement_binds(marker: str, names: set[str]) -> None:
+    assert changed_bindings(SOURCE, lines_of(marker)).names == names
+
+
+def test_class_members_are_attributes() -> None:
+    assert changed_bindings(SOURCE, lines_of("sides = 4")).attributes == {"sides"}
+    assert changed_bindings(SOURCE, lines_of("def area")).attributes == {"area"}
+    assert changed_bindings(SOURCE, lines_of("def __init__")).attributes == set()
+
+
+def test_an_import_counts_only_for_what_it_binds_differently() -> None:
+    old = changed_bindings("from a import x, y\n", {1})
+    assert old.imports == {"x": "a:x", "y": "a:y"}
+    assert old.names == set()
+    new = changed_bindings("from a import x, y, z\nimport os.path\n", {1, 2})
+    assert compare(old, new).names == {"z", "os"}
+    moved = changed_bindings("from b import x\nfrom a import y\n", {1, 2})
+    assert compare(old, moved).names == {"x"}
+
+
+def test_docstrings_and_function_bodies_bind_nothing() -> None:
+    changed = lines_of('"""How many') | lines_of('"""Module') | lines_of("return x + 1")
+    bindings = changed_bindings(SOURCE, changed)
+    assert bindings.names == set()
+    assert bindings.headers == []
+
+
+def test_a_changed_header_lists_the_function_for_its_callers() -> None:
+    bindings = changed_bindings(SOURCE, lines_of("def area"))
+    assert [f.name for f in bindings.headers] == ["area"]
+    # A dunder method is reached through its class.
+    assert changed_bindings(SOURCE, lines_of("def __init__")).names == {"Shape"}
+
+
+def test_decorators_of_a_registry_object_rebind_it() -> None:
+    source = (
+        "import click\n\n@click.group()\ndef cli():\n    pass\n\n"
+        "@cli.command()\n@click.option('--x')\ndef run(x):\n    print(x)\n"
+    )
+    assert changed_bindings(source, {8}).names == {"run", "cli"}
+
+
+def test_all_is_left_to_the_caller_and_read_as_a_list() -> None:
+    assert changed_bindings(SOURCE, lines_of("__all__ =")).names == {"__all__"}
+    assert exported_names(SOURCE) == {"plain"}
+    assert exported_names("__all__ = ['a']\n__all__ += ['b']\n__all__.extend(['c'])\n") == {
+        "a",
+        "b",
+        "c",
+    }
+    assert exported_names("__all__ = names()\n") is None
+
+
+def test_a_pure_decorator_of_the_module_is_followed() -> None:
+    source = (
+        "import click\n\n\ndef with_option(fn):\n    return click.option('--x')(fn)\n\n\n"
+        "@with_option\ndef run(x):\n    return x\n"
+    )
+    assert changed_bindings(source, {9}).names == {"run"}
+
+
+@pytest.mark.parametrize("marker", ["register(Shape)", "@register"])
+def test_side_effects_and_module_protocol_are_untraceable(marker: str) -> None:
+    with pytest.raises(Untraceable):
+        changed_bindings(SOURCE, lines_of(marker))
+
+
+def test_star_imports_and_broken_files_are_untraceable() -> None:
+    with pytest.raises(Untraceable, match="star import"):
+        changed_bindings("from os import *\n", {1})
+    with pytest.raises(Untraceable, match="parse"):
+        changed_bindings("def (:\n", {1})
+
+
+def test_a_matcher_reads_names_attributes_and_module_attributes() -> None:
+    tree = ast.parse("import pkg.mod as m\nx = m.LIMIT + self.size + other.LIMIT\n")
+    assert Matcher(names={"x"}).matches(ast.parse("print(x)"))
+    assert not Matcher(names={"x"}).matches(tree)  # x is only assigned here
+    assert Matcher(attributes={"size"}).matches(tree)
+    on_module = Matcher(module_attributes={"LIMIT"}, modules={"m"})
+    assert on_module.matches(ast.parse("m.LIMIT"))
+    assert not on_module.matches(ast.parse("other.LIMIT"))
+
+
+def test_uses_finds_readers_and_what_they_rebind() -> None:
+    use = uses(ast.parse(SOURCE), Matcher(names={"LIMIT"}))
+    # plain reads LIMIT in its default: rebound at import; __init__ reads it in its body.
+    assert {r.name for r in use.readers} == {"__init__"}
+    assert use.names == {"plain"}
+
+
+def test_uses_follows_module_level_code() -> None:
+    tree = ast.parse("from m import A\nB = A * 2\n\nclass C(B):\n    pass\n")
+    assert uses(tree, Matcher(names={"A"})).names == {"B"}
+    assert uses(tree, Matcher(names={"B"})).names == {"C"}
+
+
+def test_uses_refuses_side_effects_on_changed_names() -> None:
+    with pytest.raises(Untraceable):
+        uses(ast.parse("from m import A\nregister(A)\n"), Matcher(names={"A"}))
+
+
+def test_a_main_guard_does_not_run_on_import() -> None:
+    tree = ast.parse("from m import main\n\nif __name__ == '__main__':\n    main()\n")
+    assert uses(tree, Matcher(names={"main"})) == ModuleUse()
+
+
+def test_a_method_call_on_a_module_object_rebinds_it() -> None:
+    source = "import pd\nMAPPING = {}\nif pd:\n    MAPPING.update({1: 2})\n"
+    assert uses(ast.parse(source), Matcher(names={"pd"})).names == {"MAPPING"}
+    with pytest.raises(Untraceable):  # a call on something imported changes it elsewhere
+        uses(
+            ast.parse("import logging\nfrom m import L\nlogging.basicConfig(L)\n"),
+            Matcher(names={"L"}),
+        )
+
+
+def test_a_call_handed_a_module_object_rebinds_it() -> None:
+    source = "import pm\nfrom m import X\n\ncli = X()\npm.hook.register(cli=cli)\n"
+    assert uses(ast.parse(source), Matcher(names={"X"})).names == {"cli"}
+    assert uses(ast.parse(source), Matcher(names={"cli"})).names == {"cli"}
+
+
+def test_statements_unchanged_on_the_other_side_do_not_count() -> None:
+    old = "import yaml\nfrom pydantic import Field\n\nLIMIT = 1\n"
+    new = "import yaml\nfrom click import Group\nfrom pydantic import Field\n\nLIMIT = 1\nNEW = 2\n"
+    # A diff marks lines next to an insertion as changed: lines 1-2 and 4 here.
+    before = changed_bindings(old, {1, 2, 4}, other=new)
+    after = changed_bindings(new, {2, 6}, other=old)
+    assert compare(before, after).names == {"Group", "NEW"}
