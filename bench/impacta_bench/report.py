@@ -10,6 +10,7 @@ STRATEGY_LABELS = {
     "impacta+llm": "Impacta with the model layer",
     "impacta-static": "Impacta, imports only",
     "testmon": "pytest-testmon",
+    "picked": "pytest-picked",
     "filename": "Filename match",
     "random": "Random, same size as Impacta",
     "run-all": "Run everything",
