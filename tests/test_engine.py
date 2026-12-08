@@ -3,6 +3,7 @@ import pytest
 from helpers import GitRepo, build_map, edit_line, sample_repo_with_map
 from impacta.config import load_config
 from impacta.engine import select
+from impacta.store import CoverageMap
 
 
 @pytest.fixture
@@ -150,3 +151,29 @@ def test_always_run_tests_are_added(repo: GitRepo) -> None:
 def test_always_run_needs_a_change(repo: GitRepo) -> None:
     _configure(repo, 'always-run = ["tests/test_strings.py"]\n')
     assert select(load_config(repo.root)).tests == []
+
+
+def test_a_module_no_test_imports_selects_nothing(repo: GitRepo) -> None:
+    legacy = repo.root / "src/shop/legacy.py"
+    legacy.write_text("def old() -> int:\n    return 1\n", encoding="utf-8")
+    repo.commit("an unused module")
+    build_map(repo)
+    edit_line(legacy, 2, "    return 2")
+    selection = select(load_config(repo.root))
+    assert selection.never_imported == ["src/shop/legacy.py"]
+    assert selection.fallback_files == {}
+    assert selection.nodeids == []
+
+
+def test_a_partial_map_does_not_vouch_for_unimported_modules(repo: GitRepo) -> None:
+    legacy = repo.root / "src/shop/legacy.py"
+    legacy.write_text("def old() -> int:\n    return 1\n", encoding="utf-8")
+    repo.commit("an unused module")
+    build_map(repo)
+    config = load_config(repo.root)
+    with CoverageMap.open(config) as store:
+        store.set_meta("complete", "0")
+    edit_line(legacy, 2, "    return 2")
+    selection = select(config)
+    assert selection.never_imported == []
+    assert selection.fallback_files == {"src/shop/legacy.py": "not in the coverage map"}

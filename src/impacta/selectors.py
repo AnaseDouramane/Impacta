@@ -42,6 +42,7 @@ class SelectorResult:
     unmapped_files: list[str] = field(default_factory=list)
     full_suite_reasons: list[str] = field(default_factory=list)
     fallback_files: dict[str, str] = field(default_factory=dict)
+    never_imported: list[str] = field(default_factory=list)
 
     def add(self, nodeid: str, reason: str) -> None:
         reasons = self.tests.setdefault(nodeid, [])
@@ -130,9 +131,18 @@ class CoverageSelector:
             except GitError:
                 return None
 
-        coverage = select_by_coverage(store, context.line_changes, read_source)
+        config = context.config
+
+        def is_source(path: str) -> bool:
+            file = PurePosixPath(path)
+            if is_test_file(file) or file.name == "conftest.py":
+                return False
+            return module_for_path(path, config.source_paths, root) is not None
+
+        coverage = select_by_coverage(store, context.line_changes, read_source, is_source)
         for nodeid, reasons in coverage.tests.items():
             for reason in reasons:
                 result.add(nodeid, reason)
         result.fallback_files = dict(coverage.fallback)
+        result.never_imported = list(coverage.never_imported)
         return result

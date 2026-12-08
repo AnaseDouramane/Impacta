@@ -44,6 +44,7 @@ class EngineSelection:
     changed_files: list[str] = field(default_factory=list)
     unmapped_files: list[str] = field(default_factory=list)
     fallback_files: dict[str, str] = field(default_factory=dict)
+    never_imported: list[str] = field(default_factory=list)  # no test imported these files
     ignored_files: list[str] = field(default_factory=list)
     non_code_changes: dict[str, str] = field(default_factory=dict)  # path -> kind
     references: dict[str, list[str]] = field(default_factory=dict)  # changed -> files naming it
@@ -84,6 +85,7 @@ class EngineSelection:
             "changed_files": self.changed_files,
             "unmapped_files": self.unmapped_files,
             "fallback_files": self.fallback_files,
+            "never_imported": self.never_imported,
             "ignored_files": self.ignored_files,
             "non_code_changes": self.non_code_changes,
             "references": self.references,
@@ -155,6 +157,7 @@ def select(
             context.changes = needs_static
             static = StaticSelector().select(context)
             selection.fallback_files = dict(coverage.fallback_files)
+            selection.never_imported = list(coverage.never_imported)
             _explain_fallbacks(static, coverage.fallback_files, config)
             _narrow_changed_test_files(static, line_changes, root)
             _merge(selection, static, coverage=coverage)
