@@ -2,12 +2,11 @@
 
 from __future__ import annotations
 
-from itertools import pairwise
 from pathlib import Path
 from typing import Any
 
 STRATEGY_LABELS = {
-    "impacta": "Impacta (coverage + imports)",
+    "impacta": "Impacta",
     "impacta+llm": "Impacta with the model layer",
     "impacta-static": "Impacta, imports only",
     "testmon": "pytest-testmon",
@@ -206,10 +205,10 @@ def render_charts(summary: dict[str, Any], out_dir: Path) -> list[str]:
             points.setdefault(key, []).append(name)
         # Labels of points on the right stack downwards, so neighbours do not overlap.
         right_points = sorted((p for p in points if p[0] > 70), key=lambda p: (-p[1], p[0]))
-        # Near the top, a point close to one already labelled above takes its label on
-        # the left instead.
-        top = sorted((p for p in points if p[0] <= 70 and p[1] > 90), key=lambda p: -p[0])
-        on_left = {b for a, b in pairwise(top) if a[0] - b[0] < 10}
+        # Near the top only the leftmost point is labelled above, where a long label has
+        # room; the others take theirs below on the left.
+        top = sorted((p for p in points if p[0] <= 70 and p[1] > 90), key=lambda p: p[0])
+        on_left = set(top[1:])
         for (x, y), group in points.items():
             colour = ACCENT if "impacta" in group else INK if "run-all" in group else MUTED
             ax.scatter([x], [y], s=60, color=colour, zorder=3)
