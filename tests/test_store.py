@@ -243,3 +243,12 @@ def test_stale_files_fall_back_in_coverage_selection(tmp_path: Path) -> None:
         change = FileLineChanges("src/shop/money.py", "src/shop/money.py", {3}, {3})
         selection = select_by_coverage(store, [change])
     assert selection.fallback == {"src/shop/money.py": "coverage of this file is out of date"}
+
+
+def test_replace_all_records_whether_the_whole_suite_ran(tmp_path: Path) -> None:
+    store = CoverageMap(tmp_path / "map.sqlite")
+    assert not store.complete
+    store.replace_all(CoverageSnapshot({}, {}), tmp_path, complete=True)
+    assert store.complete
+    store.replace_all(CoverageSnapshot({}, {}), tmp_path)
+    assert not store.complete

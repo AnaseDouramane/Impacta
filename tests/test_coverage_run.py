@@ -5,7 +5,12 @@ import coverage
 import pytest
 
 from impacta.config import load_config
-from impacta.coverage import CoverageRunError, read_results, run_with_coverage
+from impacta.coverage import (
+    CoverageRunError,
+    read_results,
+    run_with_coverage,
+    runs_whole_suite,
+)
 
 
 def _contexts_by_line(data_file: Path, source_file: Path) -> dict[int, list[str]]:
@@ -132,3 +137,22 @@ def test_node_ids_are_relative_to_the_project(sample_project: Path, tmp_path: Pa
     run = run_with_coverage(load_config(project))
     assert len(run.results) == 11
     assert all(nodeid.startswith("tests/") for nodeid in run.results)
+
+
+@pytest.mark.parametrize(
+    ("args", "whole"),
+    [
+        ([], True),
+        (["-W", "error", "-n", "4", "--ignore=tests/slow.py", "-q"], True),
+        (["-o", "addopts="], True),
+        (["tests/test_cart.py"], False),
+        (["-k", "cart"], False),
+        (["-kcart"], False),
+        (["-m", "not slow"], False),
+        (["-x"], False),
+        (["--maxfail=2"], False),
+        (["--unknown-option", "value"], False),
+    ],
+)
+def test_runs_whole_suite(args: list[str], whole: bool) -> None:
+    assert runs_whole_suite(args) is whole

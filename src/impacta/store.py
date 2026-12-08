@@ -24,6 +24,7 @@ logger = get_logger("store")
 
 SCHEMA_VERSION = 7
 MAP_FILENAME = "map.sqlite"
+COMPLETE = "complete"  # meta key: the map was built from the whole suite
 HISTORY_RUNS = 200
 
 _SCHEMA = """
@@ -253,12 +254,16 @@ class CoverageMap:
         snapshot: CoverageSnapshot,
         root: Path,
         results: Mapping[str, TestResult] | None = None,
+        *,
+        complete: bool = False,
     ) -> MapStats:
         """Replace the whole map with the coverage and results of a full run.
 
         Tests that ran but executed no project code still get a row, so the
-        map knows they exist.
+        map knows they exist. ``complete`` says the run collected the whole
+        suite, so a source file missing from the map was never imported by it.
         """
+        self.set_meta(COMPLETE, "1" if complete else "0")
         results = results or {}
         with self.connection:
             for table in ("import_time", "coverage", "test", "file"):
@@ -433,6 +438,11 @@ class CoverageMap:
             "GROUP BY result.nodeid, run.state HAVING COUNT(DISTINCT result.outcome) > 1"
         )
         return {str(row[0]) for row in rows}
+
+    @property
+    def complete(self) -> bool:
+        """Whether the map comes from a run of the whole suite."""
+        return self.get_meta(COMPLETE) == "1"
 
     def has_file(self, path: str) -> bool:
         row = self.connection.execute("SELECT 1 FROM file WHERE path = ?", (path,)).fetchone()
