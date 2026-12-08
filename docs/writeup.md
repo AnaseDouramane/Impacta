@@ -1,4 +1,4 @@
-# Running half the tests and missing nothing: what a benchmark taught me
+# Running a quarter of the tests and missing nothing: what a benchmark taught me
 
 *Anase Douramane, December 2026*
 
@@ -224,10 +224,61 @@ pytest-picked is a useful reminder of how far a simple rule gets: running only t
 files the commit edited caught 86% of the bugs with a quarter of the suite, because most
 commits change a test next to the code.
 
-The honest summary is that Impacta's selection is about as good as the best existing
-open-source tool, not clearly better. What it adds is around the selection: a comparison
-with a git ref for pull requests, a reason for every test, rules for dependency and
-data files, a CI integration that checks its own misses, and an MCP server for agents.
+At that point the honest summary was that Impacta's selection was about as good as the
+best existing open-source tool, not clearly better. So I looked at where its extra tests
+came from.
+
+## Following names instead of files
+
+Almost all of them came from one place: code that runs at import time. A commit that
+adds `reduce` to `from functools import partial`, defines a new constant, changes a
+class attribute or adds a function next to its tests touches module-level code. Nothing
+of that runs inside a test, so the coverage map has nothing to say, and Impacta handed
+the file to the import graph. In a library that re-exports its API from `__init__.py`,
+that meant every test.
+
+But module-level code does something narrow: it binds names. Impacta now compares the
+file before and after the change and works out which names it rebinds. An import counts
+only for what it adds, removes or takes from elsewhere, so the `reduce` example rebinds
+`reduce` and nothing else. An assignment rebinds its targets, a `def` or `class` its
+name, a changed class attribute its class. Then it follows those names: through every
+module that can see them (`from m import x`, `m.x`, re-exports in `__init__`), to the
+functions that read them, whose tests the coverage map knows; and through the tests'
+own helpers and fixtures, to the tests that use them. Module-level code that reads a
+rebound name rebinds names of its own, followed the same way. When a change does
+something names cannot describe, a function called for its effect or `os.environ` set at
+import, the file still goes to the import graph, and the reason says so. The same
+analysis narrows an edited test file to the tests the edit reaches, instead of the whole
+file.
+
+Two smaller rules helped: a `pyproject.toml` change runs the full suite only when tests
+can see it (dependencies, the Python version, pytest settings, not a version bump), and
+a source file that no test imported while the map was built selects nothing.
+
+Making it safe found two more gaps, both hidden until then because whole files ran
+anyway: unittest test classes not named `Test*` were not recognised as tests, and a
+changed test helper (`tests/base.py`) did not select the tests that import it.
+
+| Tool | Bugs caught | Tests run (mean) | Tests run (median) |
+| --- | ---: | ---: | ---: |
+| Impacta, before | 141/141 | 50.7% | 43.8% |
+| Impacta, following names | 141/141 | 26.1% | 8.3% |
+| pytest-testmon | 140/141 | 50.0% | 51.4% |
+| Random, same size as Impacta | 73/141 | 26.1% | 8.3% |
+
+Impacta now runs about half as many tests as testmon on average, and under a tenth of
+the suite on a typical change, without missing a bug. The random baseline matters even
+more at this size: the same number of tests picked at random misses half of the bugs.
+
+The gain is uneven. On more-itertools, where most commits add a function next to its
+tests, Impacta runs 1% of the suite; on marshmallow 56%, because its test helpers build
+schemas from most of the library, so a change to a field class reaches most tests by
+name. That is the cost of staying safe: following names is only as narrow as the code
+that reads them.
+
+What Impacta adds besides the selection is around it: a comparison with a git ref for
+pull requests, a reason for every test, rules for dependency and data files, a CI
+integration that checks its own misses, and an MCP server for agents.
 
 ## What running it on itself found
 
@@ -271,8 +322,8 @@ is a better benchmark than mine.
 ## What I would do next
 
 - Run the benchmark on web applications with a database server and long suites.
-- Track dependencies per function for code that runs at import time, where testmon
-  currently selects fewer tests.
+- Follow names reached through strings (`getattr(module, "name")`, registries keyed
+  by name), the main way name following could miss a dependency.
 - Track dependencies through subprocesses by enabling coverage in child processes.
 - Use the selection check's history to decide when a repository has earned
   selection on pull requests, instead of turning it on by default.
