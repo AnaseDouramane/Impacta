@@ -23,15 +23,20 @@ def test_testmon_records_its_database_outside_the_working_tree(tiny_env: RepoEnv
     assert not tiny_env.root.joinpath(".testmondata").exists()
 
 
-def test_parse_collected_keeps_node_ids_only() -> None:
+def test_parse_collected_keeps_the_suite_node_ids() -> None:
+    known = [
+        "tests/test_a.py::test_f",
+        "tests/test_a.py::test_g[x-1]",
+        "tests/test_u.py::test_echo[cat ]",
+        "tests/test_n.py::test_metric[[-9999]--10.0 k]",
+    ]
     output = (
-        "tests/test_a.py::test_f\n"
-        "tests/test_a.py::test_g[x-1]\n"
-        "\n"
         "Changed test files... 1. ['tests/test_a.py']\n"
-        "2/3 tests collected (1 deselected) in 0.01s\n"
+        + "\n".join(known)
+        + "\n\n4/5 tests collected (1 deselected) in 0.01s\n"
     )
-    assert parse_collected(output) == ["tests/test_a.py::test_f", "tests/test_a.py::test_g[x-1]"]
+    assert parse_collected(output, known) == known
+    assert parse_collected(output, known[:1]) == known[:1]
 
 
 def test_testmon_selects_tests_that_ran_the_mutated_function(tiny_env: RepoEnv) -> None:

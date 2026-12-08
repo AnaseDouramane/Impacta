@@ -15,7 +15,7 @@ from __future__ import annotations
 import os
 import subprocess
 import time
-from collections.abc import Sequence
+from collections.abc import Iterable, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -73,9 +73,15 @@ def select_with_picked(env: RepoEnv, commit: SampledCommit, truth: GroundTruth) 
     return _collected("picked", env, args, truth, last)
 
 
-def parse_collected(output: str) -> list[str]:
-    """Node ids from ``pytest --collect-only -q`` output."""
-    return [line.strip() for line in output.splitlines() if "::" in line and " " not in line]
+def parse_collected(output: str, known: Iterable[str]) -> list[str]:
+    """Node ids from ``pytest --collect-only -q`` output.
+
+    Lines are matched against the suite's own node ids rather than parsed: a
+    parametrized id can hold spaces, even at its end (``test_echo[cat ]``), and
+    plugins print lines of their own.
+    """
+    known = set(known)
+    return [line for line in output.splitlines() if line in known]
 
 
 def _collected(
@@ -89,7 +95,8 @@ def _collected(
     # 5 means nothing was selected, which is a valid answer.
     if result.returncode not in (0, 5):
         return _failed(name, truth, _tail(result))
-    outcome = evaluate(name, parse_collected(result.stdout), False, truth, seconds)
+    selected = parse_collected(result.stdout, truth.suite.results)
+    outcome = evaluate(name, selected, False, truth, seconds)
     return outcome
 
 
