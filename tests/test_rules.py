@@ -121,3 +121,17 @@ def test_a_version_bump_does_not_run_the_full_suite(git_repo: GitRepo) -> None:
     selection = select(load_config(repo.root))
     assert selection.full_suite_reasons == []
     assert selection.nodeids == []
+
+
+def test_a_changed_test_helper_selects_the_tests_that_import_it(git_repo: GitRepo) -> None:
+    repo = sample_repo_with_map(git_repo)
+    (repo.root / "tests/helpers_shop.py").write_text("PRICE = 100\n")
+    test_file = repo.root / "tests/test_money.py"
+    test_file.write_text("from helpers_shop import PRICE  # noqa\n" + test_file.read_text())
+    repo.commit("a test helper")
+    (repo.root / "tests/helpers_shop.py").write_text("PRICE = 200\n")
+    selection = select(load_config(repo.root))
+    assert selection.nodeids == ["tests/test_money.py"]
+    assert selection.explain("tests/test_money.py") == (
+        "imports tests/helpers_shop.py, which changed",
+    )

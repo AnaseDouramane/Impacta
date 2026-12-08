@@ -430,3 +430,56 @@ def changed_tests_by_name(
     if everything:
         return None
     return [f"{file}::{test}" for test in sorted(tests)]
+
+
+def imports_any(tree: ast.Module, helpers: set[PurePosixPath]) -> bool:
+    """Whether a module imports one of the helper modules, by its module name."""
+    if not helpers:
+        return False
+    stems = {h.stem if h.name != "__init__.py" else h.parent.name for h in helpers}
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Import):
+            if any(alias.name.split(".")[-1] in stems for alias in node.names):
+                return True
+        elif isinstance(node, ast.ImportFrom):
+            parts = (node.module or "").split(".")
+            if parts[-1] in stems or any(a.name in stems for a in node.names):
+                return True
+    return False
+
+
+def helper_importers(
+    files: list[PurePosixPath], read: SourceReader, changed: set[PurePosixPath]
+) -> tuple[list[PurePosixPath], list[PurePosixPath]]:
+    """Test files and conftest directories that import changed test helpers.
+
+    A helper (``tests/base.py``) is a module under the test paths that pytest
+    does not collect. Helpers that import a changed helper count as changed.
+    """
+    trees: dict[PurePosixPath, ast.Module] = {}
+    for file in files:
+        source = read(str(file))
+        if source is None:
+            continue
+        try:
+            trees[file] = ast.parse(source)
+        except SyntaxError:
+            continue
+    helpers = set(changed)
+    for _ in range(MAX_ROUNDS):
+        more = {
+            file
+            for file, tree in trees.items()
+            if file not in helpers
+            and not is_test_file(file)
+            and file.name != "conftest.py"
+            and imports_any(tree, helpers)
+        }
+        if not more:
+            break
+        helpers |= more
+    importers = [f for f, t in trees.items() if is_test_file(f) and imports_any(t, helpers)]
+    conftests = [
+        f.parent for f, t in trees.items() if f.name == "conftest.py" and imports_any(t, helpers)
+    ]
+    return importers, conftests
