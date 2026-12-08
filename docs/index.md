@@ -13,7 +13,7 @@ impacta map build     # once: record which lines each test runs
 impacta run           # then: run the tests your changes affect
 ```
 
-On 56 real commits from seven projects, with 140 injected bugs, Impacta caught every
+On 56 real commits from seven projects, with 141 injected bugs, Impacta caught every
 bug while running about half of the tests.
 [How that was measured](https://github.com/AnaseDouramane/Impacta/blob/main/bench/README.md).
 

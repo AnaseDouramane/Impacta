@@ -28,7 +28,7 @@ known to cause one, what Impacta does about each, and what you can do.
 
 ## What is measured
 
-On the benchmark (56 commits from five libraries and two applications, 140 injected
+On the benchmark (56 commits from five libraries and two applications, 141 injected
 bugs that the suite detects, 32 of them spread over two or three lines), Impacta
 missed none. Both applications are command line tools that keep their state in
 SQLite and have suites of a few minutes at most. Web applications backed by a

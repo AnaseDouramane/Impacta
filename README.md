@@ -43,7 +43,7 @@ locally, before the code is pushed.
 
 ## Results
 
-On 56 real commits from seven open source projects, with 140 injected bugs that the
+On 56 real commits from seven open source projects, with 141 injected bugs that the
 full test suite detects. Five are libraries
 ([click](https://github.com/pallets/click),
 [humanize](https://github.com/python-humanize/humanize),
@@ -56,16 +56,20 @@ once, four of them across files.
 
 | Strategy | Bugs caught | Tests run (mean) | Tests run (median) |
 | --- | ---: | ---: | ---: |
-| **Impacta** | **140/140 (100%)** | **50.4%** | **43.7%** |
-| Random tests, same number as Impacta | 104/140 (74.3%) | 50.4% | 43.7% |
-| Test files named after the changed module | 91/140 (65.0%) | 27.8% | 18.1% |
-| Import graph only | 140/140 (100%) | 91.3% | 100% |
+| **Impacta** | **141/141 (100%)** | **50.7%** | **43.8%** |
+| [pytest-testmon](https://github.com/tarpas/pytest-testmon) | 140/141 (99.3%) | 50.0% | 51.4% |
+| [pytest-picked](https://github.com/anapaulagomes/pytest-picked) | 122/141 (86.5%) | 24.3% | 13.3% |
+| Random tests, same number as Impacta | 105/141 (74.5%) | 50.7% | 43.8% |
+| Test files named after the changed module | 91/141 (64.5%) | 27.6% | 17.6% |
+| Import graph only | 141/141 (100%) | 91.3% | 100% |
 
 ![Bugs caught against tests run, per strategy](bench/results/tradeoff.png)
 
 Impacta caught every bug while running about half of the suite. Picking the same
 number of tests at random misses one bug in four, so the selection is informed, not
-just large. The savings depend on the project: on the applications Impacta ran 38%
+just large. pytest-testmon, the closest existing tool, ran about as many tests and
+missed one bug; which of the two runs fewer depends on the project
+([comparison](https://anasedouramane.github.io/Impacta/comparison/)). The savings depend on the project: on the applications Impacta ran 38%
 of the tests on average (llm: 19%), on more-itertools, whose code sits in two large
 modules, 76%. The [method](bench/README.md), the
 [full report](bench/results/REPORT.md) and the raw results are in [`bench/`](bench).

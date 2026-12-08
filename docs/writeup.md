@@ -151,14 +151,14 @@ Both bugs made selection smaller, not larger: the direction that loses bugs. Bot
 invisible in my own tests, which used one layout and one directory structure.
 
 With them fixed, the run covered 56 commits from seven projects (itsdangerous again had
-no usable commits), and 140 detected bugs:
+no usable commits), and 141 detected bugs:
 
 | Strategy | Bugs caught | Tests run (mean) | Tests run (median) |
 | --- | ---: | ---: | ---: |
-| Impacta | 140/140 | 50.4% | 43.7% |
-| Imports only | 140/140 | 91.3% | 100% |
-| Filename match | 91/140 | 27.8% | 18.1% |
-| Random, same size | 104/140 | 50.4% | 43.7% |
+| Impacta | 141/141 | 50.7% | 43.8% |
+| Imports only | 141/141 | 91.3% | 100% |
+| Filename match | 91/141 | 27.6% | 17.6% |
+| Random, same size | 105/141 | 50.7% | 43.8% |
 
 Impacta still missed nothing, including all 32 multi-line bugs. What changed is how
 much it saves, and that depends on the project more than on anything else:
@@ -168,7 +168,7 @@ much it saves, and that depends on the project more than on anything else:
 | llm | application | 12 | 19% |
 | humanize | library | 29 | 38% |
 | sqlite-utils | application | 32 | 46% |
-| click | library | 23 | 48% |
+| click | library | 24 | 50% |
 | marshmallow | library | 16 | 63% |
 | more-itertools | library | 27 | 76% |
 
@@ -178,7 +178,56 @@ sits in two large modules that every test imports. A third of its bugs were in c
 that runs at import time, which goes to the import graph, and there the graph selects
 nearly everything. It is also the one project where naming
 conventions alone do well: `test_more.py` tests `more.py`, and filename matching
-caught all 27 bugs with fewer tests. On click, the same heuristic caught 10 of 23.
+caught all 27 bugs with fewer tests. On click, the same heuristic caught 10 of 24.
+
+## Against pytest-testmon
+
+Beating baselines I wrote myself only goes so far. pytest-testmon is the mature
+open-source tool for the same job, and it also builds on coverage.py, so I added it to
+the benchmark, along with pytest-picked, which runs the test files a change touched.
+Both run as their users run them, as pytest plugins in each project's environment;
+testmon records its database at the commit's parent, the same point as Impacta's map.
+
+Getting a fair measurement took three fixes to the benchmark itself:
+
+- **Spaces in test ids.** Selections are read from `pytest --collect-only`, and my
+  first parser split lines on spaces. Parametrized ids can contain spaces, even at the
+  end (`test_echo_via_pager[test6-cat ]`), so testmon seemed to miss bugs it had in fact
+  selected. Lines are now matched against the suite's own ids.
+- **A filter testmon cannot use.** click's configuration runs pytest with
+  `-m "not stress"`. testmon treats a run narrowed by `-m` as incomplete and selects
+  every test the next time, so on click it would have looked like it never saved
+  anything. The stress tests are now left out by path, for every strategy.
+- **Stale bytecode.** Python reuses a cached `.pyc` when the source keeps its size and
+  its modification time in whole seconds. A mutant like `a + b` to `a - b`, written
+  within a second of the previous import, ran the old code and was recorded as
+  surviving. The benchmark now clears the cache after every checkout and mutation.
+
+The first two would have flattered Impacta. That is the point of checking them.
+
+| Tool | Bugs caught | Tests run (mean) | Tests run (median) |
+| --- | ---: | ---: | ---: |
+| Impacta | 141/141 | 50.7% | 43.8% |
+| pytest-testmon | 140/141 | 50.0% | 51.4% |
+| pytest-picked | 122/141 | 24.3% | 13.3% |
+
+Overall it is close to a tie on cost: testmon runs slightly fewer tests on average,
+Impacta fewer on a typical change. Per project the difference is larger and goes both
+ways. Impacta ran fewer tests on llm (19% against 44%) and sqlite-utils (46% against
+55%); testmon ran fewer on click (35% against 50%) and more-itertools (66% against 76%). On
+more-itertools a third of the bugs were in code that runs at import time: Impacta sends
+those to the import graph, while testmon tracks each function on its own. testmon missed one bug, on click: the failing test sat
+in a test file the same commit changed, and Impacta, which runs a changed test file
+whole when its map does not know it, caught it.
+
+pytest-picked is a useful reminder of how far a simple rule gets: running only the test
+files the commit edited caught 86% of the bugs with a quarter of the suite, because most
+commits change a test next to the code.
+
+The honest summary is that Impacta's selection is about as good as the best existing
+open-source tool, not clearly better. What it adds is around the selection: a comparison
+with a git ref for pull requests, a reason for every test, rules for dependency and
+data files, a CI integration that checks its own misses, and an MCP server for agents.
 
 ## What running it on itself found
 
@@ -222,6 +271,8 @@ is a better benchmark than mine.
 ## What I would do next
 
 - Run the benchmark on web applications with a database server and long suites.
+- Track dependencies per function for code that runs at import time, where testmon
+  currently selects fewer tests.
 - Track dependencies through subprocesses by enabling coverage in child processes.
 - Use the selection check's history to decide when a repository has earned
   selection on pull requests, instead of turning it on by default.
