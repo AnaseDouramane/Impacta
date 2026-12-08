@@ -13,6 +13,29 @@ December 2026.
 | [Codecov Automated Test Selection](https://docs.codecov.com/docs/automated-test-selection) | Per-test coverage labels plus static analysis, in beta for Python | CI, with a Codecov account | Tests |
 | Build systems: Bazel, Pants, Nx (`affected`) | The build graph declared or inferred for each target | CI and locally | Targets or packages |
 
+## Measured
+
+The [benchmark](https://github.com/AnaseDouramane/Impacta/blob/main/bench/README.md)
+runs pytest-testmon and pytest-picked on the same 56 commits and the same 141 injected
+bugs as Impacta, each as a pytest plugin in the project's own environment.
+
+| Tool | Bugs caught | Tests run (mean) | Tests run (median) |
+| --- | ---: | ---: | ---: |
+| Impacta | 141/141 | 50.7% | 43.8% |
+| pytest-testmon | 140/141 | 50.0% | 51.4% |
+| pytest-picked | 122/141 | 24.3% | 13.3% |
+
+Impacta and testmon run about the same share of the suite overall, and neither is
+cheaper everywhere: per project, Impacta ran fewer tests on llm (19% against 44%) and
+sqlite-utils (46% against 55%), testmon on click (35% against 50%) and more-itertools
+(66% against 76%). testmon missed one bug, on click, which Impacta caught by running
+the whole test file the commit had changed. pytest-picked is cheap and catches what
+the commit's own test changes reach: 86% of the bugs here, because most commits also
+edit a test. Recording costs about the same for both coverage tools, one extra run of
+the suite with tracing. The sample is small; the
+[report](https://github.com/AnaseDouramane/Impacta/blob/main/bench/results/REPORT.md)
+has the numbers per project.
+
 ## Closest: pytest-testmon
 
 testmon is the mature open-source tool for this in Python, and also builds on
@@ -31,7 +54,8 @@ choice. Impacta differs in what it adds around the core idea:
   selection; data files and templates are traced to the code that names them.
 - **CI and agents.** A GitHub Action with a cached map, sharding and a selection check
   on every full run, and an MCP server for coding agents.
-- **A published benchmark** with injected bugs, so the miss rate is measured, not assumed.
+- **A published benchmark** with injected bugs, so the miss rate is measured, not
+  assumed, for Impacta and for testmon.
 
 ## Hosted services
 

@@ -40,12 +40,23 @@ For each repository in [`manifest.toml`](manifest.toml), pinned to an exact comm
 | --- | --- |
 | Impacta | Line-level selection from the coverage map, with the import graph for what the map cannot answer |
 | Impacta, imports only | File-level selection from the import graph alone (no coverage map) |
+| [pytest-testmon](https://github.com/tarpas/pytest-testmon) 2.4.2 | Tests whose recorded code changed, from its own database built at the parent commit like Impacta's map |
+| [pytest-picked](https://github.com/anapaulagomes/pytest-picked) 0.5.1 | Test files changed since the parent commit (`--mode=branch`) |
 | Filename match | Test files whose name contains a changed module's name, e.g. `test_core.py` for `core.py` |
 | Random | As many tests as Impacta selected, picked at random |
 | Run everything | The full suite |
 
 The random baseline checks that Impacta is safe because it picks the *right*
 tests, not just many of them.
+
+The other tools run as their users run them, as pytest plugins in the repository's
+environment, and their choice is read from `pytest --collect-only`: testmon with
+`--testmon-nocollect`, so every mutant of a commit is compared with the same parent.
+Every other pytest run disables them (`-p no:testmon -p no:picked`), so the ground
+truth does not depend on them. testmon treats a run narrowed with `-m` or `-k` as
+incomplete and selects every test the next time; click's own configuration narrows
+its suite that way, so its stress tests are left out by path instead, for every
+strategy.
 
 ### Metrics
 
