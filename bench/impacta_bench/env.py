@@ -14,6 +14,11 @@ from pathlib import Path
 from impacta_bench.manifest import RepoSpec
 
 IMPACTA_ROOT = Path(__file__).resolve().parents[2]
+# Other selection tools, compared on the same mutants (see tools.py). Pinned so
+# results can be reproduced; installed in every repository's environment.
+TOOL_PACKAGES = ("pytest-testmon==2.4.2", "pytest-picked==0.5.1")
+# Keeps those tools out of every other pytest run, so the ground truth does not change.
+DISABLE_TOOLS = ("-p", "no:testmon", "-p", "no:picked")
 
 
 class BenchError(RuntimeError):
@@ -87,6 +92,7 @@ def prepare(spec: RepoSpec, work_dir: Path) -> RepoEnv:
                 "-e",
                 IMPACTA_ROOT,
                 *packages,
+                *TOOL_PACKAGES,
             ]
         )
         marker.write_text(fingerprint)
@@ -114,5 +120,7 @@ def clear_bytecode(root: Path) -> None:
 
 def _install_fingerprint(spec: RepoSpec) -> str:
     impacta_pyproject = (IMPACTA_ROOT / "pyproject.toml").read_bytes()
-    payload = repr((spec.ref, spec.install, spec.python, os.fspath(IMPACTA_ROOT))).encode()
+    payload = repr(
+        (spec.ref, spec.install, spec.python, os.fspath(IMPACTA_ROOT), TOOL_PACKAGES)
+    ).encode()
     return hashlib.sha256(payload + impacta_pyproject).hexdigest()
