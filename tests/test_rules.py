@@ -6,7 +6,12 @@ from helpers import GitRepo, edit_line, sample_repo_with_map
 from impacta.config import load_config
 from impacta.engine import select
 from impacta.git import ChangedFile
-from impacta.rules import conftest_scopes, full_suite_reasons, is_in_scope
+from impacta.rules import (
+    conftest_scopes,
+    full_suite_reasons,
+    is_in_scope,
+    pyproject_affects_tests,
+)
 
 
 @pytest.mark.parametrize(
@@ -68,3 +73,51 @@ def test_conftest_change_selects_its_directory(git_repo: GitRepo) -> None:
     discounts = selection.explain("tests/test_discounts.py")
     assert "runs src/shop/discounts.py:9" in discounts
     assert "tests/conftest.py changed" in discounts
+
+
+BEFORE = """\
+[project]
+name = "shop"
+version = "1.0"
+dependencies = ["attrs"]
+
+[tool.ruff]
+line-length = 100
+
+[tool.pytest.ini_options]
+addopts = "-q"
+"""
+
+
+@pytest.mark.parametrize(
+    ("after", "affects"),
+    [
+        (BEFORE.replace('"1.0"', '"1.1"'), False),
+        (BEFORE.replace("100", "120"), False),
+        (BEFORE + "\n[tool.mypy]\nstrict = true\n", False),
+        (BEFORE.replace('["attrs"]', '["attrs", "httpx"]'), True),
+        (BEFORE.replace('"-q"', '"-x"'), True),
+        (BEFORE + '\n[project.entry-points.pytest11]\nshop = "shop.plugin"\n', True),
+        (BEFORE + "\n[build-system]\nrequires = ['hatchling']\n", True),
+        ("not = toml = at all", True),
+    ],
+)
+def test_pyproject_changes_count_when_tests_can_see_them(after: str, affects: bool) -> None:
+    assert pyproject_affects_tests(BEFORE, after) is affects
+
+
+def test_full_suite_reasons_skip_a_metadata_only_pyproject_change() -> None:
+    changes = [ChangedFile(path="pyproject.toml", status="modified")]
+    bump = BEFORE.replace('"1.0"', '"1.1"')
+    assert full_suite_reasons(changes, lambda path: (BEFORE, bump)) == []
+    assert full_suite_reasons(changes) == ["pyproject.toml changed and can affect every test"]
+    assert full_suite_reasons(changes, lambda path: (None, bump)) != []
+
+
+def test_a_version_bump_does_not_run_the_full_suite(git_repo: GitRepo) -> None:
+    repo = sample_repo_with_map(git_repo)
+    pyproject = repo.root / "pyproject.toml"
+    pyproject.write_text(pyproject.read_text().replace('"0.1.0"', '"0.2.0"'))
+    selection = select(load_config(repo.root))
+    assert selection.full_suite_reasons == []
+    assert selection.nodeids == []

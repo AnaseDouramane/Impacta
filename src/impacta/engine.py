@@ -292,7 +292,19 @@ def _drop_ignored(
 
 def _apply_rules(selection: EngineSelection, changes: list[ChangedFile], config: Config) -> None:
     """Widen the selection for changes the strategies cannot trace, and add always-run tests."""
-    selection.full_suite_reasons.extend(full_suite_reasons(changes))
+
+    def contents(path: str) -> tuple[str | None, str | None]:
+        try:
+            before: str | None = run_git(config.root, "show", f"{selection.base}:{path}")
+        except GitError:
+            before = None
+        try:
+            after: str | None = (config.root / path).read_text(encoding="utf-8")
+        except (OSError, UnicodeDecodeError):
+            after = None
+        return before, after
+
+    selection.full_suite_reasons.extend(full_suite_reasons(changes, contents))
     selected = {test.path: list(test.reasons) for test in selection.tests}
     if changes or selection.tests:
         for nodeid in config.always_run:
