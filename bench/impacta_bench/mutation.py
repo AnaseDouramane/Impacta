@@ -81,6 +81,7 @@ class Mutant:
         """Mutate the file under ``root`` in place."""
         target = root / self.path
         target.write_text(self.apply(target.read_text(encoding="utf-8")), encoding="utf-8")
+        _clear_cache(target)
 
 
 @dataclass(frozen=True)
@@ -124,6 +125,7 @@ class MultiMutant:
             for part in parts:  # distinct lines: offsets on other lines do not move
                 source = part.apply(source)
             target.write_text(source, encoding="utf-8")
+            _clear_cache(target)
 
 
 Operator = Callable[[ast.AST], ast.AST | None]
@@ -245,6 +247,12 @@ def choose(mutants: list[Mutant], count: int, seed: int) -> list[Mutant]:
             used_lines.add((mutant.path, mutant.line))
             used_operators.add(mutant.operator)
     return chosen
+
+
+def _clear_cache(target: Path) -> None:
+    """Drop the file's cached bytecode: Python could reuse it for a same-size edit."""
+    for cached in (target.parent / "__pycache__").glob(f"{target.stem}.*.pyc"):
+        cached.unlink(missing_ok=True)
 
 
 def combine(mutants: list[Mutant], size: int, count: int, seed: int) -> list[MultiMutant]:
