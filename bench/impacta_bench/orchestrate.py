@@ -22,7 +22,7 @@ from impacta_bench.runner import (
     run_suite,
 )
 from impacta_bench.sampling import candidate_commits, spread
-from impacta_bench.tools import build_testmon
+from impacta_bench.tools import ToolBuild, build_testmon, select_with_testmon
 
 MAX_SELECTED_KEPT = 200  # node ids kept per selection in the results, for analysis
 
@@ -102,7 +102,8 @@ def run_repo(
         for mutant in chosen:
             if (commit.sha, mutant.id) in done_mutants:
                 continue
-            _append(path, _mutant_record(env, commit, mutant, build, baseline.failing, client))
+            record = _mutant_record(env, commit, mutant, build, baseline.failing, client, testmon)
+            _append(path, record)
         _append(path, {"type": "commit-done", "commit": commit.sha})
         produced += 1
     checkout(env.root, spec.ref)
@@ -116,6 +117,7 @@ def _mutant_record(
     build: Any,
     baseline_failures: set[str],
     llm: LLMClient | None = None,
+    testmon: ToolBuild | None = None,
 ) -> dict[str, Any]:
     truth = ground_truth(env, commit, mutant, baseline_failures)
     selections = []
@@ -128,6 +130,8 @@ def _mutant_record(
             random_same_size(impacta.selected_tests, truth, mutant.id),
             run_all(truth),
         ]
+        if testmon is not None:
+            selections.append(select_with_testmon(env, testmon, truth))
         if llm is not None:
             selections.insert(1, impacta_selection(env, commit, truth, llm=llm))
     record: dict[str, Any] = {
@@ -148,6 +152,7 @@ def _mutant_record(
         "killers": sorted(truth.killers),
         "suite_seconds": round(truth.suite.seconds, 3),
         "map": {"tests": build.tests, "files": build.files, "seconds": round(build.seconds, 3)},
+        "testmon": ({"ok": testmon.ok, "seconds": round(testmon.seconds, 3)} if testmon else None),
         "selections": [],
     }
     for outcome in selections:
