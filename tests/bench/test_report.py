@@ -1,7 +1,13 @@
 from pathlib import Path
 from typing import Any
 
-from impacta_bench.report import group_table, render_markdown, strategy_table, write_report
+from impacta_bench.report import (
+    group_table,
+    render_markdown,
+    strategy_table,
+    tools_table,
+    write_report,
+)
 
 
 def _strategy(name: str, safety: float, ratio: float) -> dict[str, Any]:
@@ -68,7 +74,7 @@ def test_write_report_draws_charts(tmp_path: Path) -> None:
 def test_group_table_skips_groups_without_detected_bugs() -> None:
     table = group_table(SUMMARY["kinds"], "Kind").splitlines()
     assert table[0].startswith("| Kind | Detected bugs |")
-    assert table[2] == "| application | 10 | 10/10 | 12.0% / 6.0% | 4/10 | - |"
+    assert table[2] == "| application | 10 | 10/10 | 12.0% / 6.0% | - | 4/10 | - |"
     assert len(table) == 3
 
 
@@ -77,3 +83,24 @@ def test_markdown_breaks_results_down() -> None:
     assert "## Libraries and applications" in text
     assert "## Single-line and multi-line changes" in text
     assert "Library, pinned at `08b803cf32ce`" in text
+
+
+def test_tools_table_compares_impacta_with_other_tools() -> None:
+    section = {
+        **SECTION,
+        "strategies": [
+            *SECTION["strategies"],
+            _strategy("testmon", 0.9, 0.08),
+            _strategy("picked", 0.2, 0.03),
+        ],
+    }
+    table = tools_table({"click": section, "empty": {**section, "killed": 0}}).splitlines()
+    assert table[0] == (
+        "| Repository | Impacta caught | tests run | pytest-testmon caught | tests run "
+        "| pytest-picked caught | tests run |"
+    )
+    assert table[2] == "| click | 10/10 | 12.0% | 9/10 | 8.0% | 2/10 | 3.0% |"
+    assert len(table) == 3
+    summary = {**SUMMARY, "overall": section}
+    assert "## Compared with other tools" in render_markdown(summary, [])
+    assert "## Compared with other tools" not in render_markdown(SUMMARY, [])

@@ -47,8 +47,8 @@ def group_table(groups: dict[str, dict[str, Any]], label: str) -> str:
     """One row per group: how Impacta and the baselines did on its detected bugs."""
     rows = [
         f"| {label} | Detected bugs | Impacta caught | Impacta tests run (mean / median) "
-        "| Random caught | Filename caught |",
-        "| --- | ---: | ---: | ---: | ---: | ---: |",
+        "| testmon caught | Random caught | Filename caught |",
+        "| --- | ---: | ---: | ---: | ---: | ---: | ---: |",
     ]
     for name, section in groups.items():
         by_name = {s["strategy"]: s for s in section["strategies"]}
@@ -59,9 +59,28 @@ def group_table(groups: dict[str, dict[str, Any]], label: str) -> str:
         rows.append(
             f"| {name} | {section['killed']} | {_caught(by_name, 'impacta')} "
             f"| {_pct(impacta['mean_selection_ratio'])} / "
-            f"{_pct(impacta['median_selection_ratio'])} | {_caught(by_name, 'random')} "
+            f"{_pct(impacta['median_selection_ratio'])} | {_caught(by_name, 'testmon')} "
+            f"| {_caught(by_name, 'random')} "
             f"| {_caught(by_name, 'filename')} |"
         )
+    return "\n".join(rows)
+
+
+TOOLS = ("impacta", "testmon", "picked")
+
+
+def tools_table(repos: dict[str, dict[str, Any]]) -> str:
+    """Impacta and the other tools side by side, one row per repository."""
+    labels = " | ".join(f"{STRATEGY_LABELS[t].split(' (')[0]} caught | tests run" for t in TOOLS)
+    rows = [f"| Repository | {labels} |", "| --- |" + " ---: | ---: |" * len(TOOLS)]
+    for name, section in sorted(repos.items()):
+        by_name = {s["strategy"]: s for s in section["strategies"]}
+        if not section["killed"] or not all(t in by_name for t in TOOLS):
+            continue
+        cells = " | ".join(
+            f"{_caught(by_name, t)} | {_pct(by_name[t]['mean_selection_ratio'])}" for t in TOOLS
+        )
+        rows.append(f"| {name} | {cells} |")
     return "\n".join(rows)
 
 
@@ -103,6 +122,18 @@ def render_markdown(
     ]
     for chart in charts:
         lines += [f"![{Path(chart).stem}]({chart})", ""]
+    by_name = {s["strategy"] for s in overall["strategies"]}
+    if all(t in by_name for t in TOOLS):
+        lines += [
+            "## Compared with other tools",
+            "",
+            "pytest-testmon selects the tests whose recorded code changed, from a database",
+            "built at the commit's parent like Impacta's map. pytest-picked runs the test",
+            "files changed since the parent. Tests run is the mean share of the suite.",
+            "",
+            tools_table(summary["repos"]),
+            "",
+        ]
     if summary.get("kinds"):
         lines += [
             "## Libraries and applications",
