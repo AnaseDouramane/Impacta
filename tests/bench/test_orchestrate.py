@@ -22,8 +22,10 @@ def test_run_repo_records_and_resumes(tiny_env: RepoEnv, tmp_path: Path) -> None
         "filename",
         "random",
         "run-all",
+        "testmon",
     }
     assert first["map"]["tests"] == 3
+    assert first["testmon"]["ok"]
 
     # A second run finds everything done and adds nothing.
     run_repo(tiny_env.spec, work_dir, results, commits=1, mutants=2, seed=0, log=lambda _: None)

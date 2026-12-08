@@ -6,8 +6,7 @@ them. The ground truth then says whether those tests catch the mutant.
 
 - pytest-testmon records which code each test runs, like Impacta's map, and
   selects the tests whose recorded code changed. Its database is built at the
-  commit's parent, the same point where Impacta's map is built.
-"""
+  commit's parent, the same point where Impacta's map is built."""
 
 from __future__ import annotations
 
@@ -18,6 +17,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from impacta_bench.env import RepoEnv
+from impacta_bench.runner import GroundTruth, SelectionOutcome, evaluate
 
 TESTMON_DATAFILE = "testmondata"
 
@@ -49,6 +49,39 @@ def build_testmon(env: RepoEnv) -> ToolBuild:
     if not datafile.exists() or result.returncode not in (0, 1):
         return ToolBuild(False, seconds, _tail(result))
     return ToolBuild(True, seconds)
+
+
+def select_with_testmon(env: RepoEnv, build: ToolBuild, truth: GroundTruth) -> SelectionOutcome:
+    """The tests testmon would run on the mutated commit, with its parent's data."""
+    if not build.ok:
+        return _failed("testmon", truth, build.error)
+    # --testmon-nocollect selects without updating the database, so every mutant
+    # of the commit is compared with the same parent.
+    return _collected("testmon", env, ["--testmon-nocollect"], truth)
+
+
+def parse_collected(output: str) -> list[str]:
+    """Node ids from ``pytest --collect-only -q`` output."""
+    return [line.strip() for line in output.splitlines() if "::" in line and " " not in line]
+
+
+def _collected(name: str, env: RepoEnv, args: list[str], truth: GroundTruth) -> SelectionOutcome:
+    started = time.perf_counter()
+    result = _pytest(env, ["--collect-only", "-q", *args], timeout=env.spec.timeout)
+    seconds = time.perf_counter() - started
+    if result is None:
+        return _failed(name, truth, "timed out")
+    # 5 means nothing was selected, which is a valid answer.
+    if result.returncode not in (0, 5):
+        return _failed(name, truth, _tail(result))
+    outcome = evaluate(name, parse_collected(result.stdout), False, truth, seconds)
+    return outcome
+
+
+def _failed(name: str, truth: GroundTruth, error: str) -> SelectionOutcome:
+    outcome = evaluate(name, [], False, truth)
+    outcome.error = error.splitlines()[-1][:300] if error else "failed"
+    return outcome
 
 
 def _pytest(
