@@ -19,6 +19,7 @@ version can change behaviour or configuration.
 - Seven projects, including two applications that keep their state in SQLite, and
   mutants that change two or three lines at once; results broken down by kind of
   project and size of change.
+- pytest-testmon and pytest-picked measured on the same commits and bugs.
 
 ## [0.1.0] - 2026-12-06
 
