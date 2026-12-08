@@ -10,7 +10,10 @@ flowchart LR
     diff --> files["changed files"]
     lines --> cov["coverage map<br/>(which test ran which line)"]
     cov -->|"body lines"| tests["selected tests"]
-    cov -->|"import-time code,<br/>new or unknown files"| graph["import graph<br/>(who imports whom)"]
+    cov -->|"import-time code"| names["bindings<br/>(what it rebinds, who reads it)"]
+    names --> tests
+    names -->|"side effects"| graph["import graph<br/>(who imports whom)"]
+    cov -->|"new or unknown files"| graph
     files --> graph
     graph --> tests
     files --> refs["name tracing<br/>(data, templates, fixtures)"]
@@ -44,17 +47,49 @@ the hash of every file it measured.
 3. **A changed function signature** selects the tests that run the function's body:
    every call runs the body, and calls are what a signature change affects.
 4. **Everything else that runs at import time** (imports, constants, class
-   definitions), new files and files the map has not seen go to the import graph.
-5. **The import graph** is built from the source with `ast`, never by importing it.
+   attributes, decorators) is followed by what it rebinds, below.
+5. **A source file the map never saw**, when the map comes from a run of the whole
+   suite, was never imported by any test: changing it selects nothing by itself.
+   New files, and files a partial map does not know, go to the import graph.
+6. **The import graph** is built from the source with `ast`, never by importing it.
    Relative imports are resolved, re-exports followed, imports under
    `if TYPE_CHECKING:` ignored, and a package's `__init__` counts as imported by
    everything inside it. A test is selected when it imports, directly or not, a
    changed module. Parsed imports are cached by file content hash.
-6. **Non-Python files** are traced to the code that names them; for the rest an
+7. **Non-Python files** are traced to the code that names them; for the rest an
    optional model can add tests, never remove them.
-7. **Rules** widen the selection for what nothing can trace: dependency and packaging
-   files run the full suite, a `conftest.py` selects its directory, a deleted module
-   runs the full suite.
+8. **Rules** widen the selection for what nothing can trace: dependency and packaging
+   changes run the full suite, a `conftest.py` selects its directory, a deleted module
+   runs the full suite. A `pyproject.toml` change counts only when tests can see it:
+   dependencies, Python version, entry points, the build, pytest settings. A version
+   bump or a new linter rule does not.
+
+## Import-time changes, by name
+
+Code at module level runs once, at import, outside any test, so the coverage map
+cannot say which tests depend on it. What it does is bind names. Impacta compares the
+file before and after the change and finds the names whose binding changed:
+
+- an import counts only for the names it adds, removes or takes from elsewhere, so
+  adding `reduce` to `from functools import partial` rebinds `reduce` alone;
+- an assignment rebinds its targets, a `def` or `class` its name, a method call on
+  one of the module's objects (`MAPPING.update(...)`) that object;
+- a changed class attribute or method rebinds its class, which is how instances and
+  subclasses are reached;
+- a changed decorator or signature also selects the tests that run the function.
+
+Then it follows the names. In the changed module and in every module that can see the
+change (through `from m import name`, `m.name` or a re-export), a function that reads
+a rebound name is a reader, and the tests that ran its body are selected. Module-level
+code that reads one rebinds names of its own, followed the same way. In the tests,
+helpers and fixtures are followed by name too: a test that reads a rebound name, calls
+a helper that does, or requests a fixture that does, is selected; an autouse fixture
+that does selects its whole scope. The same analysis narrows an edited test file to
+the tests its change reaches.
+
+When a change does something bindings cannot describe (a function called for its
+effect, `os.environ` set at import, a star import), the file falls back to the import
+graph, and the reason says so.
 
 ## Staying correct over time
 

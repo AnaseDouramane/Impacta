@@ -21,18 +21,31 @@ bugs as Impacta, each as a pytest plugin in the project's own environment.
 
 | Tool | Bugs caught | Tests run (mean) | Tests run (median) |
 | --- | ---: | ---: | ---: |
-| Impacta | 141/141 | 50.7% | 43.8% |
+| Impacta | 141/141 | 26.1% | 8.3% |
 | pytest-testmon | 140/141 | 50.0% | 51.4% |
 | pytest-picked | 122/141 | 24.3% | 13.3% |
 
-Impacta and testmon run about the same share of the suite overall, and neither is
-cheaper everywhere: per project, Impacta ran fewer tests on llm (19% against 44%) and
-sqlite-utils (46% against 55%), testmon on click (35% against 50%) and more-itertools
-(66% against 76%). testmon missed one bug, on click, which Impacta caught by running
-the whole test file the commit had changed. pytest-picked is cheap and catches what
-the commit's own test changes reach: 86% of the bugs here, because most commits also
-edit a test. Recording costs about the same for both coverage tools, one extra run of
-the suite with tracing. The sample is small; the
+Impacta ran about half as many tests as testmon on average, and missed none; testmon
+missed one, on click. Per project Impacta ran fewer tests everywhere but on flask,
+where one commit produced a single usable bug:
+
+| Project | Impacta | pytest-testmon |
+| --- | ---: | ---: |
+| more-itertools | 0.9% | 65.5% |
+| humanize | 11.0% | 36.6% |
+| llm | 16.0% | 43.7% |
+| click | 33.1% | 34.6% |
+| sqlite-utils | 42.3% | 54.7% |
+| marshmallow | 56.3% | 64.1% |
+
+Most of the difference is in changes to code that runs at import time: an added import,
+a new constant, a changed class attribute, a new function added next to its tests.
+Impacta follows the names such a change rebinds to the code and tests that read them
+([how](architecture.md#import-time-changes-by-name)), and narrows an edited test file to
+the tests the edit reaches. pytest-picked is cheap and
+catches what the commit's own test changes reach: 86% of the bugs here, because most
+commits also edit a test. Recording costs about the same for both coverage tools, one
+extra run of the suite with tracing. The sample is small; the
 [report](https://github.com/AnaseDouramane/Impacta/blob/main/bench/results/REPORT.md)
 has the numbers per project.
 
@@ -40,11 +53,12 @@ has the numbers per project.
 
 testmon is the mature open-source tool for this in Python, and also builds on
 coverage.py. If all you want is to rerun affected tests while you edit, it is a solid
-choice. Impacta differs in what it adds around the core idea:
+choice. Impacta differs in how it handles code that runs at import time (above), and in
+what it adds around the core idea:
 
-- **A second source of evidence.** When coverage cannot answer (module-level code,
-  new files, files no test ran yet), Impacta falls back to a static import graph
-  instead of guessing, and says so in the reason.
+- **Static analysis where coverage cannot see.** Module-level code is followed by the
+  names it rebinds; new files and code run for its effect at import go to a static
+  import graph instead of guessing. Every fallback says so in the reason.
 - **Comparisons with a git ref.** Selection is "everything that changed since `main`",
   which is what a pull request needs, with the coverage map's own commit used for line
   numbers.

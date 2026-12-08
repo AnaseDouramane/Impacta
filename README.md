@@ -29,11 +29,16 @@ locally, before the code is pushed.
 
 - **Per-test coverage.** A coverage map records which lines each test executes.
   A change inside a function selects only the tests that run that function.
-- **Import graph.** Where coverage cannot answer (new files, module-level code,
-  files the map has not seen), Impacta falls back to the import graph and selects
-  every test that imports the changed module, directly or not.
-- **Safety first.** Changes that can affect everything (dependencies, `pyproject.toml`,
-  lock files) run the full suite; a changed `conftest.py` runs every test below it.
+- **Names for import-time code.** Module-level code (imports, constants, class
+  attributes, decorators) runs outside any test. Impacta finds the names a change
+  rebinds and follows them to the code and tests that read them, across modules,
+  helpers and fixtures.
+- **Import graph.** Where neither can answer (new files, code run for its effect at
+  import), Impacta falls back to the import graph and selects every test that
+  imports the changed module, directly or not.
+- **Safety first.** Changes that can affect everything (dependencies, the Python
+  version or pytest settings in `pyproject.toml`, lock files) run the full suite; a
+  changed `conftest.py` runs every test below it.
   Every selected test comes with the reason it was selected.
 - **Fast feedback.** Tests that failed last time run first, then new tests, then the
   rest from fastest to slowest. An optional time budget keeps the riskiest tests that fit.
@@ -56,22 +61,22 @@ once, four of them across files.
 
 | Strategy | Bugs caught | Tests run (mean) | Tests run (median) |
 | --- | ---: | ---: | ---: |
-| **Impacta** | **141/141 (100%)** | **50.7%** | **43.8%** |
+| **Impacta** | **141/141 (100%)** | **26.1%** | **8.3%** |
 | [pytest-testmon](https://github.com/tarpas/pytest-testmon) | 140/141 (99.3%) | 50.0% | 51.4% |
 | [pytest-picked](https://github.com/anapaulagomes/pytest-picked) | 122/141 (86.5%) | 24.3% | 13.3% |
-| Random tests, same number as Impacta | 105/141 (74.5%) | 50.7% | 43.8% |
+| Random tests, same number as Impacta | 73/141 (51.8%) | 26.1% | 8.3% |
 | Test files named after the changed module | 91/141 (64.5%) | 27.6% | 17.6% |
 | Import graph only | 141/141 (100%) | 91.3% | 100% |
 
 ![Bugs caught against tests run, per strategy](bench/results/tradeoff.png)
 
-Impacta caught every bug while running about half of the suite. Picking the same
-number of tests at random misses one bug in four, so the selection is informed, not
-just large. pytest-testmon, the closest existing tool, ran about as many tests and
-missed one bug; which of the two runs fewer depends on the project
-([comparison](https://anasedouramane.github.io/Impacta/comparison/)). The savings depend on the project: on the applications Impacta ran 38%
-of the tests on average (llm: 19%), on more-itertools, whose code sits in two large
-modules, 76%. The [method](bench/README.md), the
+Impacta caught every bug while running about a quarter of the suite on average, and
+under a tenth on a typical change. Picking the same number of tests at random misses
+half of the bugs, so the selection is informed, not just small. pytest-testmon, the
+closest existing tool, ran twice as many tests and missed one bug
+([comparison](https://anasedouramane.github.io/Impacta/comparison/)). The savings
+still depend on the project: from 1% of the tests on more-itertools to 56% on
+marshmallow, whose test helpers build schemas from most of the library. The [method](bench/README.md), the
 [full report](bench/results/REPORT.md) and the raw results are in [`bench/`](bench).
 
 ## Usage
@@ -142,8 +147,9 @@ enabled = false
    numbers match what the map recorded, and limits the result to files changed
    since `--base`.
 3. Changed lines inside function bodies select the tests that ran them. A changed
-   function signature selects the tests that run the function. Anything else
-   that runs at import time, new files and files missing from the map go to the
+   function signature selects the tests that run the function. Other code that
+   runs at import time is followed by the names it rebinds to the functions and
+   tests that read them. New files, and changes names cannot describe, go to the
    import graph, built with `ast` and cached by file content hash.
 4. Rules widen the selection for changes neither method can trace, and the
    result is ordered by recent failures, novelty and duration.

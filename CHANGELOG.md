@@ -7,7 +7,22 @@ version can change behaviour or configuration.
 
 ## [Unreleased]
 
+### Changed
+
+- Code that runs at import time (imports, constants, class attributes, decorators)
+  is followed by the names a change rebinds, to the functions and tests that read
+  them, instead of selecting every test that imports the module. On the benchmark
+  the mean share of tests run fell from 51% to 26%, the median from 44% to 8%.
+- An edit to a test file outside any test selects only the tests it reaches.
+- A `pyproject.toml` change runs the full suite only when tests can see it
+  (dependencies, Python version, entry points, build, pytest settings).
+- A source file no test imported while the map was built selects nothing; maps
+  record whether they come from a run of the whole suite.
+
 ### Fixed
+
+- A changed test helper (`tests/base.py`) selects the tests that import it.
+- unittest test classes are recognised whatever their name.
 
 - Projects without their own pytest configuration, inside a directory that has one:
   test ids no longer get that directory's prefix, so changed test files are selected.

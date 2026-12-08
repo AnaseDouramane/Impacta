@@ -14,7 +14,8 @@ impacta run           # then: run the tests your changes affect
 ```
 
 On 56 real commits from seven projects, with 141 injected bugs, Impacta caught every
-bug while running about half of the tests.
+bug while running about a quarter of the tests on average, and under a tenth on a
+typical change.
 [How that was measured](https://github.com/AnaseDouramane/Impacta/blob/main/bench/README.md).
 
 ## Where to go next

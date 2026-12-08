@@ -13,12 +13,14 @@ known to cause one, what Impacta does about each, and what you can do.
 | Code no test ran at build time | A new branch inside an existing function, reached only by a new test | The new test file is selected because it changed; an old test reaching the branch only through new code is not | Rebuild the map after large changes; full runs in CI catch it |
 | State outside the code | Environment variables, databases, network services | Invisible | `always-run` for those tests, or the full suite |
 | Subprocesses | A test that runs your code in a child process | Lines run in the child are not attributed to the test | `always-run` for those tests |
-| Side effects at import time | Registering handlers when a module is imported | Module-level changes go to the import graph, which is conservative | Usually covered; check `explain_selection` |
+| Side effects at import time | Registering handlers when a module is imported | Changes are followed by the names they rebind; code run for its effect goes to the import graph, which is conservative | Usually covered; check `explain_selection` |
+| Names reached by strings | `getattr(module, "LIMIT")`, a registry keyed by name | Following a rebound name finds code that reads it as a name or an attribute, not as a string | Add the test to `always-run`; full runs in CI catch it |
 
 ## What Impacta does to stay on the safe side
 
-- Anything that runs at import time, new files and files the map does not know are
-  handled at file level, through the import graph.
+- Code that runs at import time is followed by the names it rebinds; when it does
+  something names cannot describe, the file is handled through the import graph.
+  New files and files a partial map does not know are handled there too.
 - Dependency, packaging and pytest configuration changes run the full suite; a
   `conftest.py` change runs every test below it; a deleted module runs the full suite.
 - A map built on another history is not used; files changed by a partial run are
