@@ -23,14 +23,19 @@ REPO_ROOT = Path(__file__).resolve().parent.parent.parent
 
 
 def impacta_commit() -> str | None:
-    """The commit of Impacta that produced the results, marked if the tree had changes.
+    """The last commit that changed Impacta's code, marked if the code has changed since.
 
     Held-out results are only meaningful for code frozen before they were run,
-    so the summary says which code that was.
+    so the summary says which code that was. Commits to the benchmark or the
+    docs do not count: they do not change what Impacta selects.
     """
     try:
         sha = subprocess.run(
-            ["git", "rev-parse", "HEAD"], cwd=REPO_ROOT, capture_output=True, text=True, check=True
+            ["git", "log", "-1", "--format=%H", "--", "src"],
+            cwd=REPO_ROOT,
+            capture_output=True,
+            text=True,
+            check=True,
         ).stdout.strip()
         dirty = subprocess.run(
             ["git", "status", "--porcelain", "--", "src"],
