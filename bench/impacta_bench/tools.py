@@ -88,16 +88,31 @@ def _collected(
     name: str, env: RepoEnv, args: list[str], truth: GroundTruth, last: Sequence[str] = ()
 ) -> SelectionOutcome:
     started = time.perf_counter()
-    result = _pytest(env, ["--collect-only", "-q", *args], timeout=env.spec.timeout, last=last)
+    # A test file that fails to import must not hide what the tool selects elsewhere.
+    collect = ["--collect-only", "-q", "--continue-on-collection-errors", *args]
+    result = _pytest(env, collect, timeout=env.spec.timeout, last=last)
     seconds = time.perf_counter() - started
     if result is None:
         return _failed(name, truth, "timed out")
-    # 5 means nothing was selected, which is a valid answer.
-    if result.returncode not in (0, 5):
+    # 5 means nothing was selected, which is a valid answer; 1, that some files
+    # failed to collect. Those files fail the tool's run too, so they count as run.
+    if result.returncode not in (0, 1, 5):
         return _failed(name, truth, _tail(result))
     selected = parse_collected(result.stdout, truth.durations())
+    selected += collection_errors(result.stdout)
     outcome = evaluate(name, selected, False, truth, seconds)
     return outcome
+
+
+def collection_errors(output: str) -> list[str]:
+    """Test files that ``pytest -q`` reports as failing to collect."""
+    files = []
+    for line in output.splitlines():
+        if line.startswith("ERROR "):
+            path = line.removeprefix("ERROR ").split(" - ", 1)[0].split("::", 1)[0].strip()
+            if path.endswith(".py"):
+                files.append(path)
+    return files
 
 
 def _failed(name: str, truth: GroundTruth, error: str) -> SelectionOutcome:

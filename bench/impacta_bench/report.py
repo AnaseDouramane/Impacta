@@ -101,11 +101,15 @@ def tools_table(repos: dict[str, dict[str, Any]]) -> str:
         by_name = {s["strategy"]: s for s in section["strategies"]}
         if not section["killed"] or not all(t in by_name for t in TOOLS):
             continue
-        cells = " | ".join(
-            f"{_caught(by_name, t)} | {_pct(by_name[t]['mean_selection_ratio'])}" for t in TOOLS
-        )
+        cells = " | ".join(_tool_cells(by_name[t]) for t in TOOLS)
         rows.append(f"| {name} | {cells} |")
     return "\n".join(rows)
+
+
+def _tool_cells(s: dict[str, Any]) -> str:
+    if s.get("errors", 0) == s["mutants"]:
+        return "could not run | -"
+    return f"{s['caught']}/{s['mutants']} | {_pct(s['mean_selection_ratio'])}"
 
 
 def _caught(by_name: dict[str, dict[str, Any]], strategy: str) -> str:
@@ -198,6 +202,8 @@ def render_markdown(
             "pytest-testmon selects the tests whose recorded code changed, from a database",
             "built at the commit's parent like Impacta's map. pytest-picked runs the test",
             "files changed since the parent. Tests run is the mean share of the suite.",
+            "*Could not run* means the tool failed with an error of its own on every",
+            "commit of that repository; its misses there count against it in the totals.",
             "",
             tools_table(summary["repos"]),
             "",
