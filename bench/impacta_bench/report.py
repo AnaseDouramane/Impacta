@@ -43,6 +43,30 @@ def strategy_table(section: dict[str, Any]) -> str:
     return "\n".join(rows)
 
 
+def precision_table(section: dict[str, Any]) -> str:
+    """How sure the numbers are, and how soon each tool shows the bug."""
+    rows = [
+        "| Strategy | Bugs missed | Miss rate, 95% interval | Tests run (mean), 95% interval "
+        "| Time to first failure (median) |",
+        "| --- | ---: | ---: | ---: | ---: |",
+    ]
+    by_name = {s["strategy"]: s for s in section["strategies"]}
+    for name in ORDER:
+        s = by_name.get(name)
+        if s is None or name == "impacta+llm":
+            continue
+        low, high = s.get("miss_rate_ci") or (0.0, 0.0)
+        mean_low, mean_high = s.get("mean_selection_ci") or (0.0, 0.0)
+        first = s.get("median_first_failure_ratio")
+        rows.append(
+            f"| {STRATEGY_LABELS[name]} | {s['mutants'] - s['caught']} "
+            f"| {_pct(low)} to {_pct(high)} "
+            f"| {_pct(s['mean_selection_ratio'])} ({_pct(mean_low)} to {_pct(mean_high)}) "
+            f"| {_pct(first) if first is not None else '-'} |"
+        )
+    return "\n".join(rows)
+
+
 def group_table(groups: dict[str, dict[str, Any]], label: str) -> str:
     """One row per group: how Impacta and the baselines did on its detected bugs."""
     rows = [
@@ -100,6 +124,23 @@ def miss_section(misses: list[tuple[str, int]]) -> list[str]:
     return [*lines, ""]
 
 
+def _set_note(which: str | None) -> list[str]:
+    if which == "held-out":
+        return [
+            "**Held-out repositories.** None of these projects was looked at while Impacta",
+            "was developed, and the code was frozen before this run: these numbers are the",
+            "estimate for projects Impacta has not seen.",
+            "",
+        ]
+    if which == "development":
+        return [
+            "**Development set.** Impacta's rules were improved by studying misses on these",
+            "projects, so these numbers are optimistic; see the held-out results.",
+            "",
+        ]
+    return []
+
+
 def render_markdown(
     summary: dict[str, Any], charts: list[str], misses: list[tuple[str, int]] | None = None
 ) -> str:
@@ -108,8 +149,11 @@ def render_markdown(
         "# Impacta benchmark results",
         "",
         f"Generated {summary['generated_at']} with Impacta {summary['impacta_version']} "
-        f"on Python {summary['python']}.",
+        f"on Python {summary['python']}"
+        + (f", code at `{summary['impacta_commit'][:12]}`" if summary.get("impacta_commit") else "")
+        + ".",
         "",
+        *_set_note(summary.get("set")),
         f"{overall['commits']} real commits from {len(summary['repos'])} repositories, "
         f"{overall['mutants']} injected bugs, {overall['killed']} of which the full test suite "
         f"detects ({overall['survived']} survived, {overall['timeout']} timed out). Only the "
@@ -122,6 +166,30 @@ def render_markdown(
     ]
     for chart in charts:
         lines += [f"![{Path(chart).stem}]({chart})", ""]
+    if any("miss_rate_ci" in s for s in overall["strategies"]):
+        lines += [
+            "## How sure these numbers are",
+            "",
+            "The miss rate interval is a Wilson 95% interval: with no misses, its upper end",
+            "is the highest miss rate still consistent with the data. The tests run interval",
+            "resamples whole commits, since bugs on one commit share a coverage map. Time to",
+            "first failure is the testing time until a failing test has run, as a share of",
+            "the full suite's time, in the order each strategy runs its tests.",
+            "",
+            precision_table(overall),
+            "",
+        ]
+    if len(summary.get("origins") or {}) > 1:
+        lines += [
+            "## Injected bugs and real ones",
+            "",
+            "A real fix undone puts a fix commit's source files back as they were before it,",
+            "keeping the tests the fix added: the bug someone actually wrote, and a test",
+            "written to catch it. Its size is the fix's, not one line.",
+            "",
+            group_table(summary["origins"], "Bug"),
+            "",
+        ]
     by_name = {s["strategy"] for s in overall["strategies"]}
     if all(t in by_name for t in TOOLS):
         lines += [

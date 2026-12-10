@@ -62,3 +62,18 @@ def test_report_command_writes_summary(tmp_path: Path) -> None:
     _write(results)
     assert main(["--work-dir", str(tmp_path / "w"), "--results-dir", str(results), "report"]) == 0
     assert json.loads((results / "summary.json").read_text())["overall"]["killed"] == 2
+
+
+def test_summary_separates_real_fixes_and_names_the_code(tmp_path: Path) -> None:
+    _write(tmp_path)
+    fix = {**_record("click", "f1", "killed", True), "origin": "fix"}
+    fix["mutant"] = {"size": 12}
+    with (tmp_path / "click.jsonl").open("a") as handle:
+        handle.write(json.dumps(fix) + "\n")
+    summary = build_summary(tmp_path)
+    assert summary["origins"]["real fix undone"]["killed"] == 1
+    assert summary["origins"]["injected"]["killed"] == 2
+    # A fix's size is lines changed, not mutated lines: it stays out of the size groups.
+    assert sum(group["mutants"] for group in summary["sizes"].values()) == 3
+    assert summary["set"] == "development"
+    assert summary["impacta_commit"] is None or len(summary["impacta_commit"]) >= 40

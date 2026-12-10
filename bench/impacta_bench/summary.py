@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import platform
+import subprocess
 from collections import Counter
 from collections.abc import Callable
 from dataclasses import asdict
@@ -17,6 +18,30 @@ from impacta_bench.metrics import summarize
 from impacta_bench.orchestrate import read_records
 
 SUMMARY_FILE = "summary.json"
+ORIGINS = {"mutation": "injected", "fix": "real fix undone"}
+REPO_ROOT = Path(__file__).resolve().parent.parent.parent
+
+
+def impacta_commit() -> str | None:
+    """The commit of Impacta that produced the results, marked if the tree had changes.
+
+    Held-out results are only meaningful for code frozen before they were run,
+    so the summary says which code that was.
+    """
+    try:
+        sha = subprocess.run(
+            ["git", "rev-parse", "HEAD"], cwd=REPO_ROOT, capture_output=True, text=True, check=True
+        ).stdout.strip()
+        dirty = subprocess.run(
+            ["git", "status", "--porcelain", "--", "src"],
+            cwd=REPO_ROOT,
+            capture_output=True,
+            text=True,
+            check=True,
+        ).stdout.strip()
+    except (OSError, subprocess.CalledProcessError):
+        return None
+    return f"{sha}-dirty" if dirty else sha
 
 
 def load_results(results_dir: Path) -> dict[str, list[dict[str, Any]]]:
@@ -39,13 +64,23 @@ def build_summary(results_dir: Path) -> dict[str, Any]:
     def size(record: dict[str, Any]) -> str:
         return "multi-line" if record["mutant"].get("size", 1) > 1 else "single-line"
 
+    def origin(record: dict[str, Any]) -> str:
+        return ORIGINS[record.get("origin", "mutation")]
+
+    mutants = [record for record in everything if record.get("origin", "mutation") == "mutation"]
+    held_out = {specs[name].held_out for name in by_repo if name in specs}
     return {
         "generated_at": datetime.now(UTC).isoformat(timespec="seconds"),
         "impacta_version": __version__,
+        "impacta_commit": impacta_commit(),
+        "set": "mixed"
+        if len(held_out) > 1
+        else ("held-out" if True in held_out else "development"),
         "python": platform.python_version(),
         "overall": _section(everything),
         "kinds": _grouped(everything, kind),
-        "sizes": _grouped(everything, size),
+        "sizes": _grouped(mutants, size),
+        "origins": _grouped(everything, origin),
         "repos": {
             name: {
                 **_section(records),

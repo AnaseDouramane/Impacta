@@ -104,3 +104,25 @@ def test_tools_table_compares_impacta_with_other_tools() -> None:
     summary = {**SUMMARY, "overall": section}
     assert "## Compared with other tools" in render_markdown(summary, [])
     assert "## Compared with other tools" not in render_markdown(SUMMARY, [])
+
+
+def test_held_out_report_shows_intervals_and_real_fixes() -> None:
+    impacta = {
+        **_strategy("impacta", 1.0, 0.12),
+        "miss_rate_ci": (0.0, 0.2775),
+        "mean_selection_ci": (0.08, 0.17),
+        "median_first_failure_ratio": 0.03,
+    }
+    section = {**SECTION, "strategies": [impacta]}
+    summary = {
+        **SUMMARY,
+        "overall": section,
+        "set": "held-out",
+        "impacta_commit": "0123456789abcdef" * 3,
+        "origins": {"injected": section, "real fix undone": section},
+    }
+    text = render_markdown(summary, [])
+    assert "Held-out repositories" in text
+    assert "code at `0123456789ab`" in text
+    assert "| Impacta | 0 | 0.0% to 27.8% | 12.0% (8.0% to 17.0%) | 3.0% |" in text
+    assert "| real fix undone |" in text
