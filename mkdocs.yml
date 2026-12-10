@@ -39,6 +39,7 @@ nav:
       - Data files and the model layer: llm.md
   - How it works: architecture.md
   - Compared with other tools: comparison.md
+  - Validation on unseen projects: validation.md
   - Limits: limitations.md
   - "Write-up: what the benchmark taught me": writeup.md
 

@@ -49,6 +49,25 @@ extra run of the suite with tracing. The sample is small; the
 [report](https://github.com/AnaseDouramane/Impacta/blob/main/bench/results/REPORT.md)
 has the numbers per project.
 
+### On projects Impacta was not tuned on
+
+The numbers above come from the projects used to develop Impacta. On seven
+held-out projects, measured once with the code frozen and including 42 real bug
+fixes undone, the gap is much smaller
+([validation](validation.md)):
+
+| Tool | Bugs caught | Tests run (mean) | Tests run (median) |
+| --- | ---: | ---: | ---: |
+| Impacta | 146/146 | 27.1% | 10.4% |
+| pytest-testmon | 138/146 | 29.3% | 14.7% |
+| pytest-picked | 63/146 | 4.4% | 0.0% |
+
+testmon's misses are all on jinja, where it stops with an internal error. On the
+six other projects both catch every bug; Impacta runs fewer tests on 98 of 138
+bugs and more on 18, 27.7% of the suite on average against 31.0%. testmon runs
+fewer on rich and cookiecutter. Treat the two as close, with Impacta somewhat
+leaner, rather than one running half the tests of the other.
+
 ## Closest: pytest-testmon
 
 testmon is the mature open-source tool for this in Python, and also builds on
