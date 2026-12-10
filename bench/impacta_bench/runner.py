@@ -16,7 +16,7 @@ from impacta.git import changed_lines
 from impacta.llm.client import LLMClient
 from impacta.store import MAP_FILENAME, CoverageMap, read_coverage_data
 from impacta_bench.env import DISABLE_TOOLS, RepoEnv, checkout
-from impacta_bench.mutation import AnyMutant, Mutant, choose, combine, find_mutants
+from impacta_bench.mutation import AnyMutant, Change, Mutant, choose, combine, find_mutants
 from impacta_bench.sampling import SampledCommit
 
 
@@ -167,7 +167,7 @@ class GroundTruth:
 def ground_truth(
     env: RepoEnv,
     commit: SampledCommit,
-    mutant: AnyMutant,
+    mutant: Change,
     baseline_failures: set[str],
     *,
     baseline: SuiteRun | None = None,

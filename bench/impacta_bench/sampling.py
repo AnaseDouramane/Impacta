@@ -64,7 +64,7 @@ def spread(items: list[SampledCommit], count: int) -> list[SampledCommit]:
     The rest follow in order, so a caller that has to skip some of the first
     picks (no usable mutant, say) still gets a deterministic replacement.
     """
-    if count >= len(items):
+    if count <= 0 or count >= len(items):
         return list(items)
     step = len(items) / count
     first = [items[int(index * step)] for index in range(count)]

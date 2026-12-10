@@ -18,6 +18,7 @@ from collections.abc import Callable, Iterator
 from dataclasses import dataclass
 from itertools import groupby
 from pathlib import Path
+from typing import Protocol
 
 _COMPARE_SWAP: dict[type[ast.cmpop], type[ast.cmpop]] = {
     ast.Eq: ast.NotEq,
@@ -81,7 +82,7 @@ class Mutant:
         """Mutate the file under ``root`` in place."""
         target = root / self.path
         target.write_text(self.apply(target.read_text(encoding="utf-8")), encoding="utf-8")
-        _clear_cache(target)
+        clear_cache(target)
 
 
 @dataclass(frozen=True)
@@ -125,7 +126,7 @@ class MultiMutant:
             for part in parts:  # distinct lines: offsets on other lines do not move
                 source = part.apply(source)
             target.write_text(source, encoding="utf-8")
-            _clear_cache(target)
+            clear_cache(target)
 
 
 Operator = Callable[[ast.AST], ast.AST | None]
@@ -249,7 +250,7 @@ def choose(mutants: list[Mutant], count: int, seed: int) -> list[Mutant]:
     return chosen
 
 
-def _clear_cache(target: Path) -> None:
+def clear_cache(target: Path) -> None:
     """Drop the file's cached bytecode: Python could reuse it for a same-size edit."""
     for cached in (target.parent / "__pycache__").glob(f"{target.stem}.*.pyc"):
         cached.unlink(missing_ok=True)
@@ -292,6 +293,18 @@ def combine(mutants: list[Mutant], size: int, count: int, seed: int) -> list[Mul
 
 
 AnyMutant = Mutant | MultiMutant
+
+
+class Change(Protocol):
+    """Anything the benchmark can apply to a working tree and select tests for."""
+
+    @property
+    def id(self) -> str: ...
+
+    @property
+    def paths(self) -> tuple[str, ...]: ...
+
+    def apply_to(self, root: Path) -> None: ...
 
 
 def _nodes(tree: ast.AST) -> Iterator[ast.AST]:

@@ -189,14 +189,19 @@ def test_a_test_file_that_no_longer_imports_counts_as_failing(tiny_env: RepoEnv)
     checks = tiny_env.root / "tests" / "test_checks.py"
 
     class Breaking:
-        id = "breaking"
-        paths = (arithmetic.path,)
+        @property
+        def id(self) -> str:
+            return "breaking"
+
+        @property
+        def paths(self) -> tuple[str, ...]:
+            return (arithmetic.path,)
 
         def apply_to(self, root: Path) -> None:
             arithmetic.apply_to(root)
             checks.write_text("from calc.ops import missing\n", encoding="utf-8")
 
-    truth = ground_truth(tiny_env, commit, Breaking(), set(), baseline=baseline)  # type: ignore[arg-type]
+    truth = ground_truth(tiny_env, commit, Breaking(), set(), baseline=baseline)
     assert truth.killers == {
         "tests/test_add.py::test_add",
         "tests/test_checks.py::test_positive",
