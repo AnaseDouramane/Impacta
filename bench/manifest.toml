@@ -101,3 +101,83 @@ install = [
     "numpy",
     "llm-echo==0.3a3",
 ]
+
+# Held-out repositories. Chosen before any result on them was seen, from projects
+# whose suites run in under a minute with pytest; none was studied while
+# developing Impacta. The benchmark runs on them only with Impacta's code frozen
+# (`run --set held-out`), and their results are reported apart.
+# Considered and left out for setup reasons only: toolz (tests live inside the
+# package), python-dateutil (no tests collected), isort (tests need pkg_resources).
+
+[[repo]]
+name = "jinja"
+kind = "library"
+held-out = true
+url = "https://github.com/pallets/jinja.git"
+ref = "5ef70112a1ff19c05324ff889dd30405b1002044"
+source-paths = ["src"]
+test-paths = ["tests"]
+install = ["pytest", "trio"]
+pytest-args = ["-W", "ignore::DeprecationWarning", "-W", "ignore::pytest.PytestRemovedIn10Warning"]
+
+[[repo]]
+name = "cachetools"
+kind = "library"
+held-out = true
+url = "https://github.com/tkem/cachetools.git"
+ref = "e1d6511a04d61a819c61691965b5bbdc7511418c"
+source-paths = ["src"]
+test-paths = ["tests"]
+install = ["pytest"]
+
+[[repo]]
+name = "boltons"
+kind = "library"
+held-out = true
+url = "https://github.com/mahmoud/boltons.git"
+ref = "d31d821d56c8f7756af9c30a864077f2e5855321"
+source-paths = ["boltons"]
+test-paths = ["tests"]
+install = ["pytest"]
+
+[[repo]]
+name = "rich"
+kind = "library"
+held-out = true
+url = "https://github.com/Textualize/rich.git"
+ref = "3a109ccdffe5b2d0e30684a304fbd388e99ce57b"
+source-paths = ["rich"]
+test-paths = ["tests"]
+install = ["pytest", "attrs"]
+
+[[repo]]
+name = "yamllint"
+kind = "application"
+held-out = true
+url = "https://github.com/adrienverge/yamllint.git"
+ref = "96246fb0d5fba8c8cba48747342de3351ea64bea"
+source-paths = ["yamllint"]
+test-paths = ["tests"]
+install = ["pytest"]
+
+[[repo]]
+name = "csvkit"
+kind = "application"
+held-out = true
+url = "https://github.com/wireservice/csvkit.git"
+ref = "43d09bf1f39382bc2d66c4f892c9814901179ff8"
+source-paths = ["csvkit"]
+test-paths = ["tests"]
+install = ["pytest"]
+
+[[repo]]
+name = "cookiecutter"
+kind = "application"
+held-out = true
+url = "https://github.com/cookiecutter/cookiecutter.git"
+ref = "c88fbe921c97c58b65f1883ba90a0ab53cc91b34"
+source-paths = ["cookiecutter"]
+test-paths = ["tests"]
+install = ["pytest", "pytest-mock", "freezegun"]
+# The project's addopts ask for coverage plugins the benchmark does not install.
+pytest-args = ["-o", "addopts="]
