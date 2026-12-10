@@ -7,7 +7,7 @@ from typer.testing import CliRunner
 from helpers import GitRepo, edit_line, sample_repo_with_map
 from impacta.cli import app
 from impacta.config import load_config
-from impacta.coverage import TestResult
+from impacta.results import TestResult
 from impacta.savings import record_savings, summarize_savings
 from impacta.store import CoverageMap, CoverageSnapshot
 

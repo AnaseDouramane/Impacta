@@ -6,8 +6,8 @@ from collections.abc import Collection, Mapping, Sequence
 from dataclasses import dataclass, field
 from statistics import median
 
-from impacta.coverage import TestResult
 from impacta.ordering import FAILED, UNKNOWN, summarize
+from impacta.results import TestResult
 from impacta.select import SelectedTest
 
 ALWAYS_RUN = "always run (configured)"

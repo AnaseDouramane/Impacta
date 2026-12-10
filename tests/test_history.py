@@ -2,9 +2,9 @@ from pathlib import Path
 
 from helpers import GitRepo, edit_line, sample_repo_with_map
 from impacta.config import load_config
-from impacta.coverage import TestResult
 from impacta.engine import select
 from impacta.git import code_state
+from impacta.results import TestResult
 from impacta.store import HISTORY_RUNS, CoverageMap
 
 

@@ -8,8 +8,8 @@ import subprocess
 import sys
 import threading
 import time
+from collections import defaultdict
 from collections.abc import Sequence
-from dataclasses import dataclass
 from pathlib import Path
 
 import coverage
@@ -17,6 +17,8 @@ import coverage
 from impacta.config import Config
 from impacta.coverage_plugin import ENV_DATA_FILE, ENV_REPORT, ENV_SOURCES
 from impacta.log import event, get_logger
+from impacta.results import CoverageRun, CoverageRunError, TestResult
+from impacta.store import CoverageSnapshot
 
 logger = get_logger("coverage")
 
@@ -24,31 +26,6 @@ _POLL_SECONDS = 0.2
 
 # pytest exit codes that still produce usable coverage data.
 _USABLE_EXIT_CODES = {0, 1, 5}  # all passed, some failed, no tests collected
-
-
-class CoverageRunError(RuntimeError):
-    """Raised when the test run could not produce coverage data."""
-
-
-@dataclass(frozen=True)
-class TestResult:
-    """Outcome and total duration (setup, call and teardown) of one test."""
-
-    __test__ = False  # not a pytest test class, despite the name
-
-    outcome: str
-    duration: float
-    message: str = ""  # a compact failure report, for failed tests
-
-
-@dataclass(frozen=True)
-class CoverageRun:
-    """Where a coverage run wrote its data, how pytest exited and each test's result."""
-
-    data_file: Path
-    returncode: int
-    output: str
-    results: dict[str, TestResult]
 
 
 def read_results(path: Path) -> dict[str, TestResult]:
@@ -222,3 +199,24 @@ def runs_whole_suite(pytest_args: Sequence[str]) -> bool:
             return False
         expects_value = option in _WITH_VALUE and "=" not in arg and len(arg) == len(option)
     return True
+
+
+def read_coverage_data(data_file: Path, root: Path) -> CoverageSnapshot:
+    """Read a coverage.py data file and group executed lines by test and file."""
+    data = coverage.CoverageData(basename=str(data_file))
+    data.read()
+    by_test: dict[str, dict[str, set[int]]] = defaultdict(dict)
+    import_time: dict[str, set[int]] = {}
+    root = root.resolve()
+    for measured in data.measured_files():
+        path = Path(measured).resolve()
+        if not path.is_relative_to(root):
+            continue
+        relative = path.relative_to(root).as_posix()
+        for line, contexts in data.contexts_by_lineno(measured).items():
+            for context in contexts:
+                if context:
+                    by_test[context].setdefault(relative, set()).add(line)
+                else:
+                    import_time.setdefault(relative, set()).add(line)
+    return CoverageSnapshot(by_test=dict(by_test), import_time=import_time)

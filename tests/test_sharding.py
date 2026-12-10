@@ -6,8 +6,8 @@ import pytest
 from helpers import GitRepo, edit_line, sample_repo_with_map
 from impacta.ci import run_ci
 from impacta.config import load_config
-from impacta.coverage import TestResult
 from impacta.engine import select
+from impacta.results import TestResult
 from impacta.sharding import shard
 
 RESULTS = {f"t.py::t{n}": TestResult("passed", float(n)) for n in range(1, 9)}

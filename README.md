@@ -156,6 +156,7 @@ source-paths = ["src"]                # where your package lives
 test-paths = ["tests"]
 ignore = ["docs/*"]                   # changes that never need tests
 always-run = ["tests/test_smoke.py"]  # run whenever anything changes
+language = "python"                   # the only one so far
 
 [tool.impacta.llm]                    # optional, see docs/llm.md
 enabled = false

@@ -108,14 +108,39 @@ fastest to slowest, so a failure shows up as early as possible. With a time budg
 tests are ranked by risk: a recent failure, a new test, a changed line it runs (line
 evidence counts more than import evidence), with flaky tests counted less.
 
+## Languages
+
+Most of Impacta does not depend on Python: the map, the diff, how changed lines
+select tests, ordering, budgets, shards, CI, the MCP server and the model step.
+What does sits behind two classes in `impacta.languages`:
+
+- `Language` says which files are tests and which are source, how a file maps to
+  a module, how to run tests while recording the lines each one executes, and
+  which changes (dependency files, runner settings) affect every test.
+- `Analysis` is the static view of a project: its import graph and which modules
+  a test file loads. It may also offer finer analyses: following import-time
+  changes by name, narrowing an edited test file to the tests the edit reaches,
+  and finding the tests that use a changed helper.
+
+The finer analyses are optional. Without them a change falls back to the import
+graph: fewer tests skipped, none missed. Test ids keep one format in every
+language, `path/to/test_file::name`, so the map and the selection never need to
+know which language they hold.
+
+Python is the only language implemented (`languages/python.py`). The
+`language` setting chooses one; another language is added by implementing the
+required methods and registering it with `impacta.languages.register`.
+
 ## Code map
 
 | Module | Role |
 | --- | --- |
-| `coverage_plugin.py`, `coverage.py` | Run pytest with per-test contexts |
-| `store.py`, `status.py` | The SQLite map, its freshness |
+| `languages/` | What depends on the language; `languages/python.py` for Python |
+| `coverage_plugin.py`, `coverage.py` | Python: run pytest with per-test contexts |
+| `imports.py`, `graph.py`, `discovery.py`, `cache.py` | Python: the import graph |
+| `bindings.py`, `import_time.py`, `test_changes.py` | Python: following names |
+| `store.py`, `status.py`, `results.py` | The SQLite map, its freshness, run results |
 | `git.py` | Changed files and line ranges |
-| `imports.py`, `graph.py`, `discovery.py`, `cache.py` | The import graph |
 | `coverage_select.py`, `selectors.py`, `engine.py` | Selection |
 | `rules.py`, `noncode.py`, `references.py`, `llm/` | What the graph cannot see |
 | `ordering.py`, `budget.py`, `sharding.py` | Order, budgets, shards |

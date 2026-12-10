@@ -1,8 +1,8 @@
 from helpers import GitRepo, edit_line, sample_repo_with_map
 from impacta.config import load_config
-from impacta.coverage import TestResult
 from impacta.engine import select
 from impacta.ordering import FAILED, PASSED, UNKNOWN, order_tests, summarize
+from impacta.results import TestResult
 from impacta.select import SelectedTest
 
 RESULTS = {

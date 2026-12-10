@@ -11,11 +11,12 @@ from datetime import UTC, datetime
 from typing import Any
 
 from impacta.config import Config
-from impacta.coverage import CoverageRun, run_with_coverage, runs_whole_suite
 from impacta.engine import EngineSelection
 from impacta.git import code_state
+from impacta.languages import language_for
+from impacta.results import CoverageRun
 from impacta.savings import record_savings
-from impacta.store import CoverageMap, read_coverage_data
+from impacta.store import CoverageMap
 
 
 @dataclass
@@ -63,8 +64,8 @@ def run_selection(
     outcomes go into the run history used for ordering and flaky detection.
     """
     tests = [] if selection.needs_full_suite else selection.nodeids
-    result = run_with_coverage(
-        config, tests, python=python, pytest_args=pytest_args, timeout=timeout, cancel=cancel
+    result = language_for(config).run_with_coverage(
+        config, tests, runner=python, args=pytest_args, timeout=timeout, cancel=cancel
     )
     _record(config, selection, result, pytest_args)
     report = summarize_run(result, selection.needs_full_suite)
@@ -123,11 +124,15 @@ def _record(
     result: CoverageRun,
     pytest_args: Sequence[str] = (),
 ) -> None:
-    snapshot = read_coverage_data(result.data_file, config.root)
+    language = language_for(config)
+    snapshot = language.read_coverage(result, config)
     with CoverageMap.open(config) as store:
         if selection.needs_full_suite:
             store.replace_all(
-                snapshot, config.root, result.results, complete=runs_whole_suite(pytest_args)
+                snapshot,
+                config.root,
+                result.results,
+                complete=language.runs_whole_suite(pytest_args),
             )
             store.stamp(config.root)
         else:

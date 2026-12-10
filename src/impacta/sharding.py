@@ -5,8 +5,8 @@ from __future__ import annotations
 from collections.abc import Mapping, Sequence
 from statistics import median
 
-from impacta.coverage import TestResult
 from impacta.ordering import UNKNOWN, summarize
+from impacta.results import TestResult
 
 
 def shard(

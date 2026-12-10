@@ -18,6 +18,9 @@ version can change behaviour or configuration.
   (dependencies, Python version, entry points, build, pytest settings).
 - A source file no test imported while the map was built selects nothing; maps
   record whether they come from a run of the whole suite.
+- What depends on the language sits behind one interface, `impacta.languages`, with
+  Python as its first implementation, chosen by a new `language` setting. Selection
+  is unchanged.
 
 ### Fixed
 
