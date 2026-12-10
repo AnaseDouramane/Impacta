@@ -45,6 +45,10 @@ jobs:
         with:
           python-version: ${{ matrix.python-version }}
           enable-cache: true
+      - uses: actions/setup-go@v7  # for the Go support tests; not every runner has Go
+        with:
+          go-version: stable
+          cache: false
       - run: uv sync --locked --all-extras
       - run: uv run pytest --cov --cov-report=term
 
