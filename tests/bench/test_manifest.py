@@ -60,3 +60,21 @@ def test_timeout_defaults_and_validation(tmp_path: Path) -> None:
     path.write_text(f'[[repo]]\nname = "x"\nurl = "u"\nref = "{sha}"\ntimeout = 0\n')
     with pytest.raises(ManifestError, match="timeout"):
         load_manifest(path)
+
+
+def test_held_out_repositories_form_their_own_set(tmp_path: Path) -> None:
+    path = tmp_path / "manifest.toml"
+    sha = "a" * 40
+    path.write_text(
+        f'[[repo]]\nname = "seen"\nurl = "u"\nref = "{sha}"\n\n'
+        f'[[repo]]\nname = "unseen"\nurl = "u"\nref = "{sha}"\nheld-out = true\n'
+    )
+    specs = load_manifest(path)
+    assert [s.held_out for s in specs] == [False, True]
+    assert [s.name for s in select_specs(specs, None, "development")] == ["seen"]
+    assert [s.name for s in select_specs(specs, None, "held-out")] == ["unseen"]
+    assert select_specs(specs, None, "all") == specs
+    # A repository asked for by name is kept whatever the set.
+    assert [s.name for s in select_specs(specs, ["unseen"], "development")] == ["unseen"]
+    with pytest.raises(ManifestError, match="set"):
+        select_specs(specs, None, "test")
