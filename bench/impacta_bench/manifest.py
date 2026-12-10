@@ -28,6 +28,9 @@ class RepoSpec:
     python: str = "3.13"
     kind: str = "library"  # a library others import, or an application people run
     timeout: int = 900  # seconds for one run of the suite; mutants can loop forever
+    # Held out: never looked at while developing Impacta, only measured on, with the
+    # code frozen first. Results on these are the honest estimate for unseen projects.
+    held_out: bool = False
 
 
 def load_manifest(path: Path = MANIFEST_PATH) -> list[RepoSpec]:
@@ -47,6 +50,7 @@ def load_manifest(path: Path = MANIFEST_PATH) -> list[RepoSpec]:
                 python=str(entry.get("python", "3.13")),
                 kind=str(entry.get("kind", "library")),
                 timeout=int(entry.get("timeout", 900)),
+                held_out=bool(entry.get("held-out", False)),
             )
         except KeyError as exc:
             raise ManifestError(f"{path}: repository entry is missing {exc}") from exc
@@ -63,10 +67,23 @@ def load_manifest(path: Path = MANIFEST_PATH) -> list[RepoSpec]:
     return specs
 
 
-def select_specs(specs: list[RepoSpec], names: list[str] | None) -> list[RepoSpec]:
-    """Keep the requested repositories, in manifest order."""
+SETS = ("development", "held-out", "all")
+
+
+def select_specs(
+    specs: list[RepoSpec], names: list[str] | None, which: str = "all"
+) -> list[RepoSpec]:
+    """Keep the requested repositories, in manifest order.
+
+    Named repositories are kept whichever set they belong to; otherwise
+    ``which`` picks the development set, the held-out set or both.
+    """
+    if which not in SETS:
+        raise ManifestError(f"unknown set {which!r}: expected one of {', '.join(SETS)}")
     if not names:
-        return specs
+        if which == "all":
+            return specs
+        return [spec for spec in specs if spec.held_out == (which == "held-out")]
     unknown = set(names) - {spec.name for spec in specs}
     if unknown:
         raise ManifestError(f"unknown repositories: {', '.join(sorted(unknown))}")
