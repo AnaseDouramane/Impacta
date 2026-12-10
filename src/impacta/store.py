@@ -4,21 +4,19 @@ from __future__ import annotations
 
 import hashlib
 import sqlite3
-from collections import defaultdict
 from collections.abc import Mapping
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
 from types import TracebackType
 
-import coverage
 from coverage.numbits import numbits_to_nums, nums_to_numbits, register_sqlite_functions
 
 from impacta import __version__
 from impacta.config import Config
-from impacta.coverage import TestResult
 from impacta.git import GitError, run_git, working_tree_changes
 from impacta.log import event, get_logger
+from impacta.results import TestResult
 
 logger = get_logger("store")
 
@@ -162,27 +160,6 @@ class CoverageSnapshot:
         for per_file in self.by_test.values():
             files.update(per_file)
         return files
-
-
-def read_coverage_data(data_file: Path, root: Path) -> CoverageSnapshot:
-    """Read a coverage.py data file and group executed lines by test and file."""
-    data = coverage.CoverageData(basename=str(data_file))
-    data.read()
-    by_test: dict[str, dict[str, set[int]]] = defaultdict(dict)
-    import_time: dict[str, set[int]] = {}
-    root = root.resolve()
-    for measured in data.measured_files():
-        path = Path(measured).resolve()
-        if not path.is_relative_to(root):
-            continue
-        relative = path.relative_to(root).as_posix()
-        for line, contexts in data.contexts_by_lineno(measured).items():
-            for context in contexts:
-                if context:
-                    by_test[context].setdefault(relative, set()).add(line)
-                else:
-                    import_time.setdefault(relative, set()).add(line)
-    return CoverageSnapshot(by_test=dict(by_test), import_time=import_time)
 
 
 def file_sha(path: Path) -> str:

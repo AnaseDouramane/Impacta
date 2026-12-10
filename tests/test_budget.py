@@ -1,8 +1,8 @@
 from helpers import GitRepo, edit_line, sample_repo_with_map
 from impacta.budget import ALWAYS_RUN, apply_budget, risk
 from impacta.config import load_config
-from impacta.coverage import TestResult
 from impacta.engine import select
+from impacta.results import TestResult
 from impacta.select import SelectedTest
 
 RESULTS = {

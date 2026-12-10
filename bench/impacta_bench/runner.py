@@ -10,11 +10,12 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 from impacta.config import Config
-from impacta.coverage import TestResult, read_results, run_with_coverage
+from impacta.coverage import read_coverage_data, read_results, run_with_coverage
 from impacta.coverage_plugin import ENV_REPORT
 from impacta.git import changed_lines
 from impacta.llm.client import LLMClient
-from impacta.store import MAP_FILENAME, CoverageMap, read_coverage_data
+from impacta.results import TestResult
+from impacta.store import MAP_FILENAME, CoverageMap
 from impacta_bench.env import DISABLE_TOOLS, RepoEnv, checkout
 from impacta_bench.mutation import AnyMutant, Change, Mutant, choose, combine, find_mutants
 from impacta_bench.sampling import SampledCommit

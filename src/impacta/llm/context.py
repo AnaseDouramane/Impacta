@@ -2,15 +2,13 @@
 
 from __future__ import annotations
 
-import ast
 from collections.abc import Sequence
 from dataclasses import dataclass, field
 from pathlib import Path, PurePosixPath
 
 from impacta.config import Config
-from impacta.discovery import discover_test_files
 from impacta.git import GitError, run_git
-from impacta.references import python_files
+from impacta.languages import language_for
 
 MAX_DIFF_LINES = 60
 MAX_TESTS_PER_FILE = 15
@@ -27,27 +25,16 @@ class LLMContext:
 
 
 def list_test_functions(root: Path, config: Config) -> dict[str, list[str]]:
-    """Test file -> names of the test functions in it (``Class::method`` for classes)."""
+    """Test file -> names of the tests in it (``Class::method`` for classes)."""
+    language = language_for(config)
     inventory: dict[str, list[str]] = {}
-    for test_file in discover_test_files(root, config.test_paths):
+    for test_file in language.test_files(root, config.test_paths):
         try:
-            tree = ast.parse((root / test_file).read_text(encoding="utf-8"))
-        except (OSError, SyntaxError, UnicodeDecodeError):
+            source = (root / test_file).read_text(encoding="utf-8")
+        except (OSError, UnicodeDecodeError):
             inventory[str(test_file)] = []
             continue
-        names = []
-        for node in tree.body:
-            if isinstance(node, ast.FunctionDef | ast.AsyncFunctionDef):
-                if node.name.startswith("test"):
-                    names.append(node.name)
-            elif isinstance(node, ast.ClassDef) and node.name.startswith("Test"):
-                names += [
-                    f"{node.name}::{item.name}"
-                    for item in node.body
-                    if isinstance(item, ast.FunctionDef | ast.AsyncFunctionDef)
-                    and item.name.startswith("test")
-                ]
-        inventory[str(test_file)] = names
+        inventory[str(test_file)] = language.tests_in_file(source)
     return inventory
 
 
@@ -70,12 +57,13 @@ def change_excerpt(root: Path, path: str, base: str) -> str:
 
 
 def name_hints(root: Path, config: Config, path: str) -> list[str]:
-    """Python files mentioning the changed file's stem, e.g. ``currencies`` for currencies.yaml."""
+    """Code files mentioning the changed file's stem, e.g. ``currencies`` for currencies.yaml."""
     stem = PurePosixPath(path).stem
     if len(stem) < 4:
         return []
     hits = []
-    for file in python_files(root, (*config.source_paths, *config.test_paths)):
+    language = language_for(config)
+    for file in language.source_files(root, (*config.source_paths, *config.test_paths)):
         try:
             if stem in (root / file).read_text(encoding="utf-8"):
                 hits.append(str(file))

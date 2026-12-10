@@ -5,12 +5,9 @@ from __future__ import annotations
 from collections.abc import Iterable
 from dataclasses import dataclass, field
 
-from impacta.cache import ImportCache
 from impacta.config import Config
-from impacta.discovery import discover_modules
 from impacta.git import ChangedFile
-from impacta.graph import DependencyGraph, Parser
-from impacta.imports import parse_file
+from impacta.languages import Analysis, language_for
 from impacta.selectors import SelectionContext, StaticSelector
 
 
@@ -44,21 +41,16 @@ class Selection:
 def select_tests(
     config: Config,
     changes: Iterable[ChangedFile],
-    graph: DependencyGraph | None = None,
+    analysis: Analysis | None = None,
     *,
     use_cache: bool = True,
 ) -> Selection:
     """Choose the test files that depend, directly or not, on the changed files."""
-    cache = ImportCache(config.store_path / "imports.json") if use_cache else None
-    parse: Parser = cache.parse if cache is not None else parse_file
-    if graph is None:
-        graph = DependencyGraph.build(
-            config.root, discover_modules(config.root, config.source_paths), parse
-        )
-    context = SelectionContext(config=config, changes=list(changes), graph=graph, parse=parse)
+    if analysis is None:
+        analysis = language_for(config).analyze(config, cache=use_cache)
+    context = SelectionContext(config=config, changes=list(changes), analysis=analysis)
     result = StaticSelector().select(context)
-    if cache is not None:
-        cache.save()
+    analysis.save()
     return Selection(
         tests=[
             SelectedTest(path=nodeid, reasons=tuple(reasons))

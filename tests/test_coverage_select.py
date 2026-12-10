@@ -4,10 +4,10 @@ import pytest
 
 from helpers import copy_sample_project
 from impacta.config import load_config
-from impacta.coverage import run_with_coverage
+from impacta.coverage import read_coverage_data, run_with_coverage
 from impacta.coverage_select import function_spans, select_by_coverage
 from impacta.git import FileLineChanges
-from impacta.store import CoverageMap, read_coverage_data
+from impacta.store import CoverageMap
 
 
 @pytest.fixture(scope="module")

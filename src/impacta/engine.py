@@ -4,19 +4,10 @@ from __future__ import annotations
 
 from dataclasses import dataclass, field
 from fnmatch import fnmatch
-from pathlib import Path, PurePosixPath
+from pathlib import Path
 
-from impacta.bindings import Untraceable
 from impacta.budget import apply_budget
-from impacta.cache import ImportCache
 from impacta.config import Config
-from impacta.coverage import TestResult
-from impacta.discovery import (
-    discover_modules,
-    discover_test_files,
-    is_test_file,
-    module_for_path,
-)
 from impacta.git import (
     ChangedFile,
     FileLineChanges,
@@ -25,14 +16,14 @@ from impacta.git import (
     run_git,
     working_tree_changes,
 )
-from impacta.graph import DependencyGraph, Parser
-from impacta.import_time import ImportTimeTracer, helper_importers
+from impacta.languages import Analysis, Language, language_for
 from impacta.llm.client import LLMClient
 from impacta.llm.usage import Prices
 from impacta.noncode import runtime_changes
 from impacta.ordering import order_tests
-from impacta.references import find_references, python_files
-from impacta.rules import conftest_scopes, full_suite_reasons, is_in_scope, is_rule_file
+from impacta.references import find_references
+from impacta.results import TestResult
+from impacta.rules import is_in_scope
 from impacta.select import SelectedTest
 from impacta.selectors import (
     CoverageSelector,
@@ -41,8 +32,7 @@ from impacta.selectors import (
     StaticSelector,
 )
 from impacta.status import map_status
-from impacta.store import MAP_FILENAME, CoverageMap, file_sha
-from impacta.test_changes import changed_tests
+from impacta.store import MAP_FILENAME, CoverageMap
 
 
 @dataclass
@@ -128,8 +118,8 @@ def select(
     graph decides alone, at file level.
     """
     root = config.root
-    cache = ImportCache(config.store_path / "imports.json")
-    graph = DependencyGraph.build(root, discover_modules(root, config.source_paths), cache.parse)
+    language = language_for(config)
+    analysis = language.analyze(config)
     selection = EngineSelection(base=base)
     changes = _drop_ignored(working_tree_changes(root, base), config, selection)
 
@@ -137,7 +127,7 @@ def select(
     try:
         if store is None:
             static = StaticSelector().select(
-                SelectionContext(config=config, changes=changes, graph=graph, parse=cache.parse)
+                SelectionContext(config=config, changes=changes, analysis=analysis)
             )
             _merge(selection, static, coverage=None)
         else:
@@ -154,13 +144,15 @@ def select(
             context = SelectionContext(
                 config=config,
                 changes=changes,
-                graph=graph,
-                parse=cache.parse,
+                analysis=analysis,
                 line_changes=line_changes,
                 store=store,
             )
             coverage = CoverageSelector().select(context)
-            _trace_import_time(context, coverage)
+            traced = analysis.trace_fallbacks(store, line_changes, coverage.fallback_files)
+            for nodeid, reasons in traced.items():
+                for reason in reasons:
+                    coverage.add(nodeid, reason)
             in_diff = {c.old_path for c in line_changes} | {c.new_path for c in line_changes}
             needs_static = [
                 change
@@ -171,19 +163,20 @@ def select(
             static = StaticSelector().select(context)
             selection.fallback_files = dict(coverage.fallback_files)
             selection.never_imported = list(coverage.never_imported)
-            _explain_fallbacks(static, coverage.fallback_files, config)
-            _narrow_changed_test_files(static, line_changes, root, base)
+            _explain_fallbacks(static, coverage.fallback_files, config, language)
+            _narrow_changed_test_files(static, line_changes, analysis, base)
             _merge(selection, static, coverage=coverage)
     finally:
         if store is not None:
             store.close()
-        cache.save()
+        analysis.save()
     selection.changed_files = sorted({change.path for change in changes})
     selection.non_code_changes = runtime_changes(
-        [path for path in selection.unmapped_files if not is_rule_file(path)], config.test_paths
+        [path for path in selection.unmapped_files if not language.is_rule_file(path)],
+        config.test_paths,
     )
-    _trace_references(selection, config, graph, cache.parse)
-    _apply_rules(selection, changes, config)
+    _trace_references(selection, analysis)
+    _apply_rules(selection, changes, analysis)
     if selection.untraced_changes and not selection.needs_full_suite:
         if llm is not None:
             _ask_model(selection, config, base, llm, llm_prices)
@@ -211,30 +204,27 @@ def _history(config: Config) -> tuple[dict[str, TestResult], set[str]]:
         return store.test_results(), store.flaky_tests()
 
 
-def _trace_references(
-    selection: EngineSelection, config: Config, graph: DependencyGraph, parse: Parser
-) -> None:
+def _trace_references(selection: EngineSelection, analysis: Analysis) -> None:
     """Add the tests that reach code naming a changed data file, template or fixture."""
     if not selection.non_code_changes:
         return
-    searched = python_files(config.root, (*config.source_paths, *config.test_paths))
+    config = analysis.config
+    language = analysis.language
+    searched = language.source_files(config.root, (*config.source_paths, *config.test_paths))
     selection.references = find_references(config.root, selection.non_code_changes, searched)
     selected = {test.path: list(test.reasons) for test in selection.tests}
-    test_files = {str(path) for path in discover_test_files(config.root, config.test_paths)}
+    test_files = {str(path) for path in language.test_files(config.root, config.test_paths)}
     for changed, files in selection.references.items():
         for file in files:
             if file in test_files:
                 selected.setdefault(file, []).append(f"reads {changed}")
                 continue
-            module = module_for_path(file, config.source_paths, config.root)
+            module = language.module_for_path(file, config)
             if module is None:
                 continue
             static = StaticSelector().select(
                 SelectionContext(
-                    config=config,
-                    changes=[ChangedFile(file, "modified")],
-                    graph=graph,
-                    parse=parse,
+                    config=config, changes=[ChangedFile(file, "modified")], analysis=analysis
                 )
             )
             for nodeid in static.tests:
@@ -306,8 +296,12 @@ def _drop_ignored(
     return kept
 
 
-def _apply_rules(selection: EngineSelection, changes: list[ChangedFile], config: Config) -> None:
+def _apply_rules(
+    selection: EngineSelection, changes: list[ChangedFile], analysis: Analysis
+) -> None:
     """Widen the selection for changes the strategies cannot trace, and add always-run tests."""
+    config = analysis.config
+    language = analysis.language
 
     def contents(path: str) -> tuple[str | None, str | None]:
         try:
@@ -320,58 +314,28 @@ def _apply_rules(selection: EngineSelection, changes: list[ChangedFile], config:
             after = None
         return before, after
 
-    selection.full_suite_reasons.extend(full_suite_reasons(changes, contents))
+    selection.full_suite_reasons.extend(language.full_suite_reasons(changes, contents))
     selected = {test.path: list(test.reasons) for test in selection.tests}
     if changes or selection.tests:
         for nodeid in config.always_run:
             selected.setdefault(nodeid, []).append("always run (configured)")
-    scopes = conftest_scopes(changes)
-    _add_helper_importers(selected, changes, config, scopes)
-    for test_file in discover_test_files(config.root, config.test_paths):
+    scopes = language.scopes(changes)
+    importers, helper_scopes = analysis.helper_dependents(changes)
+    for importer, reason in importers.items():
+        selected.setdefault(importer, []).append(reason)
+    for directory, why in helper_scopes.items():
+        scopes.setdefault(directory, why)
+    for test_file in language.test_files(config.root, config.test_paths):
         path = str(test_file)
-        for directory, conftest in sorted(scopes.items()):
+        for directory, why in sorted(scopes.items()):
             if is_in_scope(path, directory):
                 kept = [n for n in selected if n.split("::", 1)[0] == path and n != path]
                 reasons = [r for n in kept for r in selected.pop(n)]
-                selected.setdefault(path, []).extend([*reasons, f"{conftest} changed"])
+                selected.setdefault(path, []).extend([*reasons, f"{why} changed"])
     selection.tests = [
         SelectedTest(path=nodeid, reasons=tuple(dict.fromkeys(why)))
         for nodeid, why in sorted(selected.items())
     ]
-
-
-def _add_helper_importers(
-    selected: dict[str, list[str]],
-    changes: list[ChangedFile],
-    config: Config,
-    scopes: dict[PurePosixPath, str],
-) -> None:
-    """Select the test files that import a changed test helper (``tests/base.py``)."""
-    test_dirs = [PurePosixPath(p) for p in config.test_paths]
-    helpers = {
-        PurePosixPath(change.path)
-        for change in changes
-        if change.path.endswith(".py")
-        and any(PurePosixPath(change.path).is_relative_to(d) for d in test_dirs)
-        and not is_test_file(PurePosixPath(change.path))
-        and PurePosixPath(change.path).name != "conftest.py"
-    }
-    if not helpers:
-        return
-
-    def read(path: str) -> str | None:
-        try:
-            return (config.root / path).read_text(encoding="utf-8")
-        except (OSError, UnicodeDecodeError):
-            return None
-
-    files = python_files(config.root, config.test_paths)
-    importers, conftest_dirs = helper_importers(files, read, helpers)
-    shown = ", ".join(sorted(str(h) for h in helpers))
-    for test_file in importers:
-        selected.setdefault(str(test_file), []).append(f"imports {shown}, which changed")
-    for directory in conftest_dirs:
-        scopes.setdefault(directory, f"{directory / 'conftest.py'} (imports {shown})")
 
 
 def _open_usable_map(config: Config) -> CoverageMap | None:
@@ -440,70 +404,11 @@ def _is_strict_ancestor(root: Path, older: str, newer: str) -> bool:
     return True
 
 
-IMPORT_TIME = "changes code that runs at import time"
-
-
-def _trace_import_time(context: SelectionContext, coverage: SelectorResult) -> None:
-    """Follow import-time changes by name instead of handing whole files to the import graph.
-
-    A file stays with the import graph when its change cannot be followed by
-    the names it binds; the reason says why.
-    """
-    pending = {p for p, why in coverage.fallback_files.items() if why.startswith(IMPORT_TIME)}
-    store = context.store
-    if not pending or store is None or store.commit is None:
-        return
-    config = context.config
-    root = config.root
-    hashes = store.file_hashes()
-    commit = store.commit
-
-    def read_current(path: str) -> str | None:
-        try:
-            return (root / path).read_text(encoding="utf-8")
-        except (OSError, UnicodeDecodeError):
-            return None
-
-    def read_source(path: str) -> str | None:
-        file = root / path
-        if file.is_file() and hashes.get(path) == file_sha(file):
-            return read_current(path)
-        try:
-            return run_git(root, "show", f"{commit}:{path}")
-        except GitError:
-            return None
-
-    tracer = ImportTimeTracer(
-        graph=context.graph,
-        store=store,
-        read_source=read_source,
-        read_current=read_current,
-        test_files=python_files(root, config.test_paths),
-    )
-    by_path = {c.old_path: c for c in context.line_changes if c.old_path}
-    for path in sorted(pending):
-        change = by_path.get(path)
-        module = module_for_path(path, config.source_paths, root)
-        old_source = read_source(path)
-        if change is None or module is None or old_source is None:
-            continue
-        new_source = read_current(change.new_path) if change.new_path else None
-        new = (new_source, set(change.new_lines)) if new_source is not None else None
-        try:
-            traced = tracer.trace(path, module, (old_source, set(change.old_lines)), new)
-        except Untraceable as exc:
-            coverage.fallback_files[path] += f"; not followed by name: {exc}"
-            continue
-        del coverage.fallback_files[path]
-        for nodeid, reasons in traced.tests.items():
-            for reason in reasons:
-                coverage.add(nodeid, reason)
-
-
 def _narrow_changed_test_files(
-    static: SelectorResult, line_changes: list[FileLineChanges], root: Path, base: str
+    static: SelectorResult, line_changes: list[FileLineChanges], analysis: Analysis, base: str
 ) -> None:
     """Run only the tests an edit reaches, in a test file selected just for being edited."""
+    root = analysis.config.root
     by_file = {c.new_path: c for c in line_changes if c.new_path and c.old_path}
     for nodeid, reasons in list(static.tests.items()):
         if reasons != ["test file changed"] or nodeid not in by_file:
@@ -517,7 +422,7 @@ def _narrow_changed_test_files(
             before = (run_git(root, "show", f"{base}:{change.old_path}"), set(change.old_lines))
         except GitError:
             before = None
-        narrowed = changed_tests(source, nodeid, change.new_lines, before)
+        narrowed = analysis.tests_reached(nodeid, source, set(change.new_lines), before)
         if narrowed is None:
             continue
         del static.tests[nodeid]
@@ -526,12 +431,12 @@ def _narrow_changed_test_files(
 
 
 def _explain_fallbacks(
-    static: SelectorResult, fallback_files: dict[str, str], config: Config
+    static: SelectorResult, fallback_files: dict[str, str], config: Config, language: Language
 ) -> None:
     """Say why a file was handled at file level instead of line level."""
     why_by_module: dict[str, str] = {}
     for path, why in fallback_files.items():
-        module = module_for_path(path, config.source_paths, config.root)
+        module = language.module_for_path(path, config)
         if module is not None:
             why_by_module[module] = why
     for reasons in static.tests.values():

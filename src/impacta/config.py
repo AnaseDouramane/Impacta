@@ -7,6 +7,8 @@ from dataclasses import dataclass, field, fields
 from pathlib import Path
 from typing import Any
 
+from impacta import languages
+
 PYPROJECT = "pyproject.toml"
 
 
@@ -38,6 +40,7 @@ class Config:
     ignore: tuple[str, ...] = ()
     always_run: tuple[str, ...] = ()
     store_dir: str = ".impacta"
+    language: str = "python"  # see impacta.languages
     llm: LLMSettings = field(default_factory=LLMSettings)
 
     @property
@@ -47,7 +50,7 @@ class Config:
 
 
 _LIST_KEYS = {"source_paths", "test_paths", "ignore", "always_run"}
-_STRING_KEYS = {"store_dir"}
+_STRING_KEYS = {"store_dir", "language"}
 _ALLOWED_KEYS = {f.name.replace("_", "-") for f in fields(Config) if f.name != "root"}
 _LLM_KEYS = {f.name.replace("_", "-"): f.name for f in fields(LLMSettings)}
 
@@ -101,6 +104,9 @@ def _parse_table(table: dict[str, Any], source: Path) -> dict[str, Any]:
             if not isinstance(value, str) or not value:
                 raise ConfigError(f"{source}: '{key}' must be a non-empty string")
             values[name] = value
+            if name == "language" and value not in languages.names():
+                known = ", ".join(languages.names())
+                raise ConfigError(f"{source}: unknown language {value!r}. Supported: {known}")
         elif name == "llm":
             values["llm"] = _parse_llm(value, source)
     return values

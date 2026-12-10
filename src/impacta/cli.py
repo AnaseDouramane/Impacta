@@ -14,19 +14,18 @@ import typer
 from rich.console import Console
 
 from impacta import __version__
-from impacta.cache import ImportCache
 from impacta.config import Config, ConfigError, load_config
-from impacta.coverage import CoverageRunError, run_with_coverage, runs_whole_suite
-from impacta.discovery import discover_modules, module_for_path
 from impacta.engine import EngineSelection
 from impacta.engine import select as select_affected
 from impacta.git import ChangedFile, GitError, code_state
 from impacta.graph import DependencyGraph
+from impacta.languages import language_for
 from impacta.log import configure_logging
+from impacta.results import CoverageRunError
 from impacta.runs import run_selection
 from impacta.select import select_tests
 from impacta.status import map_status
-from impacta.store import CoverageMap, read_coverage_data
+from impacta.store import CoverageMap
 
 app = typer.Typer(
     name="impacta",
@@ -92,16 +91,12 @@ def graph(
 ) -> None:
     """Show what a module imports, what depends on it and which tests reach it."""
     config = _load(project)
-    cache = ImportCache(config.store_path / "imports.json")
-    dependency_graph = DependencyGraph.build(
-        config.root, discover_modules(config.root, config.source_paths), cache.parse
-    )
-    cache.save()
+    analysis = language_for(config).analyze(config)
+    dependency_graph = analysis.graph
+    analysis.save()
     module = _resolve_target(target, config, dependency_graph)
     info = dependency_graph.modules[module]
-    selection = select_tests(
-        config, [ChangedFile(str(info.path), "modified")], graph=dependency_graph
-    )
+    selection = select_tests(config, [ChangedFile(str(info.path), "modified")], analysis=analysis)
     report = {
         "module": module,
         "path": str(info.path),
@@ -125,8 +120,8 @@ def _resolve_target(target: str, config: Config, dependency_graph: DependencyGra
             path = (Path.cwd() / path).resolve()
             if path.is_relative_to(config.root):
                 path = path.relative_to(config.root)
-        module = module_for_path(
-            PurePosixPath(path.as_posix()).as_posix(), config.source_paths, config.root
+        module = language_for(config).module_for_path(
+            PurePosixPath(path.as_posix()).as_posix(), config
         )
     if module is None or module not in dependency_graph.modules:
         hint = difflib.get_close_matches(target, list(dependency_graph.modules), n=3)
@@ -174,17 +169,18 @@ def map_build(
     config = _load(project)
     console = Console(highlight=False)
     started = time.perf_counter()
+    language = language_for(config)
     try:
-        run = run_with_coverage(config, python=python, pytest_args=ctx.args)
+        run = language.run_with_coverage(config, runner=python, args=ctx.args)
     except CoverageRunError as exc:
         console.print(f"[red]Could not run the tests.[/red]\n{exc}")
         raise typer.Exit(1) from exc
     with CoverageMap.open(config) as store:
         stats = store.replace_all(
-            read_coverage_data(run.data_file, config.root),
+            language.read_coverage(run, config),
             config.root,
             run.results,
-            complete=runs_whole_suite(ctx.args),
+            complete=language.runs_whole_suite(ctx.args),
         )
         store.stamp(config.root)
         store.record_run(code_state(config.root), run.results)

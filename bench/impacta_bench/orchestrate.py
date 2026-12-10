@@ -9,8 +9,8 @@ from dataclasses import asdict
 from pathlib import Path
 from typing import Any
 
-from impacta.coverage import CoverageRunError
 from impacta.llm.client import LLMClient, make_client
+from impacta.results import CoverageRunError
 from impacta_bench.baselines import filename_match, random_same_size, run_all
 from impacta_bench.env import RepoEnv, checkout, prepare
 from impacta_bench.fixes import fix_commits

@@ -4,11 +4,9 @@ import pytest
 
 from helpers import copy_sample_project
 from impacta.config import load_config
-from impacta.coverage import run_with_coverage
-from impacta.discovery import discover_modules
+from impacta.coverage import read_coverage_data, run_with_coverage
 from impacta.git import ChangedFile, FileLineChanges
-from impacta.graph import DependencyGraph
-from impacta.imports import parse_file
+from impacta.languages import language_for
 from impacta.selectors import (
     CoverageSelector,
     SelectionContext,
@@ -16,7 +14,7 @@ from impacta.selectors import (
     SelectorResult,
     StaticSelector,
 )
-from impacta.store import CoverageMap, read_coverage_data
+from impacta.store import CoverageMap
 
 
 @pytest.fixture(scope="module")
@@ -35,12 +33,10 @@ def _context(
     store: CoverageMap | None = None,
 ) -> SelectionContext:
     config = load_config(project)
-    graph = DependencyGraph.build(project, discover_modules(project, config.source_paths))
     return SelectionContext(
         config=config,
         changes=changes,
-        graph=graph,
-        parse=parse_file,
+        analysis=language_for(config).analyze(config, cache=False),
         line_changes=lines or [],
         store=store,
     )

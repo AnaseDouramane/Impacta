@@ -1,0 +1,236 @@
+"""Python with pytest: the language Impacta was built for."""
+
+from __future__ import annotations
+
+import ast
+import sys
+import threading
+from collections.abc import Iterable, Sequence
+from pathlib import Path, PurePosixPath
+
+from impacta import discovery, rules
+from impacta.bindings import Untraceable
+from impacta.cache import ImportCache
+from impacta.config import Config
+from impacta.coverage import read_coverage_data
+from impacta.coverage import run_with_coverage as run_pytest
+from impacta.coverage import runs_whole_suite as pytest_runs_whole_suite
+from impacta.git import ChangedFile, FileLineChanges, GitError, run_git
+from impacta.graph import DependencyGraph, Parser, resolve_import
+from impacta.import_time import ImportTimeTracer, helper_importers
+from impacta.imports import parse_file
+from impacta.languages import Analysis, ContentPair, Language
+from impacta.references import python_files
+from impacta.results import CoverageRun
+from impacta.store import CoverageMap, CoverageSnapshot, file_sha
+from impacta.test_changes import changed_tests
+
+# The reason the coverage map gives for a file whose change runs when it is imported.
+IMPORT_TIME = "changes code that runs at import time"
+CONFTEST = "conftest.py"
+
+
+class PythonLanguage(Language):
+    """Python modules, tested with pytest and measured with coverage.py."""
+
+    name = "python"
+
+    def source_files(self, root: Path, directories: Iterable[str]) -> list[PurePosixPath]:
+        return python_files(root, directories)
+
+    def test_files(self, root: Path, test_paths: Iterable[str]) -> list[PurePosixPath]:
+        return discovery.discover_test_files(root, test_paths)
+
+    def is_test_file(self, path: PurePosixPath) -> bool:
+        return discovery.is_test_file(path)
+
+    def module_for_path(self, path: str, config: Config) -> str | None:
+        return discovery.module_for_path(path, config.source_paths, config.root)
+
+    def is_source_file(self, path: str, config: Config) -> bool:
+        if PurePosixPath(path).name == CONFTEST:
+            return False
+        return super().is_source_file(path, config)
+
+    def tests_in_file(self, source: str) -> list[str]:
+        try:
+            tree = ast.parse(source)
+        except SyntaxError:
+            return []
+        names = []
+        for node in tree.body:
+            if isinstance(node, ast.FunctionDef | ast.AsyncFunctionDef):
+                if node.name.startswith("test"):
+                    names.append(node.name)
+            elif isinstance(node, ast.ClassDef) and node.name.startswith("Test"):
+                names += [
+                    f"{node.name}::{item.name}"
+                    for item in node.body
+                    if isinstance(item, ast.FunctionDef | ast.AsyncFunctionDef)
+                    and item.name.startswith("test")
+                ]
+        return names
+
+    def analyze(self, config: Config, *, cache: bool = True) -> PythonAnalysis:
+        return PythonAnalysis(self, config, cache=cache)
+
+    def run_with_coverage(
+        self,
+        config: Config,
+        tests: Sequence[str] = (),
+        *,
+        runner: str = sys.executable,
+        args: Sequence[str] = (),
+        timeout: float | None = None,
+        cancel: threading.Event | None = None,
+    ) -> CoverageRun:
+        return run_pytest(
+            config, tests, python=runner, pytest_args=args, timeout=timeout, cancel=cancel
+        )
+
+    def read_coverage(self, run: CoverageRun, config: Config) -> CoverageSnapshot:
+        return read_coverage_data(run.data_file, config.root)
+
+    def runs_whole_suite(self, args: Sequence[str]) -> bool:
+        return pytest_runs_whole_suite(args)
+
+    def is_rule_file(self, path: str) -> bool:
+        return rules.is_rule_file(path)
+
+    def full_suite_reasons(
+        self, changes: Iterable[ChangedFile], contents: ContentPair | None = None
+    ) -> list[str]:
+        return rules.full_suite_reasons(changes, contents)
+
+    def scopes(self, changes: Iterable[ChangedFile]) -> dict[PurePosixPath, str]:
+        return rules.conftest_scopes(changes)
+
+
+class PythonAnalysis(Analysis):
+    """The import graph from ``ast``, plus the analyses that follow Python names."""
+
+    def __init__(self, language: PythonLanguage, config: Config, *, cache: bool = True) -> None:
+        self.language = language
+        self.config = config
+        self._cache = ImportCache(config.store_path / "imports.json") if cache else None
+        self.parse: Parser = self._cache.parse if self._cache is not None else parse_file
+        self._graph: DependencyGraph | None = None
+
+    @property
+    def graph(self) -> DependencyGraph:
+        if self._graph is None:
+            root = self.config.root
+            modules = discovery.discover_modules(root, self.config.source_paths)
+            self._graph = DependencyGraph.build(root, modules, self.parse)
+        return self._graph
+
+    def reach_of_test_file(self, test_file: PurePosixPath) -> set[str]:
+        current = ".".join(test_file.with_suffix("").parts)
+        direct: set[str] = set()
+        for statement in self.parse(self.config.root / test_file):
+            direct |= resolve_import(statement, current, self.graph.modules)
+        return self.graph.reachable_from(direct)
+
+    def save(self) -> None:
+        if self._cache is not None:
+            self._cache.save()
+
+    def trace_fallbacks(
+        self, store: CoverageMap, line_changes: Sequence[FileLineChanges], fallback: dict[str, str]
+    ) -> dict[str, list[str]]:
+        """Follow import-time changes by the names they rebind, not by whole files.
+
+        A file stays with the import graph when its change cannot be followed
+        by name; the reason says why.
+        """
+        pending = {path for path, why in fallback.items() if why.startswith(IMPORT_TIME)}
+        if not pending or store.commit is None:
+            return {}
+        config = self.config
+        root = config.root
+        hashes = store.file_hashes()
+        commit = store.commit
+
+        def read_current(path: str) -> str | None:
+            try:
+                return (root / path).read_text(encoding="utf-8")
+            except (OSError, UnicodeDecodeError):
+                return None
+
+        def read_source(path: str) -> str | None:
+            file = root / path
+            if file.is_file() and hashes.get(path) == file_sha(file):
+                return read_current(path)
+            try:
+                return run_git(root, "show", f"{commit}:{path}")
+            except GitError:
+                return None
+
+        tracer = ImportTimeTracer(
+            graph=self.graph,
+            store=store,
+            read_source=read_source,
+            read_current=read_current,
+            test_files=python_files(root, config.test_paths),
+        )
+        by_path = {change.old_path: change for change in line_changes if change.old_path}
+        selected: dict[str, list[str]] = {}
+        for path in sorted(pending):
+            change = by_path.get(path)
+            module = self.language.module_for_path(path, config)
+            old_source = read_source(path)
+            if change is None or module is None or old_source is None:
+                continue
+            new_source = read_current(change.new_path) if change.new_path else None
+            new = (new_source, set(change.new_lines)) if new_source is not None else None
+            try:
+                traced = tracer.trace(path, module, (old_source, set(change.old_lines)), new)
+            except Untraceable as exc:
+                fallback[path] += f"; not followed by name: {exc}"
+                continue
+            del fallback[path]
+            for nodeid, reasons in traced.tests.items():
+                kept = selected.setdefault(nodeid, [])
+                kept.extend(reason for reason in reasons if reason not in kept)
+        return selected
+
+    def tests_reached(
+        self,
+        test_file: str,
+        source: str,
+        lines: set[int],
+        before: tuple[str, set[int]] | None,
+    ) -> list[str] | None:
+        return changed_tests(source, test_file, lines, before)
+
+    def helper_dependents(
+        self, changes: Sequence[ChangedFile]
+    ) -> tuple[dict[str, str], dict[PurePosixPath, str]]:
+        """Test files and ``conftest.py`` directories that import a changed test helper."""
+        test_dirs = [PurePosixPath(p) for p in self.config.test_paths]
+        helpers = {
+            PurePosixPath(change.path)
+            for change in changes
+            if change.path.endswith(".py")
+            and any(PurePosixPath(change.path).is_relative_to(d) for d in test_dirs)
+            and not discovery.is_test_file(PurePosixPath(change.path))
+            and PurePosixPath(change.path).name != CONFTEST
+        }
+        if not helpers:
+            return {}, {}
+        root = self.config.root
+
+        def read(path: str) -> str | None:
+            try:
+                return (root / path).read_text(encoding="utf-8")
+            except (OSError, UnicodeDecodeError):
+                return None
+
+        files = python_files(root, self.config.test_paths)
+        importers, conftest_dirs = helper_importers(files, read, helpers)
+        shown = ", ".join(sorted(str(h) for h in helpers))
+        test_files = {str(test_file): f"imports {shown}, which changed" for test_file in importers}
+        scopes = {
+            directory: f"{directory / CONFTEST} (imports {shown})" for directory in conftest_dirs
+        }
+        return test_files, scopes

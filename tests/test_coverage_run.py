@@ -6,11 +6,11 @@ import pytest
 
 from impacta.config import load_config
 from impacta.coverage import (
-    CoverageRunError,
     read_results,
     run_with_coverage,
     runs_whole_suite,
 )
+from impacta.results import CoverageRunError
 
 
 def _contexts_by_line(data_file: Path, source_file: Path) -> dict[int, list[str]]:

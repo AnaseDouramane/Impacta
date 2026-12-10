@@ -9,10 +9,10 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 from impacta.config import Config
-from impacta.coverage import CoverageRunError
-from impacta.discovery import discover_test_files
 from impacta.engine import EngineSelection, select
 from impacta.git import GitError, run_git
+from impacta.languages import language_for
+from impacta.results import CoverageRunError
 from impacta.runs import RunReport, run_selection
 from impacta.select import SelectedTest
 from impacta.sharding import shard
@@ -162,8 +162,8 @@ def _run_shard(
     config: Config, base: str, mode: str, pytest_args: Sequence[str], index: int, total: int
 ) -> CIResult:
     """Run one shard. A sharded run updates the map but never replaces it."""
+    files = [str(p) for p in language_for(config).test_files(config.root, config.test_paths)]
     if mode == "full":
-        files = [str(p) for p in discover_test_files(config.root, config.test_paths)]
         selection = EngineSelection(
             base=base, tests=[SelectedTest(f, ("full suite, sharded",)) for f in files]
         )
@@ -172,7 +172,6 @@ def _run_shard(
         selection = select(config, base=base)
         notes = []
         if selection.needs_full_suite:
-            files = [str(p) for p in discover_test_files(config.root, config.test_paths)]
             reasons = tuple(selection.full_suite_reasons)
             selection.tests = [SelectedTest(f, reasons) for f in files]
             selection.full_suite_reasons = []

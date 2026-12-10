@@ -19,8 +19,8 @@ from mcp.types import ToolAnnotations
 
 from impacta import __version__
 from impacta.config import Config, load_config
-from impacta.coverage import CoverageRunError
 from impacta.engine import EngineSelection, select
+from impacta.results import CoverageRunError
 from impacta.runs import load_last_run, run_selection
 from impacta.status import map_status
 from impacta.store import MAP_FILENAME, CoverageMap

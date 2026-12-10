@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from collections.abc import Mapping, Sequence
 
-from impacta.coverage import TestResult
+from impacta.results import TestResult
 from impacta.select import SelectedTest
 
 FAILED, UNKNOWN, PASSED = 0, 1, 2

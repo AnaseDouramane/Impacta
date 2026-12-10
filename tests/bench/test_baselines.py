@@ -1,4 +1,4 @@
-from impacta.coverage import TestResult
+from impacta.results import TestResult
 from impacta_bench.baselines import filename_match, random_same_size, run_all
 from impacta_bench.env import RepoEnv
 from impacta_bench.runner import GroundTruth, SuiteRun, commit_mutants, ground_truth

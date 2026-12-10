@@ -5,7 +5,7 @@ import pytest
 
 from helpers import GitRepo, copy_sample_project
 from impacta.config import load_config
-from impacta.coverage import run_with_coverage
+from impacta.coverage import read_coverage_data, run_with_coverage
 from impacta.coverage_select import select_by_coverage
 from impacta.git import FileLineChanges
 from impacta.store import (
@@ -15,7 +15,6 @@ from impacta.store import (
     CoverageSnapshot,
     StoreError,
     file_sha,
-    read_coverage_data,
 )
 
 

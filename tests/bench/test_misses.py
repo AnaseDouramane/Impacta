@@ -2,8 +2,8 @@ from pathlib import Path
 
 from helpers import copy_sample_project
 from impacta.config import load_config
-from impacta.coverage import run_with_coverage
-from impacta.store import CoverageMap, read_coverage_data
+from impacta.coverage import read_coverage_data, run_with_coverage
+from impacta.store import CoverageMap
 from impacta_bench.misses import CATEGORIES, diagnose, miss_table
 from impacta_bench.report import miss_section
 
