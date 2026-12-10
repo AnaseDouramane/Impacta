@@ -34,6 +34,11 @@ version can change behaviour or configuration.
   mutants that change two or three lines at once; results broken down by kind of
   project and size of change.
 - pytest-testmon and pytest-picked measured on the same commits and bugs.
+- Held-out validation on seven more projects, run once with the code frozen: real
+  bug fixes undone as well as injected bugs, confidence intervals, and the time to
+  the first failing test.
+- A change that broke a test file's import was counted as undetected, and made
+  the other tools look as if they selected nothing; both are fixed.
 
 ## [0.1.0] - 2026-12-06
 

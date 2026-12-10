@@ -48,36 +48,60 @@ locally, before the code is pushed.
 
 ## Results
 
-On 56 real commits from seven open source projects, with 141 injected bugs that the
-full test suite detects. Five are libraries
+**On projects it was never tuned on.** Seven held-out projects, measured once with
+the code frozen: [jinja](https://github.com/pallets/jinja),
+[cachetools](https://github.com/tkem/cachetools),
+[boltons](https://github.com/mahmoud/boltons), [rich](https://github.com/Textualize/rich),
+[yamllint](https://github.com/adrienverge/yamllint),
+[csvkit](https://github.com/wireservice/csvkit) and
+[cookiecutter](https://github.com/cookiecutter/cookiecutter). 146 bugs that the full
+suite detects: 104 injected into real commits, and 42 real bug fixes undone, each
+brought back into a project whose tests were written to catch it.
+
+| Strategy | Bugs caught | Tests run (mean) | Tests run (median) |
+| --- | ---: | ---: | ---: |
+| **Impacta** | **146/146 (100%)** | **27.1%** | **10.4%** |
+| [pytest-testmon](https://github.com/tarpas/pytest-testmon) | 138/146 (94.5%) | 29.3% | 14.7% |
+| [pytest-picked](https://github.com/anapaulagomes/pytest-picked) | 63/146 (43.2%) | 4.4% | 0.0% |
+| Random tests, same number as Impacta | 72/146 (49.3%) | 27.1% | 10.4% |
+| Test files named after the changed module | 103/146 (70.5%) | 7.2% | 4.8% |
+| Import graph only | 142/146 (97.3%) | 55.3% | 37.8% |
+
+No miss in 146 means a miss rate below 2.6% with 95% confidence, not zero. testmon's
+eight misses are all on jinja, where it fails with an error of its own; on the other
+six projects both tools catch all 138 bugs, and Impacta runs fewer tests on 98 of
+them, more on 18 (mean 27.7% against 31.0%). The gap is widest on real fixes: 14.7%
+of the suite against 28.1%. Impacta also orders what it selects (recent failures,
+new tests, then the fastest), so the first failing test arrives after a median 0.2%
+of the full suite's time, against 38% when running everything in pytest's order. The
+[validation page](docs/validation.md) has the method and the
+[held-out report](bench/results-heldout/REPORT.md) every number.
+
+**On the projects used to develop it.** 56 commits from seven other projects
 ([click](https://github.com/pallets/click),
 [humanize](https://github.com/python-humanize/humanize),
 [marshmallow](https://github.com/marshmallow-code/marshmallow),
 [more-itertools](https://github.com/more-itertools/more-itertools),
-[flask](https://github.com/pallets/flask)) and two are applications that keep their
-state in SQLite ([sqlite-utils](https://github.com/simonw/sqlite-utils),
-[llm](https://github.com/simonw/llm)). 32 of the bugs change two or three lines at
-once, four of them across files.
+[flask](https://github.com/pallets/flask),
+[sqlite-utils](https://github.com/simonw/sqlite-utils),
+[llm](https://github.com/simonw/llm)), 141 injected bugs. Impacta's rules were
+improved by studying its misses here, so these numbers are optimistic.
 
 | Strategy | Bugs caught | Tests run (mean) | Tests run (median) |
 | --- | ---: | ---: | ---: |
 | **Impacta** | **141/141 (100%)** | **26.1%** | **8.3%** |
-| [pytest-testmon](https://github.com/tarpas/pytest-testmon) | 140/141 (99.3%) | 50.0% | 51.4% |
-| [pytest-picked](https://github.com/anapaulagomes/pytest-picked) | 122/141 (86.5%) | 24.3% | 13.3% |
+| pytest-testmon | 140/141 (99.3%) | 50.0% | 51.4% |
+| pytest-picked | 122/141 (86.5%) | 24.3% | 13.3% |
 | Random tests, same number as Impacta | 73/141 (51.8%) | 26.1% | 8.3% |
-| Test files named after the changed module | 91/141 (64.5%) | 27.6% | 17.6% |
-| Import graph only | 141/141 (100%) | 91.3% | 100% |
 
-![Bugs caught against tests run, per strategy](bench/results/tradeoff.png)
+![Bugs caught against tests run, per strategy](bench/results-heldout/tradeoff.png)
 
-Impacta caught every bug while running about a quarter of the suite on average, and
-under a tenth on a typical change. Picking the same number of tests at random misses
-half of the bugs, so the selection is informed, not just small. pytest-testmon, the
-closest existing tool, ran twice as many tests and missed one bug
-([comparison](https://anasedouramane.github.io/Impacta/comparison/)). The savings
-still depend on the project: from 1% of the tests on more-itertools to 56% on
-marshmallow, whose test helpers build schemas from most of the library. The [method](bench/README.md), the
-[full report](bench/results/REPORT.md) and the raw results are in [`bench/`](bench).
+Picking the same number of tests at random misses half of the bugs, so the selection
+is informed, not just small. testmon's lead in tests run shrinks from half the suite
+on the development projects to a few points on the held-out ones: part of the
+earlier gap came from those projects, not from Impacta. The savings depend on the
+project: from 1% of the tests on more-itertools to 49% on yamllint. The [method](bench/README.md) and the raw
+results are in [`bench/`](bench).
 
 ## Usage
 
