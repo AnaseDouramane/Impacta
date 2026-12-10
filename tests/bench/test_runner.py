@@ -1,4 +1,5 @@
 from dataclasses import replace
+from pathlib import Path
 
 from impacta.store import CoverageMap
 from impacta_bench.env import RepoEnv, checkout
@@ -166,3 +167,40 @@ def test_a_same_size_mutant_right_after_a_run_is_not_hidden_by_bytecode(
     assert len(mutant.replacement) == len(mutant.original)
     truth = ground_truth(tiny_env, commit, mutant, baseline_failures=set())
     assert truth.status == "killed"
+
+
+def test_first_failure_follows_the_selection_order() -> None:
+    from impacta_bench.runner import first_failure
+
+    durations = {"tests/a.py::t1": 1.0, "tests/a.py::t2": 2.0, "tests/b.py::t3": 4.0}
+    killers = {"tests/a.py::t2"}
+    assert first_failure(["tests/a.py"], durations, killers) == 3.0
+    assert first_failure(["tests/a.py::t2", "tests/a.py"], durations, killers) == 2.0
+    assert first_failure(["tests/b.py", "tests/a.py::t2"], durations, killers) == 6.0
+    assert first_failure(["tests/b.py"], durations, killers) is None
+
+
+def test_a_test_file_that_no_longer_imports_counts_as_failing(tiny_env: RepoEnv) -> None:
+    (commit,) = sample_commits(tiny_env.root, tiny_env.spec, 5)
+    baseline = run_suite(tiny_env)
+    mutants = commit_mutants(tiny_env, commit, count=10, seed=0)
+    arithmetic = next(m for m in mutants if m.operator == "arithmetic")
+    # Break the other test file's import as well, as a change removing a name would.
+    checks = tiny_env.root / "tests" / "test_checks.py"
+
+    class Breaking:
+        id = "breaking"
+        paths = (arithmetic.path,)
+
+        def apply_to(self, root: Path) -> None:
+            arithmetic.apply_to(root)
+            checks.write_text("from calc.ops import missing\n", encoding="utf-8")
+
+    truth = ground_truth(tiny_env, commit, Breaking(), set(), baseline=baseline)  # type: ignore[arg-type]
+    assert truth.killers == {
+        "tests/test_add.py::test_add",
+        "tests/test_checks.py::test_positive",
+        "tests/test_checks.py::test_clamp",
+    }
+    # The tests that could not run still count towards the suite's size.
+    assert evaluate("x", ["tests/test_add.py"], False, truth).total_tests == 3

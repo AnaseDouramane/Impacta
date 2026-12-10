@@ -95,7 +95,7 @@ def _collected(
     # 5 means nothing was selected, which is a valid answer.
     if result.returncode not in (0, 5):
         return _failed(name, truth, _tail(result))
-    selected = parse_collected(result.stdout, truth.suite.results)
+    selected = parse_collected(result.stdout, truth.durations())
     outcome = evaluate(name, selected, False, truth, seconds)
     return outcome
 

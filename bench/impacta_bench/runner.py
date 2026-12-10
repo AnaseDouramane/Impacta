@@ -94,6 +94,8 @@ def run_suite(env: RepoEnv) -> SuiteRun:
             "impacta.coverage_plugin",
             "-p",
             "no:cacheprovider",
+            # A change that breaks one test file must not stop the others from running.
+            "--continue-on-collection-errors",
             f"--rootdir={env.root}",
             *DISABLE_TOOLS,
             *env.spec.pytest_args,
@@ -148,22 +150,45 @@ class GroundTruth:
     status: str  # "killed", "survived" or "timeout"
     killers: set[str]
     suite: SuiteRun
+    baseline: SuiteRun | None = None  # the suite without the change, when known
+
+    def durations(self) -> dict[str, float]:
+        """Every test of the suite and how long it takes.
+
+        Tests that could not run with the change (their file no longer
+        imports) keep their duration from the baseline.
+        """
+        before = self.baseline.results if self.baseline else {}
+        durations = {nodeid: result.duration for nodeid, result in before.items()}
+        durations.update((n, r.duration) for n, r in self.suite.results.items())
+        return durations
 
 
 def ground_truth(
-    env: RepoEnv, commit: SampledCommit, mutant: AnyMutant, baseline_failures: set[str]
+    env: RepoEnv,
+    commit: SampledCommit,
+    mutant: AnyMutant,
+    baseline_failures: set[str],
+    *,
+    baseline: SuiteRun | None = None,
 ) -> GroundTruth:
     """Apply the mutant on top of the commit and run the full suite.
 
     Tests that already fail without the mutant are not counted as killers.
+    Given the ``baseline`` run, a test that passed there and no longer runs
+    counts as a killer: its file failed to import, which running it shows.
     """
     checkout(env.root, commit.sha)
     mutant.apply_to(env.root)
     suite = run_suite(env)
     if suite.timed_out:
-        return GroundTruth("timeout", set(), suite)
-    killers = suite.failing - baseline_failures
-    return GroundTruth("killed" if killers else "survived", killers, suite)
+        return GroundTruth("timeout", set(), suite, baseline)
+    failing = set(suite.failing)
+    if baseline is not None:
+        passed = {n for n, r in baseline.results.items() if r.outcome == "passed"}
+        failing |= passed - set(suite.results)
+    killers = failing - baseline_failures
+    return GroundTruth("killed" if killers else "survived", killers, suite, baseline)
 
 
 @dataclass
@@ -180,6 +205,7 @@ class SelectionOutcome:
     total_seconds: float = 0.0
     selected: list[str] = field(default_factory=list)
     fallback_files: dict[str, str] = field(default_factory=dict)
+    first_failure_seconds: float | None = None  # testing time until a killer has run
     error: str = ""  # set when the strategy could not select at all
 
 
@@ -195,25 +221,52 @@ def covers(selected: str, nodeid: str) -> bool:
 def evaluate(
     name: str, selected: list[str], full_suite: bool, truth: GroundTruth, seconds: float = 0.0
 ) -> SelectionOutcome:
-    """Score a selection against the ground truth of a mutant."""
-    all_tests = list(truth.suite.results)
+    """Score a selection against the ground truth of a mutant.
+
+    ``selected`` is in the order the strategy would run it; the time to the
+    first failure assumes that order, and the suite's own order within each
+    selected file or test.
+    """
+    durations = truth.durations()
+    all_tests = list(durations)
     if full_suite:
         chosen = all_tests
     else:
         chosen = [n for n in all_tests if any(covers(s, n) for s in selected)]
     caught = full_suite or any(any(covers(s, k) for s in selected) for k in truth.killers)
-    results = truth.suite.results
     return SelectionOutcome(
         strategy=name,
         caught=caught,
         selected_tests=len(chosen),
         full_suite=full_suite,
         seconds=seconds,
-        selected_seconds=sum(results[n].duration for n in chosen),
+        selected_seconds=sum(durations[n] for n in chosen),
         total_tests=len(all_tests),
-        total_seconds=sum(r.duration for r in results.values()),
+        total_seconds=sum(durations.values()),
         selected=sorted(selected),
+        first_failure_seconds=first_failure(
+            all_tests if full_suite else selected, durations, truth.killers
+        ),
     )
+
+
+def first_failure(order: list[str], durations: dict[str, float], killers: set[str]) -> float | None:
+    """Seconds of testing before the first failing test finishes, or None if none fails.
+
+    Each entry of ``order`` is a test or a whole file; a file runs its tests
+    in the suite's order. A test listed twice runs once.
+    """
+    elapsed = 0.0
+    seen: set[str] = set()
+    for entry in order:
+        for nodeid in durations:
+            if nodeid in seen or not covers(entry, nodeid):
+                continue
+            seen.add(nodeid)
+            elapsed += durations[nodeid]
+            if nodeid in killers:
+                return elapsed
+    return None
 
 
 def impacta_selection(
