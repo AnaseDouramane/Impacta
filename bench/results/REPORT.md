@@ -1,6 +1,9 @@
 # Impacta benchmark results
 
-Generated 2026-12-08T20:56:57+00:00 with Impacta 0.1.0 on Python 3.13.18.
+Generated 2026-12-10T11:17:50+00:00 with Impacta 0.1.0 on Python 3.13.18, code at `ef01336c42a5`.
+
+**Development set.** Impacta's rules were improved by studying misses on these
+projects, so these numbers are optimistic; see the held-out results.
 
 56 real commits from 8 repositories, 165 injected bugs, 141 of which the full test suite detects (24 survived, 0 timed out). Only the detected bugs count: a selection cannot miss a bug no test catches.
 
@@ -17,6 +20,24 @@ Generated 2026-12-08T20:56:57+00:00 with Impacta 0.1.0 on Python 3.13.18.
 | Run everything | 141/141 (100.0%) | 100.0% | 100.0% | 100.0% | 100.0% |
 
 ![tradeoff](tradeoff.png)
+
+## How sure these numbers are
+
+The miss rate interval is a Wilson 95% interval: with no misses, its upper end
+is the highest miss rate still consistent with the data. The tests run interval
+resamples whole commits, since bugs on one commit share a coverage map. Time to
+first failure is the testing time until a failing test has run, as a share of
+the full suite's time, in the order each strategy runs its tests.
+
+| Strategy | Bugs missed | Miss rate, 95% interval | Tests run (mean), 95% interval | Time to first failure (median) |
+| --- | ---: | ---: | ---: | ---: |
+| Impacta | 0 | 0.0% to 2.7% | 26.1% (17.6% to 35.7%) | - |
+| Impacta, imports only | 0 | 0.0% to 2.7% | 91.3% (84.5% to 97.3%) | - |
+| pytest-testmon | 1 | 0.1% to 3.9% | 50.0% (41.2% to 58.5%) | - |
+| pytest-picked | 19 | 8.8% to 20.1% | 24.3% (16.4% to 32.9%) | - |
+| Filename match | 50 | 28.0% to 43.6% | 27.6% (19.4% to 37.1%) | - |
+| Random, same size as Impacta | 68 | 40.1% to 56.4% | 26.1% (17.2% to 36.3%) | - |
+| Run everything | 0 | 0.0% to 2.7% | 100.0% (100.0% to 100.0%) | - |
 
 ## Compared with other tools
 
