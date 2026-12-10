@@ -59,3 +59,47 @@ def test_summary_per_strategy() -> None:
 
 def test_empty_input() -> None:
     assert summarize([]) == []
+
+
+def test_wilson_interval() -> None:
+    from impacta_bench.metrics import wilson
+
+    low, high = wilson(0, 141)
+    assert low == 0.0
+    # Close to the rule of three (3/n) for no events.
+    assert high == pytest.approx(0.0265, abs=0.001)
+    low, high = wilson(5, 10)
+    assert low < 0.5 < high
+    assert wilson(0, 0) == (0.0, 1.0)
+
+
+def test_cluster_bootstrap_draws_whole_commits() -> None:
+    from impacta_bench.metrics import cluster_bootstrap
+
+    assert cluster_bootstrap([]) == (0.0, 0.0)
+    assert cluster_bootstrap([[0.2, 0.2], [0.2]]) == pytest.approx((0.2, 0.2))
+    low, high = cluster_bootstrap([[0.0] * 10, [1.0] * 10], seed="x")
+    # Two commits: the mean is all or nothing, so the interval spans both.
+    assert low == 0.0
+    assert high == 1.0
+
+
+def test_intervals_and_first_failure_in_the_summary() -> None:
+    records = [
+        {
+            "status": "killed",
+            "repo": "r",
+            "commit": "c1",
+            "selections": [{**_outcome("impacta", True, 10, 1.0), "first_failure_seconds": 0.5}],
+        },
+        {
+            "status": "killed",
+            "repo": "r",
+            "commit": "c2",
+            "selections": [{**_outcome("impacta", True, 30, 3.0), "first_failure_seconds": 1.5}],
+        },
+    ]
+    (impacta,) = summarize(records)
+    assert impacta.miss_rate_ci[0] == 0.0
+    assert 0.1 <= impacta.mean_selection_ci[0] <= impacta.mean_selection_ci[1] <= 0.3
+    assert impacta.median_first_failure_ratio == pytest.approx(0.1)
