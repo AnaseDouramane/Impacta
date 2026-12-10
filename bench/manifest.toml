@@ -148,7 +148,8 @@ url = "https://github.com/Textualize/rich.git"
 ref = "3a109ccdffe5b2d0e30684a304fbd388e99ce57b"
 source-paths = ["rich"]
 test-paths = ["tests"]
-install = ["pytest", "attrs"]
+# Older commits import typing_extensions and commonmark, which rich no longer needs.
+install = ["pytest", "attrs", "typing_extensions", "commonmark"]
 
 [[repo]]
 name = "yamllint"
