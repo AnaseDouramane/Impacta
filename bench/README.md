@@ -65,6 +65,30 @@ strategy.
 - **Test time**: summed durations of the selected tests over the whole suite's, averaged per mutant.
 - **Full suite**: how often the strategy fell back to running everything.
 
+- **Time to first failure**: testing time until a failing test has run, in the order the
+  strategy runs its tests, over the whole suite's time; the median over caught bugs.
+- **Intervals**: a 95% Wilson interval for the miss rate, and a 95% bootstrap interval for
+  the mean share of tests run that resamples whole commits.
+
+A test that passed before the change and no longer runs, because its file stopped
+importing, counts as failing: running it would show the error.
+
+### Real fixes, undone
+
+With `--fixes N`, up to N commits per repository whose subject says they fix
+something (*fix*, *bug*, *regression*, *crash*, *broken*, *incorrect*, *wrong*) and
+that change both source files and tests are replayed backwards: the map is recorded
+at the fix, the fixed source files are put back as they were before it, and the
+fix's tests stay. The tests that then fail are the ground truth. Mutants are bugs the
+benchmark invents; these are bugs someone wrote, with a test written for them.
+
+### Held-out repositories
+
+Repositories marked `held-out = true` in the manifest were never used to improve
+Impacta. `run` leaves them out unless asked with `--set held-out`, and they are run
+with Impacta's code frozen, into their own results directory. The summary records
+the commit of Impacta that produced it. See [the validation page](../docs/validation.md).
+
 ### Why a selection misses
 
 `analyze` rebuilds the parent's coverage map for each miss and puts it in one of
@@ -81,12 +105,16 @@ these categories:
 ## Limits
 
 - Mutants are a proxy for real bugs. They are small, single-line and syntactically
-  valid, which matches many agent mistakes but not design errors.
+  valid, which matches many agent mistakes but not design errors. Undone fixes are
+  real bugs, but only those a later commit fixed together with a test, and the
+  subject filter takes some commits that fix typos or tests rather than bugs; when
+  undoing one makes no test fail, it counts as undetected.
 - Durations come from one machine and include noise; ratios are more stable than seconds.
 - Old commits are tested with today's versions of pytest and other test dependencies.
   Commits whose suite no longer runs are skipped and listed in the results.
-- Eight repositories: six libraries and two applications, both command line tools
-  that keep their state in SQLite. Web applications backed by a database server,
+- Eight development repositories (six libraries, two applications that keep their
+  state in SQLite) and seven held-out ones (four libraries, three command line
+  applications). Web applications backed by a database server,
   network calls and suites that take many minutes are not covered: on the machine
   the results come from, a suite of ten minutes made the run impractical.
 - Each repository is labelled `library` or `application` in the manifest; the
@@ -111,6 +139,14 @@ Repositories and virtual environments are created under `~/.cache/impacta-bench/
 to `bench/results/`: one JSON line per mutant in `<repo>.jsonl`, the aggregate in
 `summary.json`, and the readable report in [`REPORT.md`](results/REPORT.md).
 An interrupted `run` resumes where it stopped.
+
+The held-out validation, with Impacta's code frozen first:
+
+```bash
+uv run python bench/run_benchmark.py --results-dir bench/results-heldout run \
+    --set held-out --commits 8 --mutants 3 --multi 1 --fixes 8 --jobs 4
+uv run python bench/run_benchmark.py --results-dir bench/results-heldout report
+```
 
 To add a repository, append an entry to `manifest.toml` with its URL, a full commit
 sha, its source and test paths, the packages its tests need, its `kind`, and a
