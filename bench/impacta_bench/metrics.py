@@ -32,6 +32,7 @@ class StrategySummary:
     # Testing time until the first failing test, as a share of the full suite's
     # time, over the bugs the strategy caught.
     median_first_failure_ratio: float | None = None
+    errors: int = 0  # bugs for which the strategy could not select at all
 
     @property
     def missed(self) -> int:
@@ -82,6 +83,7 @@ def summarize(records: Iterable[dict[str, Any]]) -> list[StrategySummary]:
                 miss_rate_ci=wilson(len(outcomes) - caught, len(outcomes)),
                 mean_selection_ci=cluster_bootstrap(list(grouped.values()), seed=strategy),
                 median_first_failure_ratio=median(first) if first else None,
+                errors=sum(1 for o in outcomes if o.get("error")),
             )
         )
     return sorted(summaries, key=lambda s: s.strategy)

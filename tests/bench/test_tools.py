@@ -1,4 +1,5 @@
 from dataclasses import replace
+from pathlib import Path
 
 from impacta_bench.env import RepoEnv, checkout
 from impacta_bench.mutation import find_mutants
@@ -100,3 +101,47 @@ def test_picked_works_when_warnings_are_errors(tiny_env: RepoEnv) -> None:
     truth = ground_truth(tiny_env, commit, find_mutants(source, "src/calc/ops.py", {2})[0], set())
     strict = replace(tiny_env, spec=replace(tiny_env.spec, pytest_args=("-W", "error")))
     assert not select_with_picked(strict, commit, truth).error
+
+
+def test_collection_errors() -> None:
+    from impacta_bench.tools import collection_errors
+
+    output = (
+        "tests/test_ok.py::test_b\n\n"
+        "=========================== short test summary info ============================\n"
+        "ERROR tests/test_bad.py\n"
+        "ERROR tests/test_worse.py - ModuleNotFoundError: No module named 'x'\n"
+        "1 test collected, 2 errors in 0.02s\n"
+    )
+    assert collection_errors(output) == ["tests/test_bad.py", "tests/test_worse.py"]
+
+
+def test_a_test_file_that_breaks_counts_as_run_by_the_tool(tiny_env: RepoEnv) -> None:
+    (commit,) = sample_commits(tiny_env.root, tiny_env.spec, 5)
+    checkout(tiny_env.root, commit.parent)
+    build = build_testmon(tiny_env)
+    checkout(tiny_env.root, commit.sha)
+    baseline = run_suite(tiny_env)
+
+    class Breaking:
+        @property
+        def id(self) -> str:
+            return "breaking"
+
+        @property
+        def paths(self) -> tuple[str, ...]:
+            return ("src/calc/ops.py",)
+
+        def apply_to(self, root: Path) -> None:
+            ops = root / "src" / "calc" / "ops.py"
+            source = ops.read_text(encoding="utf-8")
+            ops.write_text(source.replace("def clamp(", "def clamped("), encoding="utf-8")
+
+    truth = ground_truth(tiny_env, commit, Breaking(), baseline.failing, baseline=baseline)
+    assert truth.killers == {
+        "tests/test_checks.py::test_positive",
+        "tests/test_checks.py::test_clamp",
+    }
+    outcome = select_with_testmon(tiny_env, build, truth)
+    assert not outcome.error
+    assert outcome.caught

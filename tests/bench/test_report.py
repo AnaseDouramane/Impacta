@@ -126,3 +126,13 @@ def test_held_out_report_shows_intervals_and_real_fixes() -> None:
     assert "code at `0123456789ab`" in text
     assert "| Impacta | 0 | 0.0% to 27.8% | 12.0% (8.0% to 17.0%) | 3.0% |" in text
     assert "| real fix undone |" in text
+
+
+def test_a_tool_that_could_not_run_is_shown_as_such() -> None:
+    strategies = [
+        _strategy("impacta", 1.0, 0.1),
+        {**_strategy("testmon", 0.0, 0.0), "errors": 10},
+        _strategy("picked", 0.5, 0.05),
+    ]
+    table = tools_table({"jinja": {**SECTION, "strategies": strategies}})
+    assert "| jinja | 10/10 | 10.0% | could not run | - | 5/10 | 5.0% |" in table
