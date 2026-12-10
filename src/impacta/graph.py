@@ -46,6 +46,18 @@ class DependencyGraph:
         graph.dependents = _reverse(graph.imports, graph.modules)
         return graph
 
+    @classmethod
+    def from_edges(
+        cls, modules: Mapping[str, Module], imports: Mapping[str, Iterable[str]]
+    ) -> DependencyGraph:
+        """A graph from edges a language found its own way: module -> modules it imports."""
+        graph = cls(modules=dict(modules))
+        for name in graph.modules:
+            graph.imports[name] = {t for t in imports.get(name, ()) if t in graph.modules} - {name}
+            graph.type_checking_imports[name] = set()
+        graph.dependents = _reverse(graph.imports, graph.modules)
+        return graph
+
     def imports_of(self, module: str) -> set[str]:
         """Modules that ``module`` imports directly."""
         return set(self.imports.get(module, ()))

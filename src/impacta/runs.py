@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import json
-import sys
 import threading
 from collections.abc import Sequence
 from dataclasses import dataclass, field
@@ -53,7 +52,7 @@ def run_selection(
     config: Config,
     selection: EngineSelection,
     *,
-    python: str = sys.executable,
+    python: str | None = None,
     pytest_args: Sequence[str] = (),
     timeout: float | None = None,
     cancel: threading.Event | None = None,

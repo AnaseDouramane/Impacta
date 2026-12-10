@@ -1,5 +1,4 @@
 import dataclasses
-import sys
 import threading
 from collections.abc import Iterable, Sequence
 from pathlib import Path, PurePosixPath
@@ -46,7 +45,7 @@ class MinimalLanguage(Language):
         config: Config,
         tests: Sequence[str] = (),
         *,
-        runner: str = sys.executable,
+        runner: str | None = None,
         args: Sequence[str] = (),
         timeout: float | None = None,
         cancel: threading.Event | None = None,

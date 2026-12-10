@@ -5,8 +5,9 @@ import pytest
 from helpers import copy_sample_project
 from impacta.config import load_config
 from impacta.coverage import read_coverage_data, run_with_coverage
-from impacta.coverage_select import function_spans, select_by_coverage
+from impacta.coverage_select import select_by_coverage
 from impacta.git import FileLineChanges
+from impacta.languages.python import function_spans
 from impacta.store import CoverageMap
 
 
@@ -122,7 +123,10 @@ def test_signature_change_selects_tests_that_run_the_body(store: CoverageMap) ->
     source = (Path(__file__).parent / "fixtures/sample_project/src/shop/discounts.py").read_text()
     # Line 8 is "def apply_fixed(...)": runs at import, but only matters through calls.
     selection = select_by_coverage(
-        store, [_change("src/shop/discounts.py", {8})], read_source=lambda _: source
+        store,
+        [_change("src/shop/discounts.py", {8})],
+        read_source=lambda _: source,
+        spans=function_spans,
     )
     assert selection.fallback == {}
     assert selection.tests == {
@@ -136,7 +140,10 @@ def test_module_level_change_still_falls_back(store: CoverageMap) -> None:
     source = (Path(__file__).parent / "fixtures/sample_project/src/shop/discounts.py").read_text()
     # Line 1 is an import: every importer can be affected.
     selection = select_by_coverage(
-        store, [_change("src/shop/discounts.py", {1, 8})], read_source=lambda _: source
+        store,
+        [_change("src/shop/discounts.py", {1, 8})],
+        read_source=lambda _: source,
+        spans=function_spans,
     )
     assert selection.fallback == {
         "src/shop/discounts.py": "changes code that runs at import time (line 1)"

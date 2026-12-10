@@ -156,7 +156,7 @@ source-paths = ["src"]                # where your package lives
 test-paths = ["tests"]
 ignore = ["docs/*"]                   # changes that never need tests
 always-run = ["tests/test_smoke.py"]  # run whenever anything changes
-language = "python"                   # the only one so far
+language = "python"                   # or "go" (preview)
 
 [tool.impacta.llm]                    # optional, see docs/llm.md
 enabled = false
@@ -181,7 +181,7 @@ enabled = false
 
 ## Limits
 
-- Python and pytest only.
+- Python with pytest, and Go with `go test` as an unmeasured [preview](docs/go.md).
 - Imports done dynamically (`importlib.import_module`, plugins loaded by name)
   are not traced.
 - Non-Python files are traced when code names them; the rest are reported as

@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import ast
 from collections.abc import Callable, Iterable
 from dataclasses import dataclass, field
 
@@ -21,28 +20,7 @@ class FunctionSpan:
     body: frozenset[int]
 
 
-def function_spans(source: str) -> list[FunctionSpan]:
-    """Signature and body lines of every function in ``source``."""
-    try:
-        tree = ast.parse(source)
-    except SyntaxError:
-        return []
-    spans = []
-    for node in ast.walk(tree):
-        if not isinstance(node, ast.FunctionDef | ast.AsyncFunctionDef) or not node.body:
-            continue
-        first_body_line = node.body[0].lineno
-        end = node.end_lineno or first_body_line
-        if first_body_line == node.lineno:  # one-liner: def f(): return 1
-            continue
-        spans.append(
-            FunctionSpan(
-                name=node.name,
-                signature=frozenset(range(node.lineno, first_body_line)),
-                body=frozenset(range(first_body_line, end + 1)),
-            )
-        )
-    return spans
+SpanFinder = Callable[[str], list[FunctionSpan]]
 
 
 @dataclass
@@ -67,6 +45,7 @@ def select_by_coverage(
     changes: Iterable[FileLineChanges],
     read_source: SourceReader | None = None,
     is_source: Callable[[str], bool] | None = None,
+    spans: SpanFinder | None = None,
 ) -> CoverageSelection:
     """Pick the tests that execute at least one changed line.
 
@@ -75,7 +54,7 @@ def select_by_coverage(
     ``def`` line): what a signature change affects is every call, and every
     call runs the function's body, so the tests that run the body are the
     ones to pick. ``read_source`` returns a file's content at the map's
-    commit, which is needed to find function signatures.
+    commit, and ``spans`` finds the functions in it (the language decides).
 
     A project source file (``is_source``) that a map of the whole suite never
     saw was never imported by any test: a change to it selects nothing by
@@ -99,8 +78,8 @@ def select_by_coverage(
         if change.old_path in stale:
             selection.fallback[change.old_path] = "coverage of this file is out of date"
         at_import = change.old_lines & store.import_time_lines(change.old_path)
-        source = read_source(change.old_path) if at_import and read_source else None
-        for span in function_spans(source) if source else []:
+        source = read_source(change.old_path) if at_import and read_source and spans else None
+        for span in spans(source) if spans and source else []:
             touched = at_import & span.signature
             if not touched:
                 continue

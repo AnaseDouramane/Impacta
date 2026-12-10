@@ -135,7 +135,9 @@ class CoverageSelector:
         def is_source(path: str) -> bool:
             return context.language.is_source_file(path, config)
 
-        coverage = select_by_coverage(store, context.line_changes, read_source, is_source)
+        coverage = select_by_coverage(
+            store, context.line_changes, read_source, is_source, context.language.function_spans
+        )
         for nodeid, reasons in coverage.tests.items():
             for reason in reasons:
                 result.add(nodeid, reason)

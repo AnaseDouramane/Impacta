@@ -122,6 +122,7 @@ def select(
     analysis = language.analyze(config)
     selection = EngineSelection(base=base)
     changes = _drop_ignored(working_tree_changes(root, base), config, selection)
+    line_changes: list[FileLineChanges] = []
 
     store = _open_usable_map(config) if use_map else None
     try:
@@ -176,7 +177,7 @@ def select(
         config.test_paths,
     )
     _trace_references(selection, analysis)
-    _apply_rules(selection, changes, analysis)
+    _apply_rules(selection, changes, line_changes, analysis)
     if selection.untraced_changes and not selection.needs_full_suite:
         if llm is not None:
             _ask_model(selection, config, base, llm, llm_prices)
@@ -297,7 +298,10 @@ def _drop_ignored(
 
 
 def _apply_rules(
-    selection: EngineSelection, changes: list[ChangedFile], analysis: Analysis
+    selection: EngineSelection,
+    changes: list[ChangedFile],
+    line_changes: list[FileLineChanges],
+    analysis: Analysis,
 ) -> None:
     """Widen the selection for changes the strategies cannot trace, and add always-run tests."""
     config = analysis.config
@@ -320,7 +324,16 @@ def _apply_rules(
         for nodeid in config.always_run:
             selected.setdefault(nodeid, []).append("always run (configured)")
     scopes = language.scopes(changes)
-    importers, helper_scopes = analysis.helper_dependents(changes)
+
+    def read_before(path: str) -> str | None:
+        if selection.map_commit is None:
+            return None
+        try:
+            return run_git(config.root, "show", f"{selection.map_commit}:{path}")
+        except GitError:
+            return None
+
+    importers, helper_scopes = analysis.helper_dependents(changes, line_changes, read_before)
     for importer, reason in importers.items():
         selected.setdefault(importer, []).append(reason)
     for directory, why in helper_scopes.items():

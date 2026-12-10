@@ -127,15 +127,17 @@ graph: fewer tests skipped, none missed. Test ids keep one format in every
 language, `path/to/test_file::name`, so the map and the selection never need to
 know which language they hold.
 
-Python is the only language implemented (`languages/python.py`). The
-`language` setting chooses one; another language is added by implementing the
+Two languages are implemented: Python (`languages/python.py`) and, as a
+preview, Go (`languages/go.py`, with a small Go helper in `languages/go_helper`,
+see [Go projects](go.md)). The `language` setting chooses one; a `go.mod` without
+a `pyproject.toml` chooses Go. Another language is added by implementing the
 required methods and registering it with `impacta.languages.register`.
 
 ## Code map
 
 | Module | Role |
 | --- | --- |
-| `languages/` | What depends on the language; `languages/python.py` for Python |
+| `languages/` | What depends on the language: `python.py`, `go.py` and its helper |
 | `coverage_plugin.py`, `coverage.py` | Python: run pytest with per-test contexts |
 | `imports.py`, `graph.py`, `discovery.py`, `cache.py` | Python: the import graph |
 | `bindings.py`, `import_time.py`, `test_changes.py` | Python: following names |
