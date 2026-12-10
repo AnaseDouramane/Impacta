@@ -3,7 +3,6 @@
 import difflib
 import json
 import os
-import sys
 import time
 from collections.abc import Mapping, Sequence
 from dataclasses import asdict
@@ -85,7 +84,9 @@ def main(
 
 @app.command()
 def graph(
-    target: Annotated[str, typer.Argument(help="Module name (shop.money) or file path.")],
+    target: Annotated[
+        str, typer.Argument(help="Module name (shop.money, or a Go import path) or file path.")
+    ],
     project: ProjectOption = Path(),
     as_json: Annotated[bool, typer.Option("--json", help="Print machine-readable JSON.")] = False,
 ) -> None:
@@ -114,7 +115,7 @@ def graph(
 
 def _resolve_target(target: str, config: Config, dependency_graph: DependencyGraph) -> str:
     module: str | None = target
-    if target.endswith(".py") or "/" in target or "\\" in target:
+    if target.endswith((".py", ".go")) or "/" in target or "\\" in target:
         path = Path(target)
         if path.is_absolute() or (Path.cwd() / path).exists():
             path = (Path.cwd() / path).resolve()
@@ -159,8 +160,14 @@ def map_build(
     ctx: typer.Context,
     project: ProjectOption = Path(),
     python: Annotated[
-        str, typer.Option(help="Python interpreter that runs the tests.", show_default=False)
-    ] = sys.executable,
+        str | None,
+        typer.Option(
+            "--python",
+            "--runner",
+            help="What runs the tests: the Python interpreter, or the go command for Go.",
+            show_default=False,
+        ),
+    ] = None,
 ) -> None:
     """Run the whole test suite and record which lines each test executes.
 
@@ -353,8 +360,14 @@ def run(
     llm: LLMOption = None,
     offline: OfflineOption = False,
     python: Annotated[
-        str, typer.Option(help="Python interpreter that runs the tests.", show_default=False)
-    ] = sys.executable,
+        str | None,
+        typer.Option(
+            "--python",
+            "--runner",
+            help="What runs the tests: the Python interpreter, or the go command for Go.",
+            show_default=False,
+        ),
+    ] = None,
 ) -> None:
     """Run the affected tests and keep the coverage map up to date.
 

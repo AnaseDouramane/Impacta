@@ -5,7 +5,7 @@ from __future__ import annotations
 import ast
 import sys
 import threading
-from collections.abc import Iterable, Sequence
+from collections.abc import Callable, Iterable, Sequence
 from pathlib import Path, PurePosixPath
 
 from impacta import discovery, rules
@@ -15,6 +15,7 @@ from impacta.config import Config
 from impacta.coverage import read_coverage_data
 from impacta.coverage import run_with_coverage as run_pytest
 from impacta.coverage import runs_whole_suite as pytest_runs_whole_suite
+from impacta.coverage_select import FunctionSpan
 from impacta.git import ChangedFile, FileLineChanges, GitError, run_git
 from impacta.graph import DependencyGraph, Parser, resolve_import
 from impacta.import_time import ImportTimeTracer, helper_importers
@@ -24,6 +25,31 @@ from impacta.references import python_files
 from impacta.results import CoverageRun
 from impacta.store import CoverageMap, CoverageSnapshot, file_sha
 from impacta.test_changes import changed_tests
+
+
+def function_spans(source: str) -> list[FunctionSpan]:
+    """Signature and body lines of every function in ``source``."""
+    try:
+        tree = ast.parse(source)
+    except SyntaxError:
+        return []
+    spans = []
+    for node in ast.walk(tree):
+        if not isinstance(node, ast.FunctionDef | ast.AsyncFunctionDef) or not node.body:
+            continue
+        first_body_line = node.body[0].lineno
+        end = node.end_lineno or first_body_line
+        if first_body_line == node.lineno:  # one-liner: def f(): return 1
+            continue
+        spans.append(
+            FunctionSpan(
+                name=node.name,
+                signature=frozenset(range(node.lineno, first_body_line)),
+                body=frozenset(range(first_body_line, end + 1)),
+            )
+        )
+    return spans
+
 
 # The reason the coverage map gives for a file whose change runs when it is imported.
 IMPORT_TIME = "changes code that runs at import time"
@@ -71,6 +97,9 @@ class PythonLanguage(Language):
                 ]
         return names
 
+    def function_spans(self, source: str) -> list[FunctionSpan]:
+        return function_spans(source)
+
     def analyze(self, config: Config, *, cache: bool = True) -> PythonAnalysis:
         return PythonAnalysis(self, config, cache=cache)
 
@@ -79,13 +108,18 @@ class PythonLanguage(Language):
         config: Config,
         tests: Sequence[str] = (),
         *,
-        runner: str = sys.executable,
+        runner: str | None = None,
         args: Sequence[str] = (),
         timeout: float | None = None,
         cancel: threading.Event | None = None,
     ) -> CoverageRun:
         return run_pytest(
-            config, tests, python=runner, pytest_args=args, timeout=timeout, cancel=cancel
+            config,
+            tests,
+            python=runner or sys.executable,
+            pytest_args=args,
+            timeout=timeout,
+            cancel=cancel,
         )
 
     def read_coverage(self, run: CoverageRun, config: Config) -> CoverageSnapshot:
@@ -204,7 +238,10 @@ class PythonAnalysis(Analysis):
         return changed_tests(source, test_file, lines, before)
 
     def helper_dependents(
-        self, changes: Sequence[ChangedFile]
+        self,
+        changes: Sequence[ChangedFile],
+        line_changes: Sequence[FileLineChanges] = (),
+        read_before: Callable[[str], str | None] | None = None,
     ) -> tuple[dict[str, str], dict[PurePosixPath, str]]:
         """Test files and ``conftest.py`` directories that import a changed test helper."""
         test_dirs = [PurePosixPath(p) for p in self.config.test_paths]

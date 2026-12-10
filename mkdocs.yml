@@ -37,6 +37,7 @@ nav:
       - Coding agents (MCP): mcp.md
       - Agent session example: agent-session.md
       - Data files and the model layer: llm.md
+      - Go projects (preview): go.md
   - How it works: architecture.md
   - Compared with other tools: comparison.md
   - Validation on unseen projects: validation.md

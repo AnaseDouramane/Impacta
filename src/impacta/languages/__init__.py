@@ -23,7 +23,6 @@ the required ones and add the rest when its benchmark shows the need.
 
 from __future__ import annotations
 
-import sys
 import threading
 from abc import ABC, abstractmethod
 from collections.abc import Callable, Iterable, Sequence
@@ -32,6 +31,7 @@ from typing import TYPE_CHECKING
 
 if TYPE_CHECKING:
     from impacta.config import Config
+    from impacta.coverage_select import FunctionSpan
     from impacta.git import ChangedFile, FileLineChanges
     from impacta.graph import DependencyGraph
     from impacta.results import CoverageRun
@@ -45,6 +45,9 @@ class Language(ABC):
     """One programming language with its test runner."""
 
     name: str
+    # Where code and tests are when the settings do not say.
+    default_source_paths: tuple[str, ...] = ("src",)
+    default_test_paths: tuple[str, ...] = ("tests",)
 
     # Files and modules -----------------------------------------------------
 
@@ -73,6 +76,14 @@ class Language(ABC):
         """Names of the tests a test file defines, as they appear after ``::`` in test ids."""
         return []
 
+    def function_spans(self, source: str) -> list[FunctionSpan]:
+        """Where each function's signature and body sit in ``source``.
+
+        A changed signature then selects the tests that run the body instead
+        of every test that loads the file.
+        """
+        return []
+
     # Static analysis -------------------------------------------------------
 
     @abstractmethod
@@ -87,15 +98,16 @@ class Language(ABC):
         config: Config,
         tests: Sequence[str] = (),
         *,
-        runner: str = sys.executable,
+        runner: str | None = None,
         args: Sequence[str] = (),
         timeout: float | None = None,
         cancel: threading.Event | None = None,
     ) -> CoverageRun:
         """Run ``tests`` (all when empty) and record the lines each one executes.
 
-        ``runner`` is what runs them (for Python, the interpreter) and
-        ``args`` go to the test runner unchanged.
+        ``runner`` is what runs them (for Python, the interpreter; for Go, the
+        go command), the language's own default when None. ``args`` go to the
+        test runner unchanged.
         """
 
     @abstractmethod
@@ -166,11 +178,17 @@ class Analysis(ABC):
         return None
 
     def helper_dependents(
-        self, changes: Sequence[ChangedFile]
+        self,
+        changes: Sequence[ChangedFile],
+        line_changes: Sequence[FileLineChanges] = (),
+        read_before: Callable[[str], str | None] | None = None,
     ) -> tuple[dict[str, str], dict[PurePosixPath, str]]:
         """Tests affected by changed test helpers: test files with why, and directories with why.
 
-        A helper is a file among the tests that is not a test file itself.
+        A helper is test code that is not a test: a file among the tests
+        that is not a test file, or code outside the tests in a test file.
+        ``line_changes`` says which lines changed, when the map knows, and
+        ``read_before`` reads a file as it was where those lines were counted.
         """
         return {}, {}
 
@@ -185,7 +203,14 @@ def _python() -> Language:
     return PythonLanguage()
 
 
+def _go() -> Language:
+    from impacta.languages.go import GoLanguage
+
+    return GoLanguage()
+
+
 _LANGUAGES["python"] = _python
+_LANGUAGES["go"] = _go
 
 
 def register(name: str, factory: Callable[[], Language]) -> None:

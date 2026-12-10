@@ -1,4 +1,9 @@
-"""Load Impacta settings from the ``[tool.impacta]`` table in ``pyproject.toml``."""
+"""Load Impacta settings.
+
+They come from ``impacta.toml`` at the project root when it exists, otherwise
+from the ``[tool.impacta]`` table of ``pyproject.toml``. A project with a
+``go.mod`` and no ``pyproject.toml`` is a Go project unless it says otherwise.
+"""
 
 from __future__ import annotations
 
@@ -10,6 +15,10 @@ from typing import Any
 from impacta import languages
 
 PYPROJECT = "pyproject.toml"
+IMPACTA_TOML = "impacta.toml"
+GO_MOD = "go.mod"
+# Files that mark the root of a project, the closest one first.
+_ROOT_MARKERS = (IMPACTA_TOML, PYPROJECT, GO_MOD)
 
 
 class ConfigError(ValueError):
@@ -56,13 +65,14 @@ _LLM_KEYS = {f.name.replace("_", "-"): f.name for f in fields(LLMSettings)}
 
 
 def find_project_root(start: Path) -> Path:
-    """Return the closest directory at or above ``start`` that holds a pyproject.toml.
+    """Return the closest directory at or above ``start`` that holds an impacta.toml,
+    a pyproject.toml or a go.mod.
 
-    Falls back to ``start`` itself when no pyproject.toml is found.
+    Falls back to ``start`` itself when there is none.
     """
     start = start.resolve()
     for directory in (start, *start.parents):
-        if (directory / PYPROJECT).is_file():
+        if any((directory / marker).is_file() for marker in _ROOT_MARKERS):
             return directory
     return start
 
@@ -70,19 +80,28 @@ def find_project_root(start: Path) -> Path:
 def load_config(start: Path | None = None) -> Config:
     """Load settings for the project containing ``start`` (defaults to the cwd)."""
     root = find_project_root(start or Path.cwd())
-    pyproject = root / PYPROJECT
-    if not pyproject.is_file():
-        return Config(root=root)
+    values: dict[str, Any] = {}
+    own, pyproject = root / IMPACTA_TOML, root / PYPROJECT
+    if own.is_file():
+        values = _parse_table(_read_toml(own), own)
+    elif pyproject.is_file():
+        table = _read_toml(pyproject).get("tool", {}).get("impacta", {})
+        if not isinstance(table, dict):
+            raise ConfigError(f"{pyproject}: [tool.impacta] must be a table")
+        values = _parse_table(table, pyproject)
+    if "language" not in values and (root / GO_MOD).is_file() and not pyproject.is_file():
+        values["language"] = "go"
+    language = languages.get_language(values.get("language", "python"))
+    values.setdefault("source_paths", language.default_source_paths)
+    values.setdefault("test_paths", language.default_test_paths)
+    return Config(root=root, **values)
 
+
+def _read_toml(path: Path) -> dict[str, Any]:
     try:
-        data = tomllib.loads(pyproject.read_text(encoding="utf-8"))
+        return tomllib.loads(path.read_text(encoding="utf-8"))
     except tomllib.TOMLDecodeError as exc:
-        raise ConfigError(f"{pyproject}: invalid TOML ({exc})") from exc
-
-    table = data.get("tool", {}).get("impacta", {})
-    if not isinstance(table, dict):
-        raise ConfigError(f"{pyproject}: [tool.impacta] must be a table")
-    return Config(root=root, **_parse_table(table, pyproject))
+        raise ConfigError(f"{path}: invalid TOML ({exc})") from exc
 
 
 def _parse_table(table: dict[str, Any], source: Path) -> dict[str, Any]:
@@ -90,7 +109,8 @@ def _parse_table(table: dict[str, Any], source: Path) -> dict[str, Any]:
     if unknown:
         allowed = ", ".join(sorted(_ALLOWED_KEYS))
         raise ConfigError(
-            f"{source}: unknown key(s) in [tool.impacta]: {', '.join(unknown)}. Allowed: {allowed}"
+            f"{source}: unknown key(s) in {_where(source)}: {', '.join(unknown)}. "
+            f"Allowed: {allowed}"
         )
 
     values: dict[str, Any] = {}
@@ -110,6 +130,10 @@ def _parse_table(table: dict[str, Any], source: Path) -> dict[str, Any]:
         elif name == "llm":
             values["llm"] = _parse_llm(value, source)
     return values
+
+
+def _where(source: Path) -> str:
+    return "the settings" if source.name == IMPACTA_TOML else "[tool.impacta]"
 
 
 def _parse_llm(table: object, source: Path) -> LLMSettings:
