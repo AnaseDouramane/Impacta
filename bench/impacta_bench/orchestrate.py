@@ -15,6 +15,7 @@ from impacta_bench.baselines import filename_match, random_same_size, run_all
 from impacta_bench.env import RepoEnv, checkout, prepare
 from impacta_bench.manifest import RepoSpec
 from impacta_bench.runner import (
+    SuiteRun,
     build_parent_map,
     commit_mutants,
     ground_truth,
@@ -107,7 +108,7 @@ def run_repo(
         for mutant in chosen:
             if (commit.sha, mutant.id) in done_mutants:
                 continue
-            record = _mutant_record(env, commit, mutant, build, baseline.failing, client, testmon)
+            record = _mutant_record(env, commit, mutant, build, baseline, client, testmon)
             _append(path, record)
         _append(path, {"type": "commit-done", "commit": commit.sha})
         produced += 1
@@ -120,11 +121,11 @@ def _mutant_record(
     commit: Any,
     mutant: Any,
     build: Any,
-    baseline_failures: set[str],
+    baseline: SuiteRun,
     llm: LLMClient | None = None,
     testmon: ToolBuild | None = None,
 ) -> dict[str, Any]:
-    truth = ground_truth(env, commit, mutant, baseline_failures)
+    truth = ground_truth(env, commit, mutant, baseline.failing, baseline=baseline)
     selections = []
     if truth.status != "timeout":
         impacta = impacta_selection(env, commit, truth)

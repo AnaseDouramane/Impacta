@@ -39,6 +39,6 @@ def random_same_size(size: int, truth: GroundTruth, key: str) -> SelectionOutcom
     just as well.
     """
     seed = int(hashlib.sha256(key.encode()).hexdigest()[:8], 16)
-    tests = sorted(truth.suite.results)
+    tests = sorted(truth.durations())
     selected = random.Random(seed).sample(tests, min(size, len(tests)))
     return evaluate("random", selected, False, truth)
