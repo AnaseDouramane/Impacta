@@ -13,6 +13,7 @@ from impacta.coverage import CoverageRunError
 from impacta.llm.client import LLMClient, make_client
 from impacta_bench.baselines import filename_match, random_same_size, run_all
 from impacta_bench.env import RepoEnv, checkout, prepare
+from impacta_bench.fixes import fix_commits
 from impacta_bench.manifest import RepoSpec
 from impacta_bench.runner import (
     SuiteRun,
@@ -30,6 +31,7 @@ from impacta_bench.tools import (
     select_with_testmon,
 )
 
+MUTATION, FIX = "mutation", "fix"  # where a record's bug comes from
 MAX_SELECTED_KEPT = 200  # node ids kept per selection in the results, for analysis
 
 Log = Callable[[str], None]
@@ -67,17 +69,22 @@ def run_repo(
     llm: tuple[str, str] | None = None,
     multi: int = 0,
     multi_size: int = 3,
+    fixes: int = 0,
 ) -> Path:
     """Benchmark one repository, appending one JSON record per mutant.
+
+    ``fixes`` real bug fixes are replayed after the mutants, each undone as
+    one more change to select tests for.
 
     Re-running skips the commits and mutants already recorded, so an
     interrupted run resumes where it stopped.
     """
     path = results_path(results_dir, spec)
     previous = list(read_records(path))
-    finished = {r["commit"] for r in previous if r["type"] in ("commit-done", "commit-skipped")}
-    done_mutants = {(r["commit"], r["mutant"]["id"]) for r in previous if r["type"] == "mutant"}
-    produced = sum(1 for r in previous if r["type"] == "commit-done")
+    mutation = [r for r in previous if r.get("origin", MUTATION) == MUTATION]
+    finished = {r["commit"] for r in mutation if r["type"] in ("commit-done", "commit-skipped")}
+    done_mutants = {(r["commit"], r["mutant"]["id"]) for r in mutation if r["type"] == "mutant"}
+    produced = sum(1 for r in mutation if r["type"] == "commit-done")
 
     env = prepare(spec, work_dir)
     client = make_client(*llm) if llm else None
@@ -112,8 +119,52 @@ def run_repo(
             _append(path, record)
         _append(path, {"type": "commit-done", "commit": commit.sha})
         produced += 1
+    if fixes > 0:
+        _replay_fixes(env, path, previous, fixes, client, log)
     checkout(env.root, spec.ref)
     return path
+
+
+def _replay_fixes(
+    env: RepoEnv,
+    path: Path,
+    previous: list[dict[str, Any]],
+    count: int,
+    client: LLMClient | None,
+    log: Log,
+) -> None:
+    """Undo up to ``count`` real bug fixes, one record each."""
+    replayed = [r for r in previous if r.get("origin") == FIX]
+    finished = {r["commit"] for r in replayed if r["type"] in ("commit-done", "commit-skipped")}
+    produced = sum(1 for r in replayed if r["type"] == "commit-done")
+    candidates = fix_commits(env.root, env.spec)
+    by_sha = {fix.commit.sha: fix for fix in candidates}
+    for sampled in spread([fix.commit for fix in candidates], count):
+        if produced >= count:
+            break
+        if sampled.sha in finished:
+            continue
+        fix = by_sha[sampled.sha]
+        commit = fix.replay()
+        log(f"[{env.spec.name}] fix {commit.sha[:10]} {commit.subject[:60]}")
+        try:
+            build = build_parent_map(env, commit)  # at the fix: the commit is its own parent
+        except CoverageRunError as exc:
+            reason = str(exc).splitlines()[0]
+            _append(
+                path,
+                {"type": "commit-skipped", "origin": FIX, "commit": commit.sha, "reason": reason},
+            )
+            continue
+        testmon = build_testmon(env)
+        checkout(env.root, commit.sha)
+        baseline = run_suite(env)
+        record = _mutant_record(env, commit, fix.reversion(), build, baseline, client, testmon)
+        record["origin"] = FIX
+        record["fix"] = {"parent": fix.commit.parent, "tests": list(fix.test_files)}
+        _append(path, record)
+        _append(path, {"type": "commit-done", "origin": FIX, "commit": commit.sha})
+        produced += 1
 
 
 def _mutant_record(
@@ -145,6 +196,7 @@ def _mutant_record(
             selections.insert(1, impacta_selection(env, commit, truth, llm=llm))
     record: dict[str, Any] = {
         "type": "mutant",
+        "origin": MUTATION,
         "repo": env.spec.name,
         "commit": commit.sha,
         "parent": commit.parent,
@@ -182,6 +234,7 @@ def run_many(
     llm: tuple[str, str] | None = None,
     multi: int = 0,
     multi_size: int = 3,
+    fixes: int = 0,
 ) -> list[Path]:
     """Benchmark several repositories, ``jobs`` at a time."""
     if jobs <= 1:
@@ -196,6 +249,7 @@ def run_many(
                 llm=llm,
                 multi=multi,
                 multi_size=multi_size,
+                fixes=fixes,
             )
             for spec in specs
         ]
@@ -214,6 +268,7 @@ def run_many(
                 llm=llm,
                 multi=multi,
                 multi_size=multi_size,
+                fixes=fixes,
             ): spec
             for spec in specs
         }

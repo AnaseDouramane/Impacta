@@ -6,6 +6,8 @@ import argparse
 from collections.abc import Sequence
 from pathlib import Path
 
+from impacta_bench.manifest import SETS
+
 BENCH_DIR = Path(__file__).resolve().parent.parent
 # Outside this repository: a checkout inside it would pick up this project's pytest
 # configuration whenever the benchmarked repository has none of its own.
@@ -23,12 +25,22 @@ def build_parser() -> argparse.ArgumentParser:
 
     run = commands.add_parser("run", help="Run the benchmark.")
     run.add_argument("--repo", action="append", help="Only these repositories (repeatable).")
+    run.add_argument(
+        "--set",
+        dest="which",
+        choices=SETS,
+        default="development",
+        help="Which repositories: the development set (default), the held-out set, or all.",
+    )
     run.add_argument("--commits", type=int, default=8, help="Commits sampled per repository.")
     run.add_argument("--mutants", type=int, default=3, help="Single-line mutants per commit.")
     run.add_argument(
         "--multi", type=int, default=0, help="Multi-line mutants per commit, besides those."
     )
     run.add_argument("--multi-size", type=int, default=3, help="Lines changed by each one.")
+    run.add_argument(
+        "--fixes", type=int, default=0, help="Real bug fixes undone per repository, besides those."
+    )
     run.add_argument("--seed", type=int, default=0)
     run.add_argument("--jobs", type=int, default=1, help="Repositories benchmarked in parallel.")
     run.add_argument("--llm-provider", help="Also score Impacta with this model provider.")
@@ -51,7 +63,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         from impacta_bench.manifest import load_manifest, select_specs
         from impacta_bench.orchestrate import run_many
 
-        specs = select_specs(load_manifest(), args.repo)
+        specs = select_specs(load_manifest(), args.repo, args.which)
         llm = (args.llm_provider, args.llm_model) if args.llm_provider and args.llm_model else None
         paths = run_many(
             specs,
@@ -64,6 +76,7 @@ def main(argv: Sequence[str] | None = None) -> int:
             llm=llm,
             multi=args.multi,
             multi_size=args.multi_size,
+            fixes=args.fixes,
         )
         for path in paths:
             print(f"results: {path}")
