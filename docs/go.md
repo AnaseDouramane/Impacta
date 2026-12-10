@@ -59,6 +59,13 @@ variable, `TestMain`) runs every test file of the package.
 **Rules.** A change to `go.mod` or `go.work` runs every test. `go.sum` changes alone
 select nothing: they only record checksums.
 
+## Known issue
+
+Tested with Go 1.24. With Go 1.27, the tests of a package that also has an external
+test package (`package cart_test`) were not credited with the lines of that package
+they run, in one check of Impacta's own test suite. Until that is explained, prefer
+Go 1.24 to 1.26, and check `impacta map build` on your project before relying on it.
+
 ## Not yet
 
 - Following package-level changes by name, as Impacta does for Python: a changed
