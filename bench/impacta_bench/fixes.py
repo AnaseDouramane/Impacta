@@ -100,7 +100,8 @@ def fix_commits(root: Path, spec: RepoSpec) -> list[FixCommit]:
         root,
         "log",
         "--no-merges",
-        "--first-parent",
+        # Not --first-parent: projects that merge pull requests keep their fixes
+        # on the merged side.
         f"--max-count={HISTORY_DEPTH}",
         "--format=%H%x00%P%x00%s",
         spec.ref,
