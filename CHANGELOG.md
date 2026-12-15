@@ -27,6 +27,11 @@ version can change behaviour or configuration.
 
 ### Fixed
 
+- Edits to test files could miss tests. Lines deleted outside the tests (from a
+  fixture or a helper) were not looked at, so a deletion alone selected nothing; a
+  helper method of a test class selected no test; and with a map older than the
+  base, deleted lines were read in the wrong version of the file.
+
 - A changed test helper (`tests/base.py`) selects the tests that import it.
 - unittest test classes are recognised whatever their name.
 - Projects without their own pytest configuration, inside a directory that has one:

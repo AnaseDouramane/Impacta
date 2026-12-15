@@ -15,22 +15,70 @@ def changed_tests(
 ) -> list[str] | None:
     """Node ids of the tests an edit to a test file can affect.
 
-    A changed line inside a test function selects that test. A changed line
-    outside any test (an import, a fixture, a helper, a constant) is followed by
-    name to the tests that use it, when ``before`` gives the file before the
-    edit with its changed lines. Returns ``None`` when the whole file must run.
+    A changed line inside a test function selects that test, on either side
+    of the edit: ``lines`` are the new lines in ``source``, and ``before`` gives
+    the file before the edit with its changed lines, which is where deleted
+    lines show. A changed line outside any test (an import, a fixture, a
+    helper, a constant) is followed by name to the tests that use it.
+    Returns ``None`` when the whole file must run, which is also the answer
+    without ``before``: an edit may have deleted lines that cannot be seen.
     """
-    lines = set(lines)
-    inside = _inside_tests(source, file, lines)
-    if inside is not None or before is None:
-        return inside
+    if before is None:
+        return None
+    old_source, old_lines = before
+    current = set(_inside_tests(source, file, _all_lines(source), partial=True) or [])
+    # Code in a test class outside its tests (a helper method, setUp, a class
+    # attribute) can reach any test of that class: the whole class runs.
+    classes_now, lines = _whole_classes(source, file, set(lines))
+    classes_before, old_lines = _whole_classes(old_source, file, set(old_lines))
+    whole_classes = [*classes_now, *classes_before]
+    new_inside = _inside_tests(source, file, lines)
+    old_inside = _inside_tests(old_source, file, old_lines)
+    if new_inside is not None and old_inside is not None:
+        # A test that no longer exists has nothing left to run.
+        found = [*new_inside, *old_inside, *whole_classes]
+        return list(dict.fromkeys(t for t in found if t in current))
     from impacta.import_time import changed_tests_by_name
 
-    outside = changed_tests_by_name(file, before, (source, lines))
+    outside = changed_tests_by_name(file, (old_source, old_lines), (source, lines))
     if outside is None:
         return None
-    inner = _inside_tests(source, file, lines, partial=True) or []
-    return list(dict.fromkeys([*inner, *outside]))
+    inner = [
+        *(_inside_tests(source, file, lines, partial=True) or []),
+        *(_inside_tests(old_source, file, old_lines, partial=True) or []),
+    ]
+    return list(dict.fromkeys(t for t in [*inner, *outside, *whole_classes] if t in current))
+
+
+def _whole_classes(source: str, file: str, lines: set[int]) -> tuple[list[str], set[int]]:
+    """Tests of the test classes ``lines`` touch outside their tests, and the other lines."""
+    try:
+        tree = ast.parse(source)
+    except SyntaxError:
+        return [], lines
+    selected: list[str] = []
+    rest = set(lines)
+    for node in tree.body:
+        if not is_test_class(node):
+            continue
+        start = min([node.lineno, *(d.lineno for d in node.decorator_list)])
+        span = set(range(start, (node.end_lineno or node.lineno) + 1))
+        tests = {
+            f"{file}::{node.name}::{item.name}": set(
+                range(_start(item), (item.end_lineno or item.lineno) + 1)
+            )
+            for item in node.body
+            if _is_test_function(item)
+        }
+        inside_tests = set().union(*tests.values()) if tests else set()
+        if (span - inside_tests) & rest:
+            selected.extend(tests)
+            rest -= span
+    return selected, rest
+
+
+def _all_lines(source: str) -> set[int]:
+    return set(range(1, source.count("\n") + 2))
 
 
 def _inside_tests(

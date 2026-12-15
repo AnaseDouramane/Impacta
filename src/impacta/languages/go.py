@@ -346,18 +346,22 @@ class GoAnalysis(Analysis):
         lines: set[int],
         before: tuple[str, set[int]] | None,
     ) -> list[str] | None:
-        """The tests whose functions hold every changed line, or None if some line is outside."""
+        """The tests whose functions hold every changed line, or None if some line is outside.
+
+        Without ``before`` the deleted lines cannot be seen, so the whole file runs.
+        """
+        if before is None:
+            return None
         parsed = self.language.parse_source(source, test_file)
         reached = _tests_holding(parsed, lines)
         if reached is None:
             return None
-        if before is not None:
-            old_source, old_lines = before
-            earlier = _tests_holding(self.language.parse_source(old_source, test_file), old_lines)
-            if earlier is None:
-                return None
-            # A test that was removed has nothing left to run.
-            reached |= earlier & set(parsed.tests)
+        old_source, old_lines = before
+        earlier = _tests_holding(self.language.parse_source(old_source, test_file), old_lines)
+        if earlier is None:
+            return None
+        # A test that was removed has nothing left to run.
+        reached |= earlier & set(parsed.tests)
         return [f"{test_file}::{name}" for name in sorted(reached)]
 
     def helper_dependents(

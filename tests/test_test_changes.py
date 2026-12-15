@@ -33,11 +33,39 @@ SOURCE = textwrap.dedent(
 
 
 def test_changes_inside_tests() -> None:
-    assert changed_tests(SOURCE, "t.py", {13}) == ["t.py::test_one"]
-    assert changed_tests(SOURCE, "t.py", {11, 21}) == [
+    # Lines edited in place: the same numbers before and after.
+    assert changed_tests(SOURCE, "t.py", {13}, (SOURCE, {13})) == ["t.py::test_one"]
+    assert changed_tests(SOURCE, "t.py", {11, 21}, (SOURCE, {11, 21})) == [
         "t.py::test_one",
         "t.py::TestGroup::test_two",
     ]
+
+
+def test_without_the_file_before_the_whole_file_runs() -> None:
+    # Lines the edit deleted would not show.
+    assert changed_tests(SOURCE, "t.py", {13}) is None
+
+
+def test_a_line_deleted_from_a_helper_method_reaches_its_class() -> None:
+    # Only a deletion: no new line at all, and the deleted line sits in a helper method.
+    old = SOURCE.replace("            return 2\n", "            two = 2\n            return two\n")
+    reached = changed_tests(SOURCE, "t.py", set(), (old, {18}))
+    assert reached is None or "t.py::TestGroup::test_two" in reached
+
+
+def test_a_line_deleted_from_a_helper_selects_its_tests() -> None:
+    old = (
+        "def helper():\n    x = 1\n    x += 1\n    return x\n\n\n"
+        "def test_a():\n    assert helper() == 2\n\n\ndef test_b():\n    assert True\n"
+    )
+    new = old.replace("    x += 1\n", "")
+    assert changed_tests(new, "t.py", set(), (old, {3})) == ["t.py::test_a"]
+
+
+def test_a_deleted_test_is_not_selected() -> None:
+    old = "def test_a():\n    pass\n\n\ndef test_b():\n    pass\n"
+    new = "def test_a():\n    pass\n"
+    assert changed_tests(new, "t.py", set(), (old, {3, 4, 5, 6})) == []
 
 
 def test_changes_outside_tests_need_the_whole_file() -> None:
@@ -78,10 +106,17 @@ def test_unittest_classes_are_test_classes() -> None:
         "import unittest\n\n\nclass FlattenTests(unittest.TestCase):\n"
         "    def test_basic(self):\n        assert True\n"
     )
-    assert changed_tests(source, "tests/t.py", [6]) == ["tests/t.py::FlattenTests::test_basic"]
+    assert changed_tests(source, "tests/t.py", [6], (source, {6})) == [
+        "tests/t.py::FlattenTests::test_basic"
+    ]
 
 
 def test_hooks_and_module_setup_reach_every_test() -> None:
     old = "def setup_module():\n    pass\n\n\ndef test_a():\n    pass\n"
     new = old.replace("pass\n\n\ndef test_a", "print('x')\n\n\ndef test_a", 1)
     assert changed_tests(new, "tests/t.py", [2], (old, {2})) is None
+
+
+def test_an_edit_to_a_helper_method_runs_its_class() -> None:
+    new = SOURCE.replace("            return 2\n", "            return 3\n")
+    assert changed_tests(new, "t.py", {18}, (SOURCE, {18})) == ["t.py::TestGroup::test_two"]
