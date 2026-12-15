@@ -52,21 +52,19 @@ has the numbers per project.
 ### On projects Impacta was not tuned on
 
 The numbers above come from the projects used to develop Impacta. On seven
-held-out projects, measured once with the code frozen and including 42 real bug
-fixes undone, the gap is much smaller
-([validation](validation.md)):
+held-out projects, with the code frozen, new bugs and every failure confirmed by a
+rerun ([validation](validation.md)):
 
-| Tool | Bugs caught | Tests run (mean) | Tests run (median) |
-| --- | ---: | ---: | ---: |
-| Impacta | 146/146 | 27.1% | 10.4% |
-| pytest-testmon | 138/146 | 29.3% | 14.7% |
-| pytest-picked | 63/146 | 4.4% | 0.0% |
+| Change | Bugs | Impacta | testmon | pytest-picked |
+| --- | ---: | ---: | ---: | ---: |
+| Source bugs and real fixes undone | 152 | 152, 26.8% of tests | 143, 29.1% | 66, 4.6% |
+| Bugs in test code outside the tests | 154 | 153, 29.2% | 128, 34.8% | 129, 8.2% |
+| Source bugs, map 10 commits old | 107 | 107, 34.5% | 104, 70.3% | 68, 7.0% |
 
-testmon's misses are all on jinja, where it stops with an internal error. On the
-six other projects both catch every bug; Impacta runs fewer tests on 98 of 138
-bugs and more on 18, 27.7% of the suite on average against 31.0%. testmon runs
-fewer on rich and cookiecutter. Treat the two as close, with Impacta somewhat
-leaner, rather than one running half the tests of the other.
+testmon's source misses are all on jinja, where it stops with an internal error.
+On fresh maps and source changes the two run a similar share of the suite; Impacta
+is clearly ahead on test code and when the map is older, where testmon reruns most
+of the suite.
 
 ## Closest: pytest-testmon
 

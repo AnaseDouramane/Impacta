@@ -13,10 +13,10 @@ impacta map build     # once: record which lines each test runs
 impacta run           # then: run the tests your changes affect
 ```
 
-On seven projects it was never tuned on, with 146 bugs (104 injected, 42 real fixes
-undone), Impacta caught every one while running about a quarter of the tests on
-average, and a tenth on a typical change. That bounds its miss rate below 2.6%
-with 95% confidence.
+On seven projects it was never tuned on, Impacta caught 152 of 152 bugs in the
+source (42 of them real bug fixes undone), 153 of 154 in test code and 107 of 107
+with a map ten commits old, while running about a quarter of the tests on average
+and an eighth on a typical change.
 [How that was measured](validation.md).
 
 ## Where to go next

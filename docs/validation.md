@@ -107,6 +107,66 @@ What this says, and what it does not:
 
 The full numbers are in the [held-out report](https://github.com/AnaseDouramane/Impacta/blob/main/bench/results-heldout/REPORT.md).
 
+## Second round: test code and older maps
+
+The first round only put bugs in the source, and always recorded the map just
+before the change. Two common cases were left out: a change to test code (a
+fixture, a helper, `conftest.py`), and a map last rebuilt a while ago. Measured on
+the same held-out projects with the first round's code:
+
+| Change | Impacta | testmon | pytest-picked |
+| --- | ---: | ---: | ---: |
+| Bugs in test code outside the tests | 123/147 (84%) | 115/147 | 116/147 |
+| Source bugs, map 10 commits old | 102/104 | 100/104 | 65/104 |
+
+One bug in six in test code went unnoticed. The cause was that the map measured
+only the source: test code was handled by reading it, and that missed helper
+classes, mixins imported with `from . import`, tests a class inherits, fixtures set
+up once per session and tests defined under an `if`. With an older map, a test
+added after the map was recorded was unknown to it.
+
+What changed:
+
+- The map measures the test directories too, so a changed helper or fixture
+  selects the tests that ran it. A fixture wider than the function is set up once,
+  inside the first test that needs it; its setup is recorded apart and given to
+  every test that uses it.
+- A change in a test class outside its tests runs the class as a whole, with the
+  tests it inherits.
+- Tests added after the map was recorded are selected; tests the change deleted are
+  never asked for.
+- The benchmark confirms every failure by running the test again with the bug and
+  once without it. Two of the first round's misses were a flaky test
+  (`test_brokenpipeerror` in rich fails about one run in six on clean code); a test
+  id with the time in it had also looked like a test that stopped running.
+
+These fixes were made by studying the development projects, where the same
+measurement then found no miss in 129 test-code bugs. The held-out projects were
+then run again with new bugs (another seed) and the code frozen at `53a079d`:
+
+| Change | Bugs | Impacta | Tests run (mean / median) | testmon | pytest-picked |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Source bugs and real fixes undone | 152 | **152** | 26.8% / 11.8% | 143 | 66 |
+| Bugs in test code outside the tests | 154 | **153** | 29.2% / 12.2% | 128 | 129 |
+| Source bugs, map 10 commits old | 107 | **107** | 34.5% / 19.8% | 104 | 68 |
+
+The one miss: `autouse=True` turned into `autouse=False` on a fixture that cleaned
+up after every test of its file. No test asks for an autouse fixture by name, so
+following its name found none. Fixed afterwards: a fixture that was autouse before
+the change now runs its whole file. That fix was checked on this one case, not by
+another round.
+
+The held-out projects have now been looked at twice, so they are less unseen than
+they were: the second round's bugs are new, but the projects are not. The miss
+rate intervals: below 2.5% for source bugs, 0.1% to 3.6% for test code, below 3.5%
+with older maps. In tests run, the smallest set that contains a failing test is
+6.4% of the suite on average; Impacta runs about four times that, a cost of
+selecting by the lines each test ran rather than by what it checks.
+
+Reports: [source](https://github.com/AnaseDouramane/Impacta/blob/main/bench/results-heldout-2/REPORT.md),
+[test code](https://github.com/AnaseDouramane/Impacta/blob/main/bench/results-heldout-tests-2/REPORT.md),
+[older maps](https://github.com/AnaseDouramane/Impacta/blob/main/bench/results-heldout-stale-2/REPORT.md).
+
 ## A correction found on the way
 
 Building the real-fix replay exposed a bug in the ground truth. pytest stops the
