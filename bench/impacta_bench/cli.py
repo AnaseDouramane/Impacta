@@ -58,6 +58,22 @@ def build_parser() -> argparse.ArgumentParser:
     run.add_argument("--llm-provider", help="Also score Impacta with this model provider.")
     run.add_argument("--llm-model", help="Model for --llm-provider.")
 
+    replay = commands.add_parser(
+        "replay", help="Score the current Impacta on changes an earlier run benchmarked."
+    )
+    replay.add_argument("source", type=Path, help="Results directory with the ground truth.")
+    replay.add_argument("--repo", action="append", help="Only these repositories (repeatable).")
+    replay.add_argument("--out", type=Path, required=True, help="Where to write the scores.")
+
+    chain = commands.add_parser(
+        "chain", help="Follow real history with a map updated by every run, never rebuilt."
+    )
+    chain.add_argument("--repo", action="append", help="Only these repositories (repeatable).")
+    chain.add_argument("--set", dest="which", choices=SETS, default="held-out")
+    chain.add_argument("--steps", type=int, default=20, help="Commits to follow.")
+    chain.add_argument("--mutants", type=int, default=2, help="Mutants after each commit.")
+    chain.add_argument("--seed", type=int, default=1)
+
     commands.add_parser("report", help="Summarize results into a report.")
     llm_eval = commands.add_parser("llm-eval", help="Score a model on untraced changes.")
     llm_eval.add_argument("--provider", default="openrouter")
@@ -93,6 +109,35 @@ def main(argv: Sequence[str] | None = None) -> int:
             map_age=args.map_age,
         )
         for path in paths:
+            print(f"results: {path}")
+        return 0
+    if args.command == "replay":
+        from impacta_bench.env import prepare
+        from impacta_bench.manifest import load_manifest
+        from impacta_bench.replay import records, replay, write
+
+        by_name = {spec.name: spec for spec in load_manifest()}
+        args.out.mkdir(parents=True, exist_ok=True)
+        for source in sorted(args.source.glob("*.jsonl")):
+            name = source.stem
+            if name not in by_name or (args.repo and name not in args.repo):
+                continue
+            rows = replay(prepare(by_name[name], args.work_dir), list(records(source)))
+            target = args.out / source.name
+            target.unlink(missing_ok=True)
+            write(target, rows)
+            caught = sum(r.caught_now for r in rows)
+            same = sum(r.same_selection for r in rows)
+            print(f"[{name}] {caught}/{len(rows)} caught, {same} identical selections")
+        return 0
+    if args.command == "chain":
+        from impacta_bench.chain import run_chain
+        from impacta_bench.manifest import load_manifest, select_specs
+
+        for spec in select_specs(load_manifest(), args.repo, args.which):
+            path = run_chain(
+                spec, args.work_dir, args.results_dir, args.steps, args.mutants, args.seed
+            )
             print(f"results: {path}")
         return 0
     if args.command == "llm-eval":
