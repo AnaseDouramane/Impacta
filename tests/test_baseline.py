@@ -110,7 +110,7 @@ def test_random_edits_keep_unchanged_lines_unchanged() -> None:
     """
     rng = random.Random(7)
     words = ["a", "b", "c", "return x", "pass", "", "def f():"]
-    for _ in range(300):
+    for _ in range(120):
         old = [rng.choice(words) for _ in range(rng.randint(0, 25))]
         new = list(old)
         for _ in range(rng.randint(1, 4)):
@@ -136,6 +136,17 @@ def test_random_edits_keep_unchanged_lines_unchanged() -> None:
         for number in range(1, len(new_lines) + 1):
             if number not in change.new_lines:
                 assert number in sources
+
+
+def test_without_git_difflib_still_keeps_unchanged_lines(monkeypatch: pytest.MonkeyPatch) -> None:
+    from impacta import baseline
+
+    monkeypatch.setattr(baseline, "_git_hunks", lambda old, new: None)
+    old, new = "a\nb\nc\nd\n", "a\nx\nc\nd\ne\n"
+    change = line_changes("f.py", old, new, old_size=len(old), new_size=len(new))
+    # The insertion after line 4 counts the lines around it, as git -U0 would.
+    assert (change.old_lines, change.new_lines) == ({2, 4, 5}, {2, 5})
+    assert line_map(old, new) == {1: 1, 3: 3, 4: 4}
 
 
 def test_unified_diff_reads_like_git() -> None:

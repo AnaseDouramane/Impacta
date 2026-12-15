@@ -20,6 +20,7 @@ from impacta.coverage_plugin import (
     ENV_DATA_FILE,
     ENV_REPORT,
     ENV_ROOT,
+    ENV_RUN_ONLY,
     ENV_SOURCES,
     FIXTURE_CONTEXT,
 )
@@ -131,6 +132,14 @@ def run_with_coverage(
     env[ENV_SOURCES] = os.pathsep.join(str(config.root / path) for path in measured)
     env[ENV_REPORT] = str(report_file)
     env[ENV_COLLECTION] = str(collection_file)
+    env.pop(ENV_RUN_ONLY, None)
+    targets = list(tests)
+    if any("::" in test for test in tests):
+        # Ask pytest for the files, and keep the tests in the plugin: see ENV_RUN_ONLY.
+        only = work_dir / "run-only.json"
+        only.write_text(json.dumps(sorted(tests)), encoding="utf-8")
+        env[ENV_RUN_ONLY] = str(only)
+        targets = sorted({test.split("::", 1)[0] for test in tests})
     command = [
         python,
         "-m",
@@ -144,7 +153,7 @@ def run_with_coverage(
         # would not match the paths Impacta works with.
         f"--rootdir={config.root}",
         *pytest_args,
-        *tests,
+        *targets,
     ]
     logger.info(event("running tests with coverage", tests=len(tests) or "all"))
     returncode, output = _run(command, config, env, timeout, cancel)
@@ -166,6 +175,7 @@ def clear_work_dir(work_dir: Path) -> None:
         *work_dir.glob(".coverage*"),
         *work_dir.glob("results.json*"),
         *work_dir.glob("collection.json*"),
+        *work_dir.glob("run-only.json"),
     ]:
         leftover.unlink()
 

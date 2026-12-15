@@ -30,6 +30,10 @@ ENV_REPORT = "IMPACTA_REPORT"
 ENV_COLLECTION = "IMPACTA_COLLECTION"
 # The project root, when pytest's rootdir may differ: node ids are made relative to it.
 ENV_ROOT = "IMPACTA_ROOT"
+# A JSON list of the test ids to run. Impacta passes their files to pytest and
+# keeps the matching tests here: an id pytest cannot find (a test deleted since
+# the map was recorded) then selects nothing instead of failing the run.
+ENV_RUN_ONLY = "IMPACTA_RUN_ONLY"
 # Coverage context of a wider fixture's setup. Node ids never start with "@".
 FIXTURE_CONTEXT = "@fixture:"
 
@@ -108,6 +112,42 @@ def _arg_nodeid(config: pytest.Config, arg: str) -> str:
 
 def pytest_itemcollected(item: pytest.Item) -> None:
     _items.add(project_nodeid(item.nodeid))
+
+
+def selected(nodeid: str, wanted: set[str]) -> bool:
+    """Whether a test is part of what ``wanted`` names: itself, a class, a file or a folder."""
+    names = {nodeid, nodeid.split("[", 1)[0]}
+    file, _, rest = nodeid.partition("::")
+    names.add(file)
+    parts = rest.split("::")
+    for index in range(1, len(parts)):
+        names.add("::".join([file, *parts[:index]]))
+    if names & wanted:
+        return True
+    return any(
+        "::" not in name and (name in (".", "") or file.startswith(f"{name.rstrip('/')}/"))
+        for name in wanted
+    )
+
+
+@pytest.hookimpl(trylast=True)
+def pytest_collection_modifyitems(
+    session: pytest.Session, config: pytest.Config, items: list[pytest.Item]
+) -> None:
+    path = os.environ.get(ENV_RUN_ONLY)
+    if not path:
+        return
+    try:
+        wanted = {str(nodeid) for nodeid in json.loads(Path(path).read_text(encoding="utf-8"))}
+    except (OSError, ValueError):
+        return
+    keep: list[pytest.Item] = []
+    drop: list[pytest.Item] = []
+    for item in items:
+        (keep if selected(project_nodeid(item.nodeid), wanted) else drop).append(item)
+    if drop:
+        config.hook.pytest_deselected(items=drop)
+        items[:] = keep
 
 
 def pytest_collectreport(report: pytest.CollectReport) -> None:

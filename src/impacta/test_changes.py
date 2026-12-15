@@ -25,6 +25,13 @@ def changed_tests(
     """
     if before is None:
         return None
+    found = _changed_tests(source, file, lines, before)
+    return None if found is None else expand_inherited(source, file, found)
+
+
+def _changed_tests(
+    source: str, file: str, lines: Iterable[int], before: tuple[str, set[int]]
+) -> list[str] | None:
     old_source, old_lines = before
     current = set(_inside_tests(source, file, _all_lines(source), partial=True) or [])
     current |= _test_classes(source, file)
@@ -88,7 +95,73 @@ def _test_classes(source: str, file: str) -> set[str]:
 
 def tests_containing(source: str, file: str, lines: set[int]) -> list[str]:
     """Node ids of the tests in ``source`` that contain any of ``lines``."""
-    return _inside_tests(source, file, set(lines), partial=True) or []
+    return expand_inherited(
+        source, file, _inside_tests(source, file, set(lines), partial=True) or []
+    )
+
+
+def expand_inherited(source: str, file: str, nodeids: Iterable[str]) -> list[str]:
+    """Name each test by the classes pytest runs it in.
+
+    A test method runs in its own class when pytest collects that class,
+    and in every subclass in the file, which inherits it. A base class pytest
+    does not collect (a mixin: no ``Test`` prefix and no ``TestCase`` base)
+    runs its tests only through its subclasses, so its own id would name
+    nothing.
+    """
+    nodeids = list(nodeids)
+    try:
+        tree = ast.parse(source)
+    except SyntaxError:
+        return nodeids
+    owners = _class_owners(tree)
+    expanded: list[str] = []
+    for nodeid in nodeids:
+        path, _, rest = nodeid.partition("::")
+        name, sep, tail = rest.partition("::")
+        if path != file or name not in owners:
+            expanded.append(nodeid)
+            continue
+        expanded += [f"{file}::{owner}{sep}{tail}" for owner in owners[name]]
+    return list(dict.fromkeys(expanded))
+
+
+def _class_owners(tree: ast.Module) -> dict[str, list[str]]:
+    """For each class in the file, the classes whose tests include its tests."""
+    classes = {
+        node.name: node for node in module_statements(tree.body) if isinstance(node, ast.ClassDef)
+    }
+    bases = {name: [_base_name(b) for b in node.bases] for name, node in classes.items()}
+    children = {name: [c for c in classes if name in bases[c]] for name in classes}
+
+    def collected(name: str, seen: frozenset[str]) -> bool:
+        if name.startswith("Test"):
+            return True
+        for base in bases[name]:
+            if base.endswith("TestCase"):
+                return True
+            if base in classes and base not in seen and collected(base, seen | {name}):
+                return True
+        return False
+
+    def owners(name: str, seen: frozenset[str]) -> list[str]:
+        found = [name] if collected(name, frozenset()) or not children[name] else []
+        for child in children[name]:
+            if child not in seen:
+                found += owners(child, seen | {child})
+        return found
+
+    return {name: list(dict.fromkeys(owners(name, frozenset({name})))) for name in classes}
+
+
+def _base_name(node: ast.expr) -> str:
+    if isinstance(node, ast.Name):
+        return node.id
+    if isinstance(node, ast.Attribute):
+        return node.attr
+    if isinstance(node, ast.Subscript):  # Generic[T], Protocol[T]
+        return _base_name(node.value)
+    return ""
 
 
 def _all_lines(source: str) -> set[int]:

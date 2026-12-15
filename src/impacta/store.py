@@ -21,6 +21,7 @@ from impacta.baseline import (
     Manifest,
     content_sha,
     decode,
+    find_renames,
     line_map,
     scan,
 )
@@ -375,6 +376,7 @@ class CoverageMap:
         makes sure each of them either ran or is pending.
         """
         ran = set(snapshot.by_test) | set(results)
+        self._follow_renames(root, manifest)
         with self.connection:
             files = {
                 str(path): (int(file_id), str(sha))
@@ -423,6 +425,35 @@ class CoverageMap:
             )
         self.set_manifest(manifest, root)
         return self.stats()
+
+    def _follow_renames(self, root: Path, manifest: Manifest) -> None:
+        """Move the coverage of files that moved to their new path, keeping their old text."""
+
+        def read_new(path: str) -> str | None:
+            try:
+                return decode((root / path).read_bytes())
+            except OSError:
+                return None
+
+        renames = find_renames(self.manifest(), manifest, self.baseline_text, read_new)
+        if not renames:
+            return
+        with self.connection:
+            for new_path, old_path in renames.items():
+                exists = self.connection.execute(
+                    "SELECT 1 FROM file WHERE path = ?", (new_path,)
+                ).fetchone()
+                if exists:
+                    continue
+                self.connection.execute(
+                    "UPDATE file SET path = ? WHERE path = ?", (new_path, old_path)
+                )
+                # The old text stays reachable under the new path for renumbering.
+                self.connection.execute(
+                    "INSERT OR REPLACE INTO manifest (path, sha, size, mtime_ns) "
+                    "SELECT ?, sha, size, mtime_ns FROM manifest WHERE path = ?",
+                    (new_path, old_path),
+                )
 
     def _renumber(
         self,

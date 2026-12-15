@@ -13,9 +13,12 @@ from __future__ import annotations
 import difflib
 import hashlib
 import os
-from collections.abc import Iterable, Iterator, Mapping
+import re
+import subprocess
+import tempfile
+from collections.abc import Callable, Iterable, Iterator, Mapping
 from dataclasses import dataclass
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 
 from impacta.git import ChangedFile, FileLineChanges, GitError, run_git
 
@@ -160,6 +163,65 @@ def changed_files(old: Mapping[str, FileState], new: Mapping[str, FileState]) ->
     return sorted(changes, key=lambda change: change.path)
 
 
+RENAME_SIMILARITY = 0.5  # git's default
+_MAX_RENAME_PAIRS = 400
+
+
+def find_renames(
+    old: Mapping[str, FileState],
+    new: Mapping[str, FileState],
+    read_old: Callable[[str], str | None],
+    read_new: Callable[[str], str | None],
+) -> dict[str, str]:
+    """Files that moved: new path -> old path, as ``git diff --find-renames`` pairs them.
+
+    A deleted and an added file pair up when at least half their lines are
+    the same (an identical file always does). Following a move keeps the
+    coverage recorded for its lines, instead of treating every line as new.
+    """
+    deleted = sorted(old.keys() - new.keys())
+    added = sorted(new.keys() - old.keys())
+    if not deleted or not added:
+        return {}
+    renames: dict[str, str] = {}
+    by_sha: dict[str, list[str]] = {}
+    for path in deleted:
+        by_sha.setdefault(old[path].sha, []).append(path)
+    for path in added:
+        same = by_sha.get(new[path].sha)
+        if same:
+            renames[path] = same.pop(0)
+    left_old = [p for p in deleted if p not in renames.values()]
+    left_new = [p for p in added if p not in renames]
+    if len(left_old) * len(left_new) > _MAX_RENAME_PAIRS:
+        return renames
+    scored: list[tuple[float, str, str]] = []
+    texts_old = {p: read_old(p) for p in left_old}
+    for new_path in left_new:
+        new_text = read_new(new_path)
+        if new_text is None:
+            continue
+        for old_path, old_text in texts_old.items():
+            if old_text is None or PurePosixPath(old_path).suffix != PurePosixPath(new_path).suffix:
+                continue
+            score = similarity(old_text, new_text)
+            if score >= RENAME_SIMILARITY:
+                scored.append((score, new_path, old_path))
+    for _, new_path, old_path in sorted(scored, reverse=True):
+        if new_path not in renames and old_path not in renames.values():
+            renames[new_path] = old_path
+    return renames
+
+
+def similarity(old_text: str, new_text: str) -> float:
+    """Share of lines the two texts have in common, from 0 to 1."""
+    old, new = _lines(old_text), _lines(new_text)
+    if not old and not new:
+        return 1.0
+    same = sum(i2 - i1 for tag, i1, i2, _, _ in _opcodes(old, new) if tag == "equal")
+    return 2 * same / (len(old) + len(new))
+
+
 def decode(data: bytes | None) -> str | None:
     if data is None or len(data) > MAX_TEXT_BYTES:
         return None
@@ -180,17 +242,19 @@ def line_changes(
     *,
     old_size: int | None,
     new_size: int | None,
+    old_path: str | None = None,
 ) -> FileLineChanges:
     """The lines that changed in one file, encoded as ``git diff -U0`` would give them.
 
     ``old_size`` and ``new_size`` are the file's size before and after, None
-    when it did not exist. ``old_lines`` count in the old file and
-    ``new_lines`` in the new one. A pure insertion touches no old line, so
-    the old lines around it stand in for it. A side whose text cannot be
-    read (binary, or too big to keep) counts as changed on every line.
+    when it did not exist; ``old_path`` is where it was, if it moved.
+    ``old_lines`` count in the old file and ``new_lines`` in the new one. A
+    pure insertion touches no old line, so the old lines around it stand in
+    for it. A side whose text cannot be read (binary, or too big to keep)
+    counts as changed on every line.
     """
     change = FileLineChanges(
-        old_path=path if old_size is not None else None,
+        old_path=(old_path or path) if old_size is not None else None,
         new_path=path if new_size is not None else None,
     )
     unreadable = old_text is None or new_text is None
@@ -216,9 +280,84 @@ def _every_line(text: str | None, size: int) -> set[int]:
     return set(range(1, count + 1))
 
 
-def _opcodes(old: list[str], new: list[str]) -> list[tuple[str, int, int, int, int]]:
-    matcher = difflib.SequenceMatcher(None, old, new, autojunk=False)
-    return [(str(tag), i1, i2, j1, j2) for tag, i1, i2, j1, j2 in matcher.get_opcodes()]
+Opcode = tuple[str, int, int, int, int]
+_HUNK = re.compile(r"^@@ -(\d+)(?:,(\d+))? \+(\d+)(?:,(\d+))? @@")
+
+
+def _opcodes(old: list[str], new: list[str]) -> list[Opcode]:
+    """How ``old`` turns into ``new``, as difflib opcodes (0-based, end exclusive).
+
+    The same diff git would show, when git is installed: its algorithm keeps
+    a change where people expect it, which matters for precision (difflib
+    sometimes marks a neighbouring line). Selection and renumbering both use
+    this, so they always agree on which lines changed.
+    """
+    if old == new:
+        return [("equal", 0, len(old), 0, len(new))]
+    hunks = _git_hunks(old, new)
+    if hunks is None:
+        matcher = difflib.SequenceMatcher(None, old, new, autojunk=False)
+        return [(str(tag), i1, i2, j1, j2) for tag, i1, i2, j1, j2 in matcher.get_opcodes()]
+    opcodes: list[Opcode] = []
+    i = j = 0
+    for old_start, old_count, new_start, new_count in hunks:
+        # git numbers a pure insertion or deletion after the line it follows.
+        i1 = old_start - 1 if old_count else old_start
+        j1 = new_start - 1 if new_count else new_start
+        if i1 > i:
+            opcodes.append(("equal", i, i1, j, j + (i1 - i)))
+        tag = "replace" if old_count and new_count else ("delete" if old_count else "insert")
+        opcodes.append((tag, i1, i1 + old_count, j1, j1 + new_count))
+        i, j = i1 + old_count, j1 + new_count
+    if i < len(old):
+        opcodes.append(("equal", i, len(old), j, len(new)))
+    return opcodes
+
+
+def _git_hunks(old: list[str], new: list[str]) -> list[tuple[int, int, int, int]] | None:
+    """``git diff --no-index -U0`` of two texts; None when git cannot be run."""
+    with tempfile.TemporaryDirectory(prefix="impacta-diff-") as tmp:
+        before, after = Path(tmp) / "a", Path(tmp) / "b"
+        before.write_text("".join(f"{line}\n" for line in old), encoding="utf-8")
+        after.write_text("".join(f"{line}\n" for line in new), encoding="utf-8")
+        try:
+            result = subprocess.run(
+                [
+                    "git",
+                    "-c",
+                    "core.quotePath=false",
+                    "diff",
+                    "--no-index",
+                    "--no-color",
+                    "--no-ext-diff",
+                    "--diff-algorithm=myers",
+                    "-U0",
+                    str(before),
+                    str(after),
+                ],
+                capture_output=True,
+                text=True,
+                encoding="utf-8",
+                errors="replace",
+                check=False,
+            )
+        except OSError:
+            return None
+    if result.returncode not in (0, 1):
+        return None
+    hunks = []
+    for line in result.stdout.splitlines():
+        match = _HUNK.match(line)
+        if match:
+            hunks.append(
+                (
+                    int(match[1]),
+                    int(match[2] if match[2] is not None else 1),
+                    int(match[3]),
+                    int(match[4] if match[4] is not None else 1),
+                )
+            )
+    return hunks
 
 
 def line_map(old_text: str, new_text: str) -> dict[int, int]:
