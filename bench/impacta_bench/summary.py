@@ -82,6 +82,8 @@ def build_summary(results_dir: Path) -> dict[str, Any]:
         if len(held_out) > 1
         else ("held-out" if True in held_out else "development"),
         "python": platform.python_version(),
+        "scopes": sorted({record.get("scope", "source") for record in everything}),
+        "map_ages": sorted({(record.get("map") or {}).get("age", 0) for record in everything}),
         "overall": _section(everything),
         "kinds": _grouped(everything, kind),
         "sizes": _grouped(mutants, size),

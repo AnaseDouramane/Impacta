@@ -16,6 +16,7 @@ from impacta_bench.env import RepoEnv, checkout, prepare
 from impacta_bench.fixes import fix_commits
 from impacta_bench.manifest import RepoSpec
 from impacta_bench.runner import (
+    StaleMapError,
     SuiteRun,
     build_parent_map,
     commit_mutants,
@@ -70,11 +71,15 @@ def run_repo(
     multi: int = 0,
     multi_size: int = 3,
     fixes: int = 0,
+    scope: str = "source",
+    map_age: int = 0,
 ) -> Path:
     """Benchmark one repository, appending one JSON record per mutant.
 
     ``fixes`` real bug fixes are replayed after the mutants, each undone as
-    one more change to select tests for.
+    one more change to select tests for. ``scope="tests"`` puts the mutants
+    in test code outside the tests instead of the source, and ``map_age``
+    records the map that many commits before the base.
 
     Re-running skips the commits and mutants already recorded, so an
     interrupted run resumes where it stopped.
@@ -94,20 +99,22 @@ def run_repo(
             break
         if commit.sha in finished:
             continue
-        chosen = commit_mutants(env, commit, mutants, seed, multi=multi, multi_size=multi_size)
+        chosen = commit_mutants(
+            env, commit, mutants, seed, multi=multi, multi_size=multi_size, scope=scope
+        )
         if not chosen:
             _append(path, {"type": "commit-skipped", "commit": commit.sha, "reason": "no mutants"})
             continue
         log(f"[{spec.name}] {commit.sha[:10]} {commit.subject[:60]}")
         try:
-            build = build_parent_map(env, commit)
-        except CoverageRunError as exc:
+            build = build_parent_map(env, commit, map_age)
+        except (CoverageRunError, StaleMapError) as exc:
             # Old commits can fail to collect with today's pytest or dependencies.
             reason = str(exc).splitlines()[0]
             _append(path, {"type": "commit-skipped", "commit": commit.sha, "reason": reason})
             log(f"[{spec.name}] skipped {commit.sha[:10]}: {reason}")
             continue
-        testmon = build_testmon(env)  # at the parent, like the map
+        testmon = build_testmon(env)  # where the map was recorded
         if not testmon.ok:
             log(f"[{spec.name}] testmon could not record {commit.sha[:10]}: {testmon.error[-200:]}")
         checkout(env.root, commit.sha)
@@ -116,6 +123,7 @@ def run_repo(
             if (commit.sha, mutant.id) in done_mutants:
                 continue
             record = _mutant_record(env, commit, mutant, build, baseline, client, testmon)
+            record["scope"] = scope
             _append(path, record)
         _append(path, {"type": "commit-done", "commit": commit.sha})
         produced += 1
@@ -212,7 +220,13 @@ def _mutant_record(
         "status": truth.status,
         "killers": sorted(truth.killers),
         "suite_seconds": round(truth.suite.seconds, 3),
-        "map": {"tests": build.tests, "files": build.files, "seconds": round(build.seconds, 3)},
+        "map": {
+            "tests": build.tests,
+            "files": build.files,
+            "seconds": round(build.seconds, 3),
+            "commit": build.commit,
+            "age": build.age,
+        },
         "testmon": ({"ok": testmon.ok, "seconds": round(testmon.seconds, 3)} if testmon else None),
         "selections": [],
     }
@@ -235,6 +249,8 @@ def run_many(
     multi: int = 0,
     multi_size: int = 3,
     fixes: int = 0,
+    scope: str = "source",
+    map_age: int = 0,
 ) -> list[Path]:
     """Benchmark several repositories, ``jobs`` at a time."""
     if jobs <= 1:
@@ -250,6 +266,8 @@ def run_many(
                 multi=multi,
                 multi_size=multi_size,
                 fixes=fixes,
+                scope=scope,
+                map_age=map_age,
             )
             for spec in specs
         ]
@@ -269,6 +287,8 @@ def run_many(
                 multi=multi,
                 multi_size=multi_size,
                 fixes=fixes,
+                scope=scope,
+                map_age=map_age,
             ): spec
             for spec in specs
         }

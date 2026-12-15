@@ -128,6 +128,22 @@ def miss_section(misses: list[tuple[str, int]]) -> list[str]:
     return [*lines, ""]
 
 
+def _conditions_note(summary: dict[str, Any]) -> list[str]:
+    notes = []
+    if "tests" in (summary.get("scopes") or []):
+        notes.append(
+            "**Bugs in test code.** The mutants are in test code outside the tests: fixtures,"
+            " helpers, `conftest.py`, setup methods; some delete a statement outright."
+        )
+    ages = [age for age in summary.get("map_ages") or [] if age]
+    if ages:
+        notes.append(
+            f"**Older maps.** The coverage map was recorded {', '.join(map(str, ages))}"
+            " commits before the base, as when a map has not been rebuilt for a while."
+        )
+    return [line for note in notes for line in (note, "")]
+
+
 def _set_note(which: str | None) -> list[str]:
     if which == "held-out":
         return [
@@ -158,6 +174,7 @@ def render_markdown(
         + ".",
         "",
         *_set_note(summary.get("set")),
+        *_conditions_note(summary),
         f"{overall['commits']} real commits from {len(summary['repos'])} repositories, "
         f"{overall['mutants']} injected bugs, {overall['killed']} of which the full test suite "
         f"detects ({overall['survived']} survived, {overall['timeout']} timed out). Only the "

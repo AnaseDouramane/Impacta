@@ -41,6 +41,18 @@ def build_parser() -> argparse.ArgumentParser:
     run.add_argument(
         "--fixes", type=int, default=0, help="Real bug fixes undone per repository, besides those."
     )
+    run.add_argument(
+        "--scope",
+        choices=("source", "tests"),
+        default="source",
+        help="Where the mutants go: the source (default), or test code outside the tests.",
+    )
+    run.add_argument(
+        "--map-age",
+        type=int,
+        default=0,
+        help="Record the map this many commits before the base, as an older map would be.",
+    )
     run.add_argument("--seed", type=int, default=0)
     run.add_argument("--jobs", type=int, default=1, help="Repositories benchmarked in parallel.")
     run.add_argument("--llm-provider", help="Also score Impacta with this model provider.")
@@ -77,6 +89,8 @@ def main(argv: Sequence[str] | None = None) -> int:
             multi=args.multi,
             multi_size=args.multi_size,
             fixes=args.fixes,
+            scope=args.scope,
+            map_age=args.map_age,
         )
         for path in paths:
             print(f"results: {path}")
