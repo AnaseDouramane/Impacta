@@ -209,3 +209,26 @@ def test_a_test_file_that_no_longer_imports_counts_as_failing(tiny_env: RepoEnv)
     }
     # The tests that could not run still count towards the suite's size.
     assert evaluate("x", ["tests/test_add.py"], False, truth).total_tests == 3
+
+
+def test_a_renamed_parameter_id_is_not_a_failure() -> None:
+    from impacta.results import TestResult
+    from impacta_bench.runner import GroundTruth, SuiteRun, _base
+
+    assert _base("t.py::test_x[12:00]") == "t.py::test_x"
+    before = SuiteRun({"t.py::test_x[12:00]": TestResult("passed", 0.1)}, 0.1)
+    after = SuiteRun({"t.py::test_x[12:01]": TestResult("passed", 0.1)}, 0.1)
+    truth = GroundTruth("survived", set(), after, before)
+    assert truth.broken_files() == set()
+
+
+def test_selecting_any_test_of_a_file_that_no_longer_imports_catches_it() -> None:
+    from impacta.results import TestResult
+    from impacta_bench.runner import GroundTruth, SuiteRun
+
+    before = SuiteRun(
+        {"a.py::t1": TestResult("passed", 1.0), "a.py::t2": TestResult("passed", 1.0)}, 2.0
+    )
+    after = SuiteRun({}, 0.0)
+    truth = GroundTruth("killed", {"a.py::t1"}, after, before)
+    assert evaluate("x", ["a.py::t2"], False, truth).caught
