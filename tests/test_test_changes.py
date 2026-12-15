@@ -172,3 +172,48 @@ def test_turning_autouse_off_runs_the_whole_file() -> None:
     )
     new = old.replace("autouse=True", "autouse=False")
     assert changed_tests(new, "t.py", {4}, (old, {4})) is None
+
+
+MIXINS = """import unittest
+
+
+class Mixin(Protocol):
+    def test_shared(self):
+        pass
+
+
+class CacheTest(unittest.TestCase, Mixin):
+    pass
+
+
+class DictTest(unittest.TestCase, Mixin):
+    def test_own(self):
+        pass
+
+
+class TestBase:
+    def test_base(self):
+        pass
+
+
+class TestChild(TestBase):
+    pass
+"""
+
+
+def test_a_mixin_test_is_named_by_the_classes_pytest_runs_it_in() -> None:
+    from impacta.test_changes import tests_containing
+
+    assert tests_containing(MIXINS, "t.py", {5}) == [
+        "t.py::CacheTest::test_shared",
+        "t.py::DictTest::test_shared",
+    ]
+
+
+def test_an_inherited_test_runs_in_the_subclass_too() -> None:
+    from impacta.test_changes import tests_containing
+
+    assert tests_containing(MIXINS, "t.py", {19}) == [
+        "t.py::TestBase::test_base",
+        "t.py::TestChild::test_base",
+    ]

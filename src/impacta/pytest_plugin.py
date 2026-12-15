@@ -191,6 +191,7 @@ def _begin(early_config: pytest.Config) -> _Session:
             coverage_plugin.ENV_COLLECTION: str(work_dir / "collection.json"),
         }
     # Set in the environment so that pytest-xdist workers, started later, see it too.
+    os.environ.pop(coverage_plugin.ENV_RUN_ONLY, None)  # left by an outer impacta run
     os.environ.update(env)
     return session
 
@@ -223,18 +224,16 @@ def pytest_collection_modifyitems(
     wanted = _wanted()
     if wanted is None:
         return
-    from impacta.coverage_plugin import project_nodeid
+    from impacta.coverage_plugin import project_nodeid, selected
     from impacta.recording import covers
 
     ids = {id(item): project_nodeid(item.nodeid, config.rootpath) for item in items}
     if wanted != _EVERYTHING:
-        selected = set(wanted)
+        chosen = set(wanted)
         keep: list[pytest.Item] = []
         drop: list[pytest.Item] = []
         for item in items:
-            nodeid = ids[id(item)]
-            parts = _ancestors(nodeid)
-            (keep if selected & parts else drop).append(item)
+            (keep if selected(ids[id(item)], chosen) else drop).append(item)
         if drop:
             config.hook.pytest_deselected(items=drop)
             items[:] = keep
@@ -258,17 +257,6 @@ def _wanted() -> list[str] | str | None:
     if value == _EVERYTHING:
         return _EVERYTHING
     return [str(nodeid) for nodeid in value] if isinstance(value, list) else None
-
-
-def _ancestors(nodeid: str) -> set[str]:
-    """The ids a selection can name a test by: itself, its function, classes and file."""
-    names = {nodeid, nodeid.split("[", 1)[0]}
-    file, _, rest = nodeid.partition("::")
-    names.add(file)
-    parts = rest.split("::")
-    for index in range(1, len(parts)):
-        names.add("::".join([file, *parts[:index]]))
-    return names
 
 
 def _failing(config: pytest.Config) -> list[str]:

@@ -216,3 +216,21 @@ def test_mcp_command_without_the_extra(
     result = runner.invoke(app, ["mcp", "--project", str(sample_project)])
     assert result.exit_code == 1
     assert "pip install 'impacta[mcp]'" in result.output
+
+
+def test_run_ignores_selected_tests_that_no_longer_exist(git_repo: GitRepo) -> None:
+    from impacta.config import load_config
+    from impacta.engine import EngineSelection
+    from impacta.runs import run_selection
+    from impacta.select import SelectedTest
+
+    repo = sample_repo_with_map(git_repo)
+    selection = EngineSelection(
+        tests=[
+            SelectedTest("tests/test_money.py::test_gone", ("deleted since",)),
+            SelectedTest("tests/test_money.py::test_format_price", ("changed",)),
+        ]
+    )
+    report = run_selection(load_config(repo.root), selection)
+    assert report.exit_code == 0
+    assert report.passed == 1

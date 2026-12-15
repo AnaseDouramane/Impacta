@@ -26,6 +26,7 @@ from impacta.results import CoverageRun
 from impacta.store import CoverageMap, CoverageSnapshot, file_sha
 from impacta.test_changes import (
     changed_tests,
+    expand_inherited,
     is_test_class,
     module_statements,
     tests_containing,
@@ -100,7 +101,8 @@ class PythonLanguage(Language):
                     if isinstance(item, ast.FunctionDef | ast.AsyncFunctionDef)
                     and item.name.startswith("test")
                 ]
-        return names
+        expanded = expand_inherited(source, "", [f"::{name}" for name in names])
+        return [nodeid.removeprefix("::") for nodeid in expanded]
 
     def function_spans(self, source: str) -> list[FunctionSpan]:
         return function_spans(source)

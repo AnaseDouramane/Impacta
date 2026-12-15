@@ -7,7 +7,7 @@ from dataclasses import dataclass, field
 from fnmatch import fnmatch
 from pathlib import Path, PurePosixPath
 
-from impacta.baseline import Manifest, decode, line_changes
+from impacta.baseline import Manifest, decode, find_renames, line_changes
 from impacta.baseline import changed_files as manifest_changes
 from impacta.budget import apply_budget
 from impacta.config import Config
@@ -281,7 +281,17 @@ def _changes(
 ) -> tuple[list[ChangedFile], list[FileLineChanges]]:
     """Changed files and lines, with line numbers in the map's numbering."""
     old = store.manifest()
-    every = [_line_changes(store, root, old, current, change.path) for change in since_map]
+    renames = find_renames(old, current, store.baseline_text, lambda p: _read_text(root, p))
+    moved = set(renames.values())
+    since_map = [
+        ChangedFile(c.path, "renamed", renames[c.path]) if c.path in renames else c
+        for c in since_map
+        if c.path not in moved
+    ]
+    every = [
+        _line_changes(store, root, old, current, change.path, change.old_path)
+        for change in since_map
+    ]
     if base is None:
         return since_map, every
     changes = working_tree_changes(root, base)  # a bad ref is the caller's to report
@@ -289,23 +299,32 @@ def _changes(
 
 
 def _line_changes(
-    store: CoverageMap, root: Path, old: Manifest, new: Manifest, path: str
+    store: CoverageMap,
+    root: Path,
+    old: Manifest,
+    new: Manifest,
+    path: str,
+    old_path: str | None = None,
 ) -> FileLineChanges:
-    before, after = old.get(path), new.get(path)
-    old_text = store.baseline_text(path) if before is not None else None
-    new_text: str | None = None
-    if after is not None:
-        try:
-            new_text = decode((root / path).read_bytes())
-        except OSError:
-            new_text = None
+    source = old_path or path
+    before, after = old.get(source), new.get(path)
+    old_text = store.baseline_text(source) if before is not None else None
+    new_text = _read_text(root, path) if after is not None else None
     return line_changes(
         path,
         old_text,
         new_text,
         old_size=before.size if before is not None else None,
         new_size=after.size if after is not None else None,
+        old_path=source,
     )
+
+
+def _read_text(root: Path, path: str) -> str | None:
+    try:
+        return decode((root / path).read_bytes())
+    except OSError:
+        return None
 
 
 def _narrow_to_base(
