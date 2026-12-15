@@ -1,0 +1,1985 @@
+{
+  "generated_at": "2026-12-15T18:24:50+00:00",
+  "impacta_version": "0.1.0",
+  "impacta_commit": "fce604259cb81d7dd0655b0cdd3c9bfeb19030cd",
+  "set": "held-out",
+  "python": "3.13.18",
+  "scopes": [
+    "source"
+  ],
+  "map_ages": [
+    10
+  ],
+  "overall": {
+    "commits": 50,
+    "mutants": 137,
+    "killed": 104,
+    "survived": 31,
+    "timeout": 2,
+    "suite_tests": 962,
+    "strategies": [
+      {
+        "strategy": "filename",
+        "mutants": 104,
+        "caught": 73,
+        "safety": 0.7019230769230769,
+        "mean_selection_ratio": 0.06913487923855174,
+        "median_selection_ratio": 0.03408240401167577,
+        "mean_time_ratio": 0.04004407460460414,
+        "full_suite_rate": 0.0,
+        "miss_rate_ci": [
+          0.21864009580118127,
+          0.39189929752962915
+        ],
+        "mean_selection_ci": [
+          0.044792310682085286,
+          0.09630652174422047
+        ],
+        "median_first_failure_ratio": 0.0024093780656147317,
+        "errors": 0
+      },
+      {
+        "strategy": "impacta",
+        "mutants": 104,
+        "caught": 102,
+        "safety": 0.9807692307692307,
+        "mean_selection_ratio": 0.34992609750160286,
+        "median_selection_ratio": 0.1334942619707163,
+        "mean_time_ratio": 0.3772038597395937,
+        "full_suite_rate": 0.07692307692307693,
+        "miss_rate_ci": [
+          0.0052897115374753376,
+          0.06742312972635905
+        ],
+        "mean_selection_ci": [
+          0.2347358794579239,
+          0.4808920273527837
+        ],
+        "median_first_failure_ratio": 0.0018119936618507192,
+        "errors": 0
+      },
+      {
+        "strategy": "impacta-static",
+        "mutants": 104,
+        "caught": 103,
+        "safety": 0.9903846153846154,
+        "mean_selection_ratio": 0.5393954640550859,
+        "median_selection_ratio": 0.37819025522041766,
+        "mean_time_ratio": 0.509736261076603,
+        "full_suite_rate": 0.07692307692307693,
+        "miss_rate_ci": [
+          0.0016993728308729132,
+          0.052467725258238174
+        ],
+        "mean_selection_ci": [
+          0.4098883793913914,
+          0.6668947922700044
+        ],
+        "median_first_failure_ratio": 0.012649670141554152,
+        "errors": 0
+      },
+      {
+        "strategy": "picked",
+        "mutants": 104,
+        "caught": 65,
+        "safety": 0.625,
+        "mean_selection_ratio": 0.06577775750100813,
+        "median_selection_ratio": 0.02535211267605634,
+        "mean_time_ratio": 0.05228366819444573,
+        "full_suite_rate": 0.0,
+        "miss_rate_ci": [
+          0.28797271897883203,
+          0.47093261974976486
+        ],
+        "mean_selection_ci": [
+          0.04091000444942435,
+          0.09552161549334201
+        ],
+        "median_first_failure_ratio": 0.003414262431183002,
+        "errors": 0
+      },
+      {
+        "strategy": "random",
+        "mutants": 104,
+        "caught": 67,
+        "safety": 0.6442307692307693,
+        "mean_selection_ratio": 0.34992609750160286,
+        "median_selection_ratio": 0.1334942619707163,
+        "mean_time_ratio": 0.33960103046741563,
+        "full_suite_rate": 0.0,
+        "miss_rate_ci": [
+          0.27040432467846115,
+          0.45140952770068915
+        ],
+        "mean_selection_ci": [
+          0.22909666627197997,
+          0.47523285231914253
+        ],
+        "median_first_failure_ratio": 0.015639182941080822,
+        "errors": 0
+      },
+      {
+        "strategy": "run-all",
+        "mutants": 104,
+        "caught": 104,
+        "safety": 1.0,
+        "mean_selection_ratio": 1.0,
+        "median_selection_ratio": 1.0,
+        "mean_time_ratio": 1.0,
+        "full_suite_rate": 1.0,
+        "miss_rate_ci": [
+          0.0,
+          0.035621354914387775
+        ],
+        "mean_selection_ci": [
+          1.0,
+          1.0
+        ],
+        "median_first_failure_ratio": 0.18308920641885024,
+        "errors": 0
+      },
+      {
+        "strategy": "testmon",
+        "mutants": 104,
+        "caught": 100,
+        "safety": 0.9615384615384616,
+        "mean_selection_ratio": 0.7041274680870878,
+        "median_selection_ratio": 0.9380281690140845,
+        "mean_time_ratio": 0.6987516466644719,
+        "full_suite_rate": 0.0,
+        "miss_rate_ci": [
+          0.01505681323939971,
+          0.09474751437388132
+        ],
+        "mean_selection_ci": [
+          0.5867436331050069,
+          0.8079150650164278
+        ],
+        "median_first_failure_ratio": 0.02876967066331095,
+        "errors": 2
+      }
+    ]
+  },
+  "kinds": {
+    "application": {
+      "commits": 24,
+      "mutants": 66,
+      "killed": 58,
+      "survived": 8,
+      "timeout": 0,
+      "suite_tests": 429,
+      "strategies": [
+        {
+          "strategy": "filename",
+          "mutants": 58,
+          "caught": 44,
+          "safety": 0.7586206896551724,
+          "mean_selection_ratio": 0.06455808178825229,
+          "median_selection_ratio": 0.06773255813953488,
+          "mean_time_ratio": 0.030255155049698734,
+          "full_suite_rate": 0.0,
+          "miss_rate_ci": [
+            0.1495887429887828,
+            0.36529980358343395
+          ],
+          "mean_selection_ci": [
+            0.04495177955990124,
+            0.08613947026543409
+          ],
+          "median_first_failure_ratio": 0.002528004572682839,
+          "errors": 0
+        },
+        {
+          "strategy": "impacta",
+          "mutants": 58,
+          "caught": 57,
+          "safety": 0.9827586206896551,
+          "mean_selection_ratio": 0.3832866105347376,
+          "median_selection_ratio": 0.13331933485701364,
+          "mean_time_ratio": 0.3665753744519674,
+          "full_suite_rate": 0.10344827586206896,
+          "miss_rate_ci": [
+            0.0030500384123437127,
+            0.09140858185579415
+          ],
+          "mean_selection_ci": [
+            0.2117588553977985,
+            0.5648260237693445
+          ],
+          "median_first_failure_ratio": 0.001988332303926772,
+          "errors": 0
+        },
+        {
+          "strategy": "impacta-static",
+          "mutants": 58,
+          "caught": 57,
+          "safety": 0.9827586206896551,
+          "mean_selection_ratio": 0.381957095743472,
+          "median_selection_ratio": 0.34293193717277487,
+          "mean_time_ratio": 0.3543079701155162,
+          "full_suite_rate": 0.10344827586206896,
+          "miss_rate_ci": [
+            0.0030500384123437127,
+            0.09140858185579415
+          ],
+          "mean_selection_ci": [
+            0.2602644989112876,
+            0.529730076206261
+          ],
+          "median_first_failure_ratio": 0.0071817703638426215,
+          "errors": 0
+        },
+        {
+          "strategy": "picked",
+          "mutants": 58,
+          "caught": 35,
+          "safety": 0.603448275862069,
+          "mean_selection_ratio": 0.048824261088455084,
+          "median_selection_ratio": 0.02535211267605634,
+          "mean_time_ratio": 0.02434631887944351,
+          "full_suite_rate": 0.0,
+          "miss_rate_ci": [
+            0.2808875771381092,
+            0.5250678414907776
+          ],
+          "mean_selection_ci": [
+            0.02836078177977546,
+            0.07350120390351819
+          ],
+          "median_first_failure_ratio": 0.0029685247167543618,
+          "errors": 0
+        },
+        {
+          "strategy": "random",
+          "mutants": 58,
+          "caught": 38,
+          "safety": 0.6551724137931034,
+          "mean_selection_ratio": 0.3832866105347376,
+          "median_selection_ratio": 0.13331933485701364,
+          "mean_time_ratio": 0.3709409145228718,
+          "full_suite_rate": 0.0,
+          "miss_rate_ci": [
+            0.23561089257705328,
+            0.4733222353662768
+          ],
+          "mean_selection_ci": [
+            0.20761670726946482,
+            0.5664538242472433
+          ],
+          "median_first_failure_ratio": 0.011492236559032514,
+          "errors": 0
+        },
+        {
+          "strategy": "run-all",
+          "mutants": 58,
+          "caught": 58,
+          "safety": 1.0,
+          "mean_selection_ratio": 1.0,
+          "median_selection_ratio": 1.0,
+          "mean_time_ratio": 1.0,
+          "full_suite_rate": 1.0,
+          "miss_rate_ci": [
+            0.0,
+            0.06211785670628563
+          ],
+          "mean_selection_ci": [
+            1.0,
+            1.0
+          ],
+          "median_first_failure_ratio": 0.11049685364204145,
+          "errors": 0
+        },
+        {
+          "strategy": "testmon",
+          "mutants": 58,
+          "caught": 58,
+          "safety": 1.0,
+          "mean_selection_ratio": 0.7513246240716107,
+          "median_selection_ratio": 0.951048951048951,
+          "mean_time_ratio": 0.7337338397887345,
+          "full_suite_rate": 0.0,
+          "miss_rate_ci": [
+            0.0,
+            0.06211785670628563
+          ],
+          "mean_selection_ci": [
+            0.5862999409140534,
+            0.889073312497043
+          ],
+          "median_first_failure_ratio": 0.03261904756305861,
+          "errors": 0
+        }
+      ]
+    },
+    "library": {
+      "commits": 26,
+      "mutants": 71,
+      "killed": 46,
+      "survived": 23,
+      "timeout": 2,
+      "suite_tests": 962,
+      "strategies": [
+        {
+          "strategy": "filename",
+          "mutants": 46,
+          "caught": 29,
+          "safety": 0.6304347826086957,
+          "mean_selection_ratio": 0.0749056238497989,
+          "median_selection_ratio": 0.009901028922768052,
+          "mean_time_ratio": 0.052386625347745734,
+          "full_suite_rate": 0.0,
+          "miss_rate_ci": [
+            0.24523754507101056,
+            0.513999036896231
+          ],
+          "mean_selection_ci": [
+            0.026855690068500738,
+            0.134472149972237
+          ],
+          "median_first_failure_ratio": 0.0016679663742541085,
+          "errors": 0
+        },
+        {
+          "strategy": "impacta",
+          "mutants": 46,
+          "caught": 45,
+          "safety": 0.9782608695652174,
+          "mean_selection_ratio": 0.3078628419380851,
+          "median_selection_ratio": 0.14859895403248005,
+          "mean_time_ratio": 0.3906049933631225,
+          "full_suite_rate": 0.043478260869565216,
+          "miss_rate_ci": [
+            0.0038478542154899292,
+            0.11335294633106316
+          ],
+          "mean_selection_ci": [
+            0.15921013637894685,
+            0.475870972563511
+          ],
+          "median_first_failure_ratio": 0.0017225168055263935,
+          "errors": 0
+        },
+        {
+          "strategy": "impacta-static",
+          "mutants": 46,
+          "caught": 46,
+          "safety": 1.0,
+          "mean_selection_ratio": 0.737904711056686,
+          "median_selection_ratio": 1.0,
+          "mean_time_ratio": 0.7057110627231907,
+          "full_suite_rate": 0.043478260869565216,
+          "miss_rate_ci": [
+            0.0,
+            0.07707356420776004
+          ],
+          "mean_selection_ci": [
+            0.5376832040877564,
+            0.9221657484546963
+          ],
+          "median_first_failure_ratio": 0.061390007623735,
+          "errors": 0
+        },
+        {
+          "strategy": "picked",
+          "mutants": 46,
+          "caught": 30,
+          "safety": 0.6521739130434783,
+          "mean_selection_ratio": 0.0871539051516185,
+          "median_selection_ratio": 0.025,
+          "mean_time_ratio": 0.08750902167857896,
+          "full_suite_rate": 0.0,
+          "miss_rate_ci": [
+            0.22680993290439397,
+            0.49229941272405464
+          ],
+          "mean_selection_ci": [
+            0.0373216023022883,
+            0.142552126016143
+          ],
+          "median_first_failure_ratio": 0.004037786762596668,
+          "errors": 0
+        },
+        {
+          "strategy": "random",
+          "mutants": 46,
+          "caught": 29,
+          "safety": 0.6304347826086957,
+          "mean_selection_ratio": 0.3078628419380851,
+          "median_selection_ratio": 0.14859895403248005,
+          "mean_time_ratio": 0.3000855244844491,
+          "full_suite_rate": 0.0,
+          "miss_rate_ci": [
+            0.24523754507101056,
+            0.513999036896231
+          ],
+          "mean_selection_ci": [
+            0.1628781127337971,
+            0.4848111024318165
+          ],
+          "median_first_failure_ratio": 0.015715551378682947,
+          "errors": 0
+        },
+        {
+          "strategy": "run-all",
+          "mutants": 46,
+          "caught": 46,
+          "safety": 1.0,
+          "mean_selection_ratio": 1.0,
+          "median_selection_ratio": 1.0,
+          "mean_time_ratio": 1.0,
+          "full_suite_rate": 1.0,
+          "miss_rate_ci": [
+            0.0,
+            0.07707356420776004
+          ],
+          "mean_selection_ci": [
+            1.0,
+            1.0
+          ],
+          "median_first_failure_ratio": 0.2121363981517565,
+          "errors": 0
+        },
+        {
+          "strategy": "testmon",
+          "mutants": 46,
+          "caught": 42,
+          "safety": 0.9130434782608695,
+          "mean_selection_ratio": 0.644618010541385,
+          "median_selection_ratio": 0.6724667349027635,
+          "mean_time_ratio": 0.654643664029532,
+          "full_suite_rate": 0.0,
+          "miss_rate_ci": [
+            0.034335867656048014,
+            0.20324664190688416
+          ],
+          "mean_selection_ci": [
+            0.4754660679616053,
+            0.7975778795350431
+          ],
+          "median_first_failure_ratio": 0.027348929731704254,
+          "errors": 2
+        }
+      ]
+    }
+  },
+  "sizes": {
+    "multi-line": {
+      "commits": 28,
+      "mutants": 28,
+      "killed": 23,
+      "survived": 4,
+      "timeout": 1,
+      "suite_tests": 962,
+      "strategies": [
+        {
+          "strategy": "filename",
+          "mutants": 23,
+          "caught": 17,
+          "safety": 0.7391304347826086,
+          "mean_selection_ratio": 0.07279511048198083,
+          "median_selection_ratio": 0.04032258064516129,
+          "mean_time_ratio": 0.043775613932323154,
+          "full_suite_rate": 0.0,
+          "miss_rate_ci": [
+            0.12548615971944993,
+            0.46470005002993314
+          ],
+          "mean_selection_ci": [
+            0.04068579869045494,
+            0.11065375931840496
+          ],
+          "median_first_failure_ratio": 0.0019164691578730621,
+          "errors": 0
+        },
+        {
+          "strategy": "impacta",
+          "mutants": 23,
+          "caught": 23,
+          "safety": 1.0,
+          "mean_selection_ratio": 0.3339886079503632,
+          "median_selection_ratio": 0.12571428571428572,
+          "mean_time_ratio": 0.3514997506496187,
+          "full_suite_rate": 0.043478260869565216,
+          "miss_rate_ci": [
+            0.0,
+            0.14311662038507353
+          ],
+          "mean_selection_ci": [
+            0.19290981909298024,
+            0.490838938627157
+          ],
+          "median_first_failure_ratio": 0.0017225168055263935,
+          "errors": 0
+        },
+        {
+          "strategy": "impacta-static",
+          "mutants": 23,
+          "caught": 23,
+          "safety": 1.0,
+          "mean_selection_ratio": 0.48381052183540846,
+          "median_selection_ratio": 0.35664335664335667,
+          "mean_time_ratio": 0.44640793880201046,
+          "full_suite_rate": 0.043478260869565216,
+          "miss_rate_ci": [
+            0.0,
+            0.14311662038507353
+          ],
+          "mean_selection_ci": [
+            0.3297850831877846,
+            0.6362366500964278
+          ],
+          "median_first_failure_ratio": 0.009028951015273437,
+          "errors": 0
+        },
+        {
+          "strategy": "picked",
+          "mutants": 23,
+          "caught": 15,
+          "safety": 0.6521739130434783,
+          "mean_selection_ratio": 0.0750848876334481,
+          "median_selection_ratio": 0.06279069767441861,
+          "mean_time_ratio": 0.047177437976551606,
+          "full_suite_rate": 0.0,
+          "miss_rate_ci": [
+            0.18811275843801456,
+            0.5510966477661382
+          ],
+          "mean_selection_ci": [
+            0.04133958156901197,
+            0.11592123676951602
+          ],
+          "median_first_failure_ratio": 0.003168510827148743,
+          "errors": 0
+        },
+        {
+          "strategy": "random",
+          "mutants": 23,
+          "caught": 16,
+          "safety": 0.6956521739130435,
+          "mean_selection_ratio": 0.3339886079503632,
+          "median_selection_ratio": 0.12571428571428572,
+          "mean_time_ratio": 0.34335957970307346,
+          "full_suite_rate": 0.0,
+          "miss_rate_ci": [
+            0.1560402436889323,
+            0.5086575642878356
+          ],
+          "mean_selection_ci": [
+            0.18965720234049865,
+            0.48959689213080543
+          ],
+          "median_first_failure_ratio": 0.0040399659253890765,
+          "errors": 0
+        },
+        {
+          "strategy": "run-all",
+          "mutants": 23,
+          "caught": 23,
+          "safety": 1.0,
+          "mean_selection_ratio": 1.0,
+          "median_selection_ratio": 1.0,
+          "mean_time_ratio": 1.0,
+          "full_suite_rate": 1.0,
+          "miss_rate_ci": [
+            0.0,
+            0.14311662038507353
+          ],
+          "mean_selection_ci": [
+            1.0,
+            1.0
+          ],
+          "median_first_failure_ratio": 0.12324071925007034,
+          "errors": 0
+        },
+        {
+          "strategy": "testmon",
+          "mutants": 23,
+          "caught": 22,
+          "safety": 0.9565217391304348,
+          "mean_selection_ratio": 0.6761670527923703,
+          "median_selection_ratio": 0.9380281690140845,
+          "mean_time_ratio": 0.6302587396984209,
+          "full_suite_rate": 0.0,
+          "miss_rate_ci": [
+            0.007716666057951335,
+            0.2099115525545071
+          ],
+          "mean_selection_ci": [
+            0.5315065973512959,
+            0.8109252408023789
+          ],
+          "median_first_failure_ratio": 0.0340011706107122,
+          "errors": 1
+        }
+      ]
+    },
+    "single-line": {
+      "commits": 50,
+      "mutants": 109,
+      "killed": 81,
+      "survived": 27,
+      "timeout": 1,
+      "suite_tests": 962,
+      "strategies": [
+        {
+          "strategy": "filename",
+          "mutants": 81,
+          "caught": 56,
+          "safety": 0.691358024691358,
+          "mean_selection_ratio": 0.06809555431757806,
+          "median_selection_ratio": 0.027842227378190254,
+          "mean_time_ratio": 0.03898450170907899,
+          "full_suite_rate": 0.0,
+          "miss_rate_ci": [
+            0.2186320691527478,
+            0.4159805317058377
+          ],
+          "mean_selection_ci": [
+            0.0449734233381992,
+            0.09434178631664869
+          ],
+          "median_first_failure_ratio": 0.0024675894418075524,
+          "errors": 0
+        },
+        {
+          "strategy": "impacta",
+          "mutants": 81,
+          "caught": 79,
+          "safety": 0.9753086419753086,
+          "mean_selection_ratio": 0.35445155749763385,
+          "median_selection_ratio": 0.14127423822714683,
+          "mean_time_ratio": 0.3845025573824261,
+          "full_suite_rate": 0.08641975308641975,
+          "miss_rate_ci": [
+            0.006797587362488061,
+            0.08562725993141806
+          ],
+          "mean_selection_ci": [
+            0.238288508204635,
+            0.4831919857166497
+          ],
+          "median_first_failure_ratio": 0.001988332303926772,
+          "errors": 0
+        },
+        {
+          "strategy": "impacta-static",
+          "mutants": 81,
+          "caught": 80,
+          "safety": 0.9876543209876543,
+          "mean_selection_ratio": 0.555178842710056,
+          "median_selection_ratio": 0.3855421686746988,
+          "mean_time_ratio": 0.5277183772780305,
+          "full_suite_rate": 0.08641975308641975,
+          "miss_rate_ci": [
+            0.0021826500344149236,
+            0.06666881666972253
+          ],
+          "mean_selection_ci": [
+            0.42958583713136744,
+            0.6836717073413773
+          ],
+          "median_first_failure_ratio": 0.013086520514207702,
+          "errors": 0
+        },
+        {
+          "strategy": "picked",
+          "mutants": 81,
+          "caught": 50,
+          "safety": 0.6172839506172839,
+          "mean_selection_ratio": 0.06313499215475975,
+          "median_selection_ratio": 0.025,
+          "mean_time_ratio": 0.05373358541681073,
+          "full_suite_rate": 0.0,
+          "miss_rate_ci": [
+            0.2844653590076877,
+            0.49158752538950984
+          ],
+          "mean_selection_ci": [
+            0.03927727076151473,
+            0.09094475565149626
+          ],
+          "median_first_failure_ratio": 0.0034838615593784433,
+          "errors": 0
+        },
+        {
+          "strategy": "random",
+          "mutants": 81,
+          "caught": 51,
+          "safety": 0.6296296296296297,
+          "mean_selection_ratio": 0.35445155749763385,
+          "median_selection_ratio": 0.14127423822714683,
+          "mean_time_ratio": 0.33853378809185847,
+          "full_suite_rate": 0.0,
+          "miss_rate_ci": [
+            0.27331684185034594,
+            0.47916266195708285
+          ],
+          "mean_selection_ci": [
+            0.23673199036702122,
+            0.47799085015692194
+          ],
+          "median_first_failure_ratio": 0.017335978659469273,
+          "errors": 0
+        },
+        {
+          "strategy": "run-all",
+          "mutants": 81,
+          "caught": 81,
+          "safety": 1.0,
+          "mean_selection_ratio": 1.0,
+          "median_selection_ratio": 1.0,
+          "mean_time_ratio": 1.0,
+          "full_suite_rate": 1.0,
+          "miss_rate_ci": [
+            0.0,
+            0.045278086114368794
+          ],
+          "mean_selection_ci": [
+            1.0,
+            1.0
+          ],
+          "median_first_failure_ratio": 0.20861425852582072,
+          "errors": 0
+        },
+        {
+          "strategy": "testmon",
+          "mutants": 81,
+          "caught": 78,
+          "safety": 0.9629629629629629,
+          "mean_selection_ratio": 0.7120668452695385,
+          "median_selection_ratio": 0.9380281690140845,
+          "mean_time_ratio": 0.7182002498770542,
+          "full_suite_rate": 0.0,
+          "miss_rate_ci": [
+            0.01267511408468567,
+            0.10332311379898912
+          ],
+          "mean_selection_ci": [
+            0.5958070560960977,
+            0.8108769390232812
+          ],
+          "median_first_failure_ratio": 0.02876967066331095,
+          "errors": 1
+        }
+      ]
+    }
+  },
+  "origins": {
+    "injected": {
+      "commits": 50,
+      "mutants": 137,
+      "killed": 104,
+      "survived": 31,
+      "timeout": 2,
+      "suite_tests": 962,
+      "strategies": [
+        {
+          "strategy": "filename",
+          "mutants": 104,
+          "caught": 73,
+          "safety": 0.7019230769230769,
+          "mean_selection_ratio": 0.06913487923855174,
+          "median_selection_ratio": 0.03408240401167577,
+          "mean_time_ratio": 0.04004407460460414,
+          "full_suite_rate": 0.0,
+          "miss_rate_ci": [
+            0.21864009580118127,
+            0.39189929752962915
+          ],
+          "mean_selection_ci": [
+            0.044792310682085286,
+            0.09630652174422047
+          ],
+          "median_first_failure_ratio": 0.0024093780656147317,
+          "errors": 0
+        },
+        {
+          "strategy": "impacta",
+          "mutants": 104,
+          "caught": 102,
+          "safety": 0.9807692307692307,
+          "mean_selection_ratio": 0.34992609750160286,
+          "median_selection_ratio": 0.1334942619707163,
+          "mean_time_ratio": 0.3772038597395937,
+          "full_suite_rate": 0.07692307692307693,
+          "miss_rate_ci": [
+            0.0052897115374753376,
+            0.06742312972635905
+          ],
+          "mean_selection_ci": [
+            0.2347358794579239,
+            0.4808920273527837
+          ],
+          "median_first_failure_ratio": 0.0018119936618507192,
+          "errors": 0
+        },
+        {
+          "strategy": "impacta-static",
+          "mutants": 104,
+          "caught": 103,
+          "safety": 0.9903846153846154,
+          "mean_selection_ratio": 0.5393954640550859,
+          "median_selection_ratio": 0.37819025522041766,
+          "mean_time_ratio": 0.509736261076603,
+          "full_suite_rate": 0.07692307692307693,
+          "miss_rate_ci": [
+            0.0016993728308729132,
+            0.052467725258238174
+          ],
+          "mean_selection_ci": [
+            0.4098883793913914,
+            0.6668947922700044
+          ],
+          "median_first_failure_ratio": 0.012649670141554152,
+          "errors": 0
+        },
+        {
+          "strategy": "picked",
+          "mutants": 104,
+          "caught": 65,
+          "safety": 0.625,
+          "mean_selection_ratio": 0.06577775750100813,
+          "median_selection_ratio": 0.02535211267605634,
+          "mean_time_ratio": 0.05228366819444573,
+          "full_suite_rate": 0.0,
+          "miss_rate_ci": [
+            0.28797271897883203,
+            0.47093261974976486
+          ],
+          "mean_selection_ci": [
+            0.04091000444942435,
+            0.09552161549334201
+          ],
+          "median_first_failure_ratio": 0.003414262431183002,
+          "errors": 0
+        },
+        {
+          "strategy": "random",
+          "mutants": 104,
+          "caught": 67,
+          "safety": 0.6442307692307693,
+          "mean_selection_ratio": 0.34992609750160286,
+          "median_selection_ratio": 0.1334942619707163,
+          "mean_time_ratio": 0.33960103046741563,
+          "full_suite_rate": 0.0,
+          "miss_rate_ci": [
+            0.27040432467846115,
+            0.45140952770068915
+          ],
+          "mean_selection_ci": [
+            0.22909666627197997,
+            0.47523285231914253
+          ],
+          "median_first_failure_ratio": 0.015639182941080822,
+          "errors": 0
+        },
+        {
+          "strategy": "run-all",
+          "mutants": 104,
+          "caught": 104,
+          "safety": 1.0,
+          "mean_selection_ratio": 1.0,
+          "median_selection_ratio": 1.0,
+          "mean_time_ratio": 1.0,
+          "full_suite_rate": 1.0,
+          "miss_rate_ci": [
+            0.0,
+            0.035621354914387775
+          ],
+          "mean_selection_ci": [
+            1.0,
+            1.0
+          ],
+          "median_first_failure_ratio": 0.18308920641885024,
+          "errors": 0
+        },
+        {
+          "strategy": "testmon",
+          "mutants": 104,
+          "caught": 100,
+          "safety": 0.9615384615384616,
+          "mean_selection_ratio": 0.7041274680870878,
+          "median_selection_ratio": 0.9380281690140845,
+          "mean_time_ratio": 0.6987516466644719,
+          "full_suite_rate": 0.0,
+          "miss_rate_ci": [
+            0.01505681323939971,
+            0.09474751437388132
+          ],
+          "mean_selection_ci": [
+            0.5867436331050069,
+            0.8079150650164278
+          ],
+          "median_first_failure_ratio": 0.02876967066331095,
+          "errors": 2
+        }
+      ]
+    }
+  },
+  "repos": {
+    "boltons": {
+      "commits": 8,
+      "mutants": 26,
+      "killed": 13,
+      "survived": 13,
+      "timeout": 0,
+      "suite_tests": 501,
+      "strategies": [
+        {
+          "strategy": "filename",
+          "mutants": 13,
+          "caught": 13,
+          "safety": 1.0,
+          "mean_selection_ratio": 0.13139177995678655,
+          "median_selection_ratio": 0.04032258064516129,
+          "mean_time_ratio": 0.03102465385777202,
+          "full_suite_rate": 0.0,
+          "miss_rate_ci": [
+            0.0,
+            0.22809537513180025
+          ],
+          "mean_selection_ci": [
+            0.014961484544233492,
+            0.27125648289885534
+          ],
+          "median_first_failure_ratio": 0.0015010870223235138,
+          "errors": 0
+        },
+        {
+          "strategy": "impacta",
+          "mutants": 13,
+          "caught": 13,
+          "safety": 1.0,
+          "mean_selection_ratio": 0.07675957103021773,
+          "median_selection_ratio": 0.038306451612903226,
+          "mean_time_ratio": 0.02575170382664857,
+          "full_suite_rate": 0.0,
+          "miss_rate_ci": [
+            0.0,
+            0.22809537513180025
+          ],
+          "mean_selection_ci": [
+            0.011329041264174503,
+            0.14138703300553013
+          ],
+          "median_first_failure_ratio": 0.0003246702227216196,
+          "errors": 0
+        },
+        {
+          "strategy": "impacta-static",
+          "mutants": 13,
+          "caught": 13,
+          "safety": 1.0,
+          "mean_selection_ratio": 0.14179425274038931,
+          "median_selection_ratio": 0.04435483870967742,
+          "mean_time_ratio": 0.03250702571366784,
+          "full_suite_rate": 0.0,
+          "miss_rate_ci": [
+            0.0,
+            0.22809537513180025
+          ],
+          "mean_selection_ci": [
+            0.01563352755498618,
+            0.30751004679328375
+          ],
+          "median_first_failure_ratio": 0.0016679663742541085,
+          "errors": 0
+        },
+        {
+          "strategy": "picked",
+          "mutants": 13,
+          "caught": 13,
+          "safety": 1.0,
+          "mean_selection_ratio": 0.1364005937115164,
+          "median_selection_ratio": 0.04032258064516129,
+          "mean_time_ratio": 0.03104981457079193,
+          "full_suite_rate": 0.0,
+          "miss_rate_ci": [
+            0.0,
+            0.22809537513180025
+          ],
+          "mean_selection_ci": [
+            0.012326438430926508,
+            0.2904995544791976
+          ],
+          "median_first_failure_ratio": 0.0008702791949166245,
+          "errors": 0
+        },
+        {
+          "strategy": "random",
+          "mutants": 13,
+          "caught": 5,
+          "safety": 0.38461538461538464,
+          "mean_selection_ratio": 0.07675957103021773,
+          "median_selection_ratio": 0.038306451612903226,
+          "mean_time_ratio": 0.055734281865792455,
+          "full_suite_rate": 0.0,
+          "miss_rate_ci": [
+            0.3552289133643685,
+            0.8229029231436777
+          ],
+          "mean_selection_ci": [
+            0.011329041264174503,
+            0.14138703300553013
+          ],
+          "median_first_failure_ratio": 0.0017795418430608559,
+          "errors": 0
+        },
+        {
+          "strategy": "run-all",
+          "mutants": 13,
+          "caught": 13,
+          "safety": 1.0,
+          "mean_selection_ratio": 1.0,
+          "median_selection_ratio": 1.0,
+          "mean_time_ratio": 1.0,
+          "full_suite_rate": 1.0,
+          "miss_rate_ci": [
+            0.0,
+            0.22809537513180025
+          ],
+          "mean_selection_ci": [
+            1.0,
+            1.0
+          ],
+          "median_first_failure_ratio": 0.7307138784857586,
+          "errors": 0
+        },
+        {
+          "strategy": "testmon",
+          "mutants": 13,
+          "caught": 13,
+          "safety": 1.0,
+          "mean_selection_ratio": 0.3601396577373683,
+          "median_selection_ratio": 0.4475806451612903,
+          "mean_time_ratio": 0.1296218478849658,
+          "full_suite_rate": 0.0,
+          "miss_rate_ci": [
+            0.0,
+            0.22809537513180025
+          ],
+          "mean_selection_ci": [
+            0.18205594143532433,
+            0.5162766683734425
+          ],
+          "median_first_failure_ratio": 0.030597337279088043,
+          "errors": 0
+        }
+      ],
+      "ref": "d31d821d56c8f7756af9c30a864077f2e5855321",
+      "kind": "library"
+    },
+    "cachetools": {
+      "commits": 8,
+      "mutants": 22,
+      "killed": 20,
+      "survived": 0,
+      "timeout": 2,
+      "suite_tests": 480,
+      "strategies": [
+        {
+          "strategy": "filename",
+          "mutants": 20,
+          "caught": 7,
+          "safety": 0.35,
+          "mean_selection_ratio": 0.04868082368082368,
+          "median_selection_ratio": 0.0,
+          "mean_time_ratio": 0.06311245541376256,
+          "full_suite_rate": 0.0,
+          "miss_rate_ci": [
+            0.4328542750684442,
+            0.818808176876017
+          ],
+          "mean_selection_ci": [
+            0.0019584802193497843,
+            0.1180723481761544
+          ],
+          "median_first_failure_ratio": 0.00943110504276221,
+          "errors": 0
+        },
+        {
+          "strategy": "impacta",
+          "mutants": 20,
+          "caught": 20,
+          "safety": 1.0,
+          "mean_selection_ratio": 0.315140661365517,
+          "median_selection_ratio": 0.16957831325301204,
+          "mean_time_ratio": 0.41966023679017866,
+          "full_suite_rate": 0.0,
+          "miss_rate_ci": [
+            0.0,
+            0.16112516018512965
+          ],
+          "mean_selection_ci": [
+            0.0870483257244555,
+            0.6109348815732166
+          ],
+          "median_first_failure_ratio": 0.004789004884116869,
+          "errors": 0
+        },
+        {
+          "strategy": "impacta-static",
+          "mutants": 20,
+          "caught": 20,
+          "safety": 1.0,
+          "mean_selection_ratio": 0.9552521008403362,
+          "median_selection_ratio": 1.0,
+          "mean_time_ratio": 0.9522068231825972,
+          "full_suite_rate": 0.0,
+          "miss_rate_ci": [
+            0.0,
+            0.16112516018512965
+          ],
+          "mean_selection_ci": [
+            0.8210084033613445,
+            1.0
+          ],
+          "median_first_failure_ratio": 0.1523218623780047,
+          "errors": 0
+        },
+        {
+          "strategy": "picked",
+          "mutants": 20,
+          "caught": 14,
+          "safety": 0.7,
+          "mean_selection_ratio": 0.09419155511991038,
+          "median_selection_ratio": 0.09839357429718876,
+          "mean_time_ratio": 0.17693618663632743,
+          "full_suite_rate": 0.0,
+          "miss_rate_ci": [
+            0.14547724402157294,
+            0.518972820052479
+          ],
+          "mean_selection_ci": [
+            0.027374551971326162,
+            0.15603585475678805
+          ],
+          "median_first_failure_ratio": 0.020088883387034333,
+          "errors": 0
+        },
+        {
+          "strategy": "random",
+          "mutants": 20,
+          "caught": 13,
+          "safety": 0.65,
+          "mean_selection_ratio": 0.315140661365517,
+          "median_selection_ratio": 0.16957831325301204,
+          "mean_time_ratio": 0.31112132484571914,
+          "full_suite_rate": 0.0,
+          "miss_rate_ci": [
+            0.18119182312398308,
+            0.5671457249315559
+          ],
+          "mean_selection_ci": [
+            0.08821080653643353,
+            0.6255207056815283
+          ],
+          "median_first_failure_ratio": 0.011754559964678127,
+          "errors": 0
+        },
+        {
+          "strategy": "run-all",
+          "mutants": 20,
+          "caught": 20,
+          "safety": 1.0,
+          "mean_selection_ratio": 1.0,
+          "median_selection_ratio": 1.0,
+          "mean_time_ratio": 1.0,
+          "full_suite_rate": 1.0,
+          "miss_rate_ci": [
+            0.0,
+            0.16112516018512965
+          ],
+          "mean_selection_ci": [
+            1.0,
+            1.0
+          ],
+          "median_first_failure_ratio": 0.19857316062094216,
+          "errors": 0
+        },
+        {
+          "strategy": "testmon",
+          "mutants": 20,
+          "caught": 20,
+          "safety": 1.0,
+          "mean_selection_ratio": 0.9801069392539423,
+          "median_selection_ratio": 0.9819277108433735,
+          "mean_time_ratio": 0.9930272445575578,
+          "full_suite_rate": 0.0,
+          "miss_rate_ci": [
+            0.0,
+            0.16112516018512965
+          ],
+          "mean_selection_ci": [
+            0.9634079503641038,
+            0.9927741935483871
+          ],
+          "median_first_failure_ratio": 0.03114572900101779,
+          "errors": 0
+        }
+      ],
+      "ref": "e1d6511a04d61a819c61691965b5bbdc7511418c",
+      "kind": "library"
+    },
+    "cookiecutter": {
+      "commits": 8,
+      "mutants": 18,
+      "killed": 14,
+      "survived": 4,
+      "timeout": 0,
+      "suite_tests": 382,
+      "strategies": [
+        {
+          "strategy": "filename",
+          "mutants": 14,
+          "caught": 8,
+          "safety": 0.5714285714285714,
+          "mean_selection_ratio": 0.06498359483690878,
+          "median_selection_ratio": 0.025974025974025976,
+          "mean_time_ratio": 0.06951613766693279,
+          "full_suite_rate": 0.0,
+          "miss_rate_ci": [
+            0.21380798780428648,
+            0.6740935558247106
+          ],
+          "mean_selection_ci": [
+            0.02570898489265836,
+            0.13629482717775998
+          ],
+          "median_first_failure_ratio": 0.009949320612317604,
+          "errors": 0
+        },
+        {
+          "strategy": "impacta",
+          "mutants": 14,
+          "caught": 14,
+          "safety": 1.0,
+          "mean_selection_ratio": 0.2777905985326939,
+          "median_selection_ratio": 0.20832118273371536,
+          "mean_time_ratio": 0.3163758685647813,
+          "full_suite_rate": 0.14285714285714285,
+          "miss_rate_ci": [
+            0.0,
+            0.21531080540298042
+          ],
+          "mean_selection_ci": [
+            0.10419097944474588,
+            0.5462685527805892
+          ],
+          "median_first_failure_ratio": 0.05311761511127934,
+          "errors": 0
+        },
+        {
+          "strategy": "impacta-static",
+          "mutants": 14,
+          "caught": 14,
+          "safety": 1.0,
+          "mean_selection_ratio": 0.4887474513693538,
+          "median_selection_ratio": 0.34293193717277487,
+          "mean_time_ratio": 0.48645667793348596,
+          "full_suite_rate": 0.14285714285714285,
+          "miss_rate_ci": [
+            0.0,
+            0.21531080540298042
+          ],
+          "mean_selection_ci": [
+            0.31959379794618603,
+            0.761302310532342
+          ],
+          "median_first_failure_ratio": 0.04045564496082514,
+          "errors": 0
+        },
+        {
+          "strategy": "picked",
+          "mutants": 14,
+          "caught": 5,
+          "safety": 0.35714285714285715,
+          "mean_selection_ratio": 0.06484059523817762,
+          "median_selection_ratio": 0.0,
+          "mean_time_ratio": 0.04394643205823977,
+          "full_suite_rate": 0.0,
+          "miss_rate_ci": [
+            0.38764422924295516,
+            0.8365526834990504
+          ],
+          "mean_selection_ci": [
+            0.011382955370862475,
+            0.1634057675153748
+          ],
+          "median_first_failure_ratio": 0.04630799762816538,
+          "errors": 0
+        },
+        {
+          "strategy": "random",
+          "mutants": 14,
+          "caught": 8,
+          "safety": 0.5714285714285714,
+          "mean_selection_ratio": 0.2777905985326939,
+          "median_selection_ratio": 0.20832118273371536,
+          "mean_time_ratio": 0.2587144612059998,
+          "full_suite_rate": 0.0,
+          "miss_rate_ci": [
+            0.21380798780428648,
+            0.6740935558247106
+          ],
+          "mean_selection_ci": [
+            0.10369429827920099,
+            0.5757307025756965
+          ],
+          "median_first_failure_ratio": 0.04593156062358163,
+          "errors": 0
+        },
+        {
+          "strategy": "run-all",
+          "mutants": 14,
+          "caught": 14,
+          "safety": 1.0,
+          "mean_selection_ratio": 1.0,
+          "median_selection_ratio": 1.0,
+          "mean_time_ratio": 1.0,
+          "full_suite_rate": 1.0,
+          "miss_rate_ci": [
+            0.0,
+            0.21531080540298042
+          ],
+          "mean_selection_ci": [
+            1.0,
+            1.0
+          ],
+          "median_first_failure_ratio": 0.27192798465110657,
+          "errors": 0
+        },
+        {
+          "strategy": "testmon",
+          "mutants": 14,
+          "caught": 14,
+          "safety": 1.0,
+          "mean_selection_ratio": 0.7023207714842572,
+          "median_selection_ratio": 0.6884816753926701,
+          "mean_time_ratio": 0.804007028851689,
+          "full_suite_rate": 0.0,
+          "miss_rate_ci": [
+            0.0,
+            0.21531080540298042
+          ],
+          "mean_selection_ci": [
+            0.5030449448289106,
+            0.8690603514132926
+          ],
+          "median_first_failure_ratio": 0.11547349472366714,
+          "errors": 0
+        }
+      ],
+      "ref": "c88fbe921c97c58b65f1883ba90a0ab53cc91b34",
+      "kind": "application"
+    },
+    "csvkit": {
+      "commits": 8,
+      "mutants": 22,
+      "killed": 18,
+      "survived": 4,
+      "timeout": 0,
+      "suite_tests": 356,
+      "strategies": [
+        {
+          "strategy": "filename",
+          "mutants": 18,
+          "caught": 14,
+          "safety": 0.7777777777777778,
+          "mean_selection_ratio": 0.07767427161145762,
+          "median_selection_ratio": 0.07758620689655173,
+          "mean_time_ratio": 0.005086571520177165,
+          "full_suite_rate": 0.0,
+          "miss_rate_ci": [
+            0.09000928045845544,
+            0.45214584506003586
+          ],
+          "mean_selection_ci": [
+            0.04132442625941778,
+            0.11487051536269442
+          ],
+          "median_first_failure_ratio": 0.001003601296445091,
+          "errors": 0
+        },
+        {
+          "strategy": "impacta",
+          "mutants": 18,
+          "caught": 17,
+          "safety": 0.9444444444444444,
+          "mean_selection_ratio": 0.1986157270183003,
+          "median_selection_ratio": 0.07183908045977011,
+          "mean_time_ratio": 0.16845786534983814,
+          "full_suite_rate": 0.0,
+          "miss_rate_ci": [
+            0.009875190868776959,
+            0.2575730099608091
+          ],
+          "mean_selection_ci": [
+            0.05783866673861817,
+            0.46554890776120395
+          ],
+          "median_first_failure_ratio": 0.0002854150587647102,
+          "errors": 0
+        },
+        {
+          "strategy": "impacta-static",
+          "mutants": 18,
+          "caught": 18,
+          "safety": 1.0,
+          "mean_selection_ratio": 0.2562819585221305,
+          "median_selection_ratio": 0.08785324341682724,
+          "mean_time_ratio": 0.17600254610123034,
+          "full_suite_rate": 0.0,
+          "miss_rate_ci": [
+            0.0,
+            0.17587922593328437
+          ],
+          "mean_selection_ci": [
+            0.09160574173007394,
+            0.5336050902750028
+          ],
+          "median_first_failure_ratio": 0.0011341191975173816,
+          "errors": 0
+        },
+        {
+          "strategy": "picked",
+          "mutants": 18,
+          "caught": 12,
+          "safety": 0.6666666666666666,
+          "mean_selection_ratio": 0.04812729029316862,
+          "median_selection_ratio": 0.04045383411580594,
+          "mean_time_ratio": 0.003686751539259975,
+          "full_suite_rate": 0.0,
+          "miss_rate_ci": [
+            0.16278774656229916,
+            0.5625053287487956
+          ],
+          "mean_selection_ci": [
+            0.017324670997834416,
+            0.08004852784851728
+          ],
+          "median_first_failure_ratio": 0.0004572168218931547,
+          "errors": 0
+        },
+        {
+          "strategy": "random",
+          "mutants": 18,
+          "caught": 8,
+          "safety": 0.4444444444444444,
+          "mean_selection_ratio": 0.1986157270183003,
+          "median_selection_ratio": 0.07183908045977011,
+          "mean_time_ratio": 0.17988975586469225,
+          "full_suite_rate": 0.0,
+          "miss_rate_ci": [
+            0.3371641549342691,
+            0.7544048199620327
+          ],
+          "mean_selection_ci": [
+            0.057547916516734694,
+            0.47532487561638526
+          ],
+          "median_first_failure_ratio": 0.0052210022314102935,
+          "errors": 0
+        },
+        {
+          "strategy": "run-all",
+          "mutants": 18,
+          "caught": 18,
+          "safety": 1.0,
+          "mean_selection_ratio": 1.0,
+          "median_selection_ratio": 1.0,
+          "mean_time_ratio": 1.0,
+          "full_suite_rate": 1.0,
+          "miss_rate_ci": [
+            0.0,
+            0.17587922593328437
+          ],
+          "mean_selection_ci": [
+            1.0,
+            1.0
+          ],
+          "median_first_failure_ratio": 0.0035364876375544177,
+          "errors": 0
+        },
+        {
+          "strategy": "testmon",
+          "mutants": 18,
+          "caught": 18,
+          "safety": 1.0,
+          "mean_selection_ratio": 0.486191372585654,
+          "median_selection_ratio": 0.323160972606956,
+          "mean_time_ratio": 0.449752966597627,
+          "full_suite_rate": 0.0,
+          "miss_rate_ci": [
+            0.0,
+            0.17587922593328437
+          ],
+          "mean_selection_ci": [
+            0.1873425143709017,
+            0.8586133162797629
+          ],
+          "median_first_failure_ratio": 0.0006099867444797125,
+          "errors": 0
+        }
+      ],
+      "ref": "43d09bf1f39382bc2d66c4f892c9814901179ff8",
+      "kind": "application"
+    },
+    "jinja": {
+      "commits": 2,
+      "mutants": 5,
+      "killed": 2,
+      "survived": 3,
+      "timeout": 0,
+      "suite_tests": 876,
+      "strategies": [
+        {
+          "strategy": "filename",
+          "mutants": 2,
+          "caught": 0,
+          "safety": 0.0,
+          "mean_selection_ratio": 0.0,
+          "median_selection_ratio": 0.0,
+          "mean_time_ratio": 0.0,
+          "full_suite_rate": 0.0,
+          "miss_rate_ci": [
+            0.3423802239546494,
+            1.0
+          ],
+          "mean_selection_ci": [
+            0.0,
+            0.0
+          ],
+          "median_first_failure_ratio": null,
+          "errors": 0
+        },
+        {
+          "strategy": "impacta",
+          "mutants": 2,
+          "caught": 2,
+          "safety": 1.0,
+          "mean_selection_ratio": 0.04631828978622328,
+          "median_selection_ratio": 0.04631828978622328,
+          "mean_time_ratio": 0.06144975533887896,
+          "full_suite_rate": 0.0,
+          "miss_rate_ci": [
+            0.0,
+            0.6576197760453506
+          ],
+          "mean_selection_ci": [
+            0.04631828978622328,
+            0.04631828978622328
+          ],
+          "median_first_failure_ratio": 0.0006943181314124526,
+          "errors": 0
+        },
+        {
+          "strategy": "impacta-static",
+          "mutants": 2,
+          "caught": 2,
+          "safety": 1.0,
+          "mean_selection_ratio": 0.997624703087886,
+          "median_selection_ratio": 0.997624703087886,
+          "mean_time_ratio": 0.997990543668574,
+          "full_suite_rate": 0.0,
+          "miss_rate_ci": [
+            0.0,
+            0.6576197760453506
+          ],
+          "mean_selection_ci": [
+            0.997624703087886,
+            0.997624703087886
+          ],
+          "median_first_failure_ratio": 0.13819138355777388,
+          "errors": 0
+        },
+        {
+          "strategy": "picked",
+          "mutants": 2,
+          "caught": 0,
+          "safety": 0.0,
+          "mean_selection_ratio": 0.0,
+          "median_selection_ratio": 0.0,
+          "mean_time_ratio": 0.0,
+          "full_suite_rate": 0.0,
+          "miss_rate_ci": [
+            0.3423802239546494,
+            1.0
+          ],
+          "mean_selection_ci": [
+            0.0,
+            0.0
+          ],
+          "median_first_failure_ratio": null,
+          "errors": 0
+        },
+        {
+          "strategy": "random",
+          "mutants": 2,
+          "caught": 1,
+          "safety": 0.5,
+          "mean_selection_ratio": 0.04631828978622328,
+          "median_selection_ratio": 0.04631828978622328,
+          "mean_time_ratio": 0.03269872625315289,
+          "full_suite_rate": 0.0,
+          "miss_rate_ci": [
+            0.09453120463920084,
+            0.9054687953607992
+          ],
+          "mean_selection_ci": [
+            0.04631828978622328,
+            0.04631828978622328
+          ],
+          "median_first_failure_ratio": 0.0015028315073254718,
+          "errors": 0
+        },
+        {
+          "strategy": "run-all",
+          "mutants": 2,
+          "caught": 2,
+          "safety": 1.0,
+          "mean_selection_ratio": 1.0,
+          "median_selection_ratio": 1.0,
+          "mean_time_ratio": 1.0,
+          "full_suite_rate": 1.0,
+          "miss_rate_ci": [
+            0.0,
+            0.6576197760453506
+          ],
+          "mean_selection_ci": [
+            1.0,
+            1.0
+          ],
+          "median_first_failure_ratio": 0.17572832655054282,
+          "errors": 0
+        },
+        {
+          "strategy": "testmon",
+          "mutants": 2,
+          "caught": 0,
+          "safety": 0.0,
+          "mean_selection_ratio": 0.0,
+          "median_selection_ratio": 0.0,
+          "mean_time_ratio": 0.0,
+          "full_suite_rate": 0.0,
+          "miss_rate_ci": [
+            0.3423802239546494,
+            1.0
+          ],
+          "mean_selection_ci": [
+            0.0,
+            0.0
+          ],
+          "median_first_failure_ratio": null,
+          "errors": 2
+        }
+      ],
+      "ref": "5ef70112a1ff19c05324ff889dd30405b1002044",
+      "kind": "library"
+    },
+    "rich": {
+      "commits": 8,
+      "mutants": 18,
+      "killed": 11,
+      "survived": 7,
+      "timeout": 0,
+      "suite_tests": 962,
+      "strategies": [
+        {
+          "strategy": "filename",
+          "mutants": 11,
+          "caught": 9,
+          "safety": 0.8181818181818182,
+          "mean_selection_ratio": 0.0694499167305501,
+          "median_selection_ratio": 0.0471976401179941,
+          "mean_time_ratio": 0.06765592341545602,
+          "full_suite_rate": 0.0,
+          "miss_rate_ci": [
+            0.051367689278583956,
+            0.47698056435423286
+          ],
+          "mean_selection_ci": [
+            0.014489118712318342,
+            0.13566269388187197
+          ],
+          "median_first_failure_ratio": 0.0018400214500335172,
+          "errors": 0
+        },
+        {
+          "strategy": "impacta",
+          "mutants": 11,
+          "caught": 10,
+          "safety": 0.9090909090909091,
+          "mean_selection_ratio": 0.6153060453523908,
+          "median_selection_ratio": 0.4897959183673469,
+          "mean_time_ratio": 0.8288139362250793,
+          "full_suite_rate": 0.18181818181818182,
+          "miss_rate_ci": [
+            0.016232172705325593,
+            0.3773584391082959
+          ],
+          "mean_selection_ci": [
+            0.41688128620174364,
+            0.8899823736780259
+          ],
+          "median_first_failure_ratio": 0.11529550484629413,
+          "errors": 0
+        },
+        {
+          "strategy": "impacta-static",
+          "mutants": 11,
+          "caught": 11,
+          "safety": 1.0,
+          "mean_selection_ratio": 1.0,
+          "median_selection_ratio": 1.0,
+          "mean_time_ratio": 1.0,
+          "full_suite_rate": 0.18181818181818182,
+          "miss_rate_ci": [
+            0.0,
+            0.25883296999442634
+          ],
+          "mean_selection_ci": [
+            1.0,
+            1.0
+          ],
+          "median_first_failure_ratio": 0.15050960835470636,
+          "errors": 0
+        },
+        {
+          "strategy": "picked",
+          "mutants": 11,
+          "caught": 3,
+          "safety": 0.2727272727272727,
+          "mean_selection_ratio": 0.03200371057513915,
+          "median_selection_ratio": 0.0,
+          "mean_time_ratio": 0.007549425006162629,
+          "full_suite_rate": 0.0,
+          "miss_rate_ci": [
+            0.4343546966810743,
+            0.9025394078669138
+          ],
+          "mean_selection_ci": [
+            0.0,
+            0.08124018838304553
+          ],
+          "median_first_failure_ratio": 0.023732194268298135,
+          "errors": 0
+        },
+        {
+          "strategy": "random",
+          "mutants": 11,
+          "caught": 10,
+          "safety": 0.9090909090909091,
+          "mean_selection_ratio": 0.6153060453523908,
+          "median_selection_ratio": 0.4897959183673469,
+          "mean_time_ratio": 0.6174149556916971,
+          "full_suite_rate": 0.0,
+          "miss_rate_ci": [
+            0.016232172705325593,
+            0.3773584391082959
+          ],
+          "mean_selection_ci": [
+            0.4008084477724712,
+            0.8899823736780259
+          ],
+          "median_first_failure_ratio": 0.2052558317838492,
+          "errors": 0
+        },
+        {
+          "strategy": "run-all",
+          "mutants": 11,
+          "caught": 11,
+          "safety": 1.0,
+          "mean_selection_ratio": 1.0,
+          "median_selection_ratio": 1.0,
+          "mean_time_ratio": 1.0,
+          "full_suite_rate": 1.0,
+          "miss_rate_ci": [
+            0.0,
+            0.25883296999442634
+          ],
+          "mean_selection_ci": [
+            1.0,
+            1.0
+          ],
+          "median_first_failure_ratio": 0.13606125314612125,
+          "errors": 0
+        },
+        {
+          "strategy": "testmon",
+          "mutants": 11,
+          "caught": 9,
+          "safety": 0.8181818181818182,
+          "mean_selection_ratio": 0.48804310447627947,
+          "median_selection_ratio": 0.4797979797979798,
+          "mean_time_ratio": 0.7789072392457054,
+          "full_suite_rate": 0.0,
+          "miss_rate_ci": [
+            0.051367689278583956,
+            0.47698056435423286
+          ],
+          "mean_selection_ci": [
+            0.3049278988017845,
+            0.6094171242244802
+          ],
+          "median_first_failure_ratio": 0.02250288764386696,
+          "errors": 0
+        }
+      ],
+      "ref": "3a109ccdffe5b2d0e30684a304fbd388e99ce57b",
+      "kind": "library"
+    },
+    "yamllint": {
+      "commits": 8,
+      "mutants": 26,
+      "killed": 26,
+      "survived": 0,
+      "timeout": 0,
+      "suite_tests": 429,
+      "strategies": [
+        {
+          "strategy": "filename",
+          "mutants": 26,
+          "caught": 22,
+          "safety": 0.8461538461538461,
+          "mean_selection_ratio": 0.05524852026906431,
+          "median_selection_ratio": 0.06279069767441861,
+          "mean_time_ratio": 0.026539029930087634,
+          "full_suite_rate": 0.0,
+          "miss_rate_ci": [
+            0.06150033680770284,
+            0.3353119949351658
+          ],
+          "mean_selection_ci": [
+            0.033428685997974786,
+            0.0794616186130288
+          ],
+          "median_first_failure_ratio": 0.0023015475436578663,
+          "errors": 0
+        },
+        {
+          "strategy": "impacta",
+          "mutants": 26,
+          "caught": 26,
+          "safety": 1.0,
+          "mean_selection_ratio": 0.5679412286626023,
+          "median_selection_ratio": 0.8088578088578089,
+          "mean_time_ratio": 0.5307641531542341,
+          "full_suite_rate": 0.15384615384615385,
+          "miss_rate_ci": [
+            0.0,
+            0.12872892362858793
+          ],
+          "mean_selection_ci": [
+            0.2611312130834571,
+            0.8546630164178799
+          ],
+          "median_first_failure_ratio": 0.0026125437939438483,
+          "errors": 0
+        },
+        {
+          "strategy": "impacta-static",
+          "mutants": 26,
+          "caught": 25,
+          "safety": 0.9615384615384616,
+          "mean_selection_ratio": 0.4114604607904643,
+          "median_selection_ratio": 0.3581395348837209,
+          "mean_time_ratio": 0.40659319022342266,
+          "full_suite_rate": 0.15384615384615385,
+          "miss_rate_ci": [
+            0.006821984917985538,
+            0.18892779073917254
+          ],
+          "mean_selection_ci": [
+            0.24631582778787262,
+            0.6159481555669558
+          ],
+          "median_first_failure_ratio": 0.006686078827507864,
+          "errors": 0
+        },
+        {
+          "strategy": "picked",
+          "mutants": 26,
+          "caught": 18,
+          "safety": 0.6923076923076923,
+          "mean_selection_ratio": 0.040682599404572035,
+          "median_selection_ratio": 0.06279069767441861,
+          "mean_time_ratio": 0.028095189172526434,
+          "full_suite_rate": 0.0,
+          "miss_rate_ci": [
+            0.16501315511905632,
+            0.4998825847380929
+          ],
+          "mean_selection_ci": [
+            0.017164710300876938,
+            0.06374224356553175
+          ],
+          "median_first_failure_ratio": 0.0034838615593784433,
+          "errors": 0
+        },
+        {
+          "strategy": "random",
+          "mutants": 26,
+          "caught": 22,
+          "safety": 0.8461538461538461,
+          "mean_selection_ratio": 0.5679412286626023,
+          "median_selection_ratio": 0.8088578088578089,
+          "mean_time_ratio": 0.5636367299953119,
+          "full_suite_rate": 0.0,
+          "miss_rate_ci": [
+            0.06150033680770284,
+            0.3353119949351658
+          ],
+          "mean_selection_ci": [
+            0.2642672444235947,
+            0.8311335085456316
+          ],
+          "median_first_failure_ratio": 0.011472085492471182,
+          "errors": 0
+        },
+        {
+          "strategy": "run-all",
+          "mutants": 26,
+          "caught": 26,
+          "safety": 1.0,
+          "mean_selection_ratio": 1.0,
+          "median_selection_ratio": 1.0,
+          "mean_time_ratio": 1.0,
+          "full_suite_rate": 1.0,
+          "miss_rate_ci": [
+            0.0,
+            0.12872892362858793
+          ],
+          "mean_selection_ci": [
+            1.0,
+            1.0
+          ],
+          "median_first_failure_ratio": 0.5714811119099232,
+          "errors": 0
+        },
+        {
+          "strategy": "testmon",
+          "mutants": 26,
+          "caught": 26,
+          "safety": 1.0,
+          "mean_selection_ratio": 0.9612651034166172,
+          "median_selection_ratio": 0.9590361445783132,
+          "mean_time_ratio": 0.8924965732717567,
+          "full_suite_rate": 0.0,
+          "miss_rate_ci": [
+            0.0,
+            0.12872892362858793
+          ],
+          "mean_selection_ci": [
+            0.9536755387055813,
+            0.9712178533119656
+          ],
+          "median_first_failure_ratio": 0.16235832030709246,
+          "errors": 0
+        }
+      ],
+      "ref": "96246fb0d5fba8c8cba48747342de3351ea64bea",
+      "kind": "application"
+    }
+  }
+}
