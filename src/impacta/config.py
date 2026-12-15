@@ -7,6 +7,7 @@ from the ``[tool.impacta]`` table of ``pyproject.toml``. A project with a
 
 from __future__ import annotations
 
+import os
 import tomllib
 from dataclasses import dataclass, field, fields
 from pathlib import Path
@@ -50,6 +51,10 @@ class Config:
     always_run: tuple[str, ...] = ()
     store_dir: str = ".impacta"
     language: str = "python"  # see impacta.languages
+    # Run the whole suite when the interpreter or an installed package changed.
+    check_environment: bool = True
+    # Name of a separate map, for suites run in several environments (tox, CI matrix).
+    environment: str = ""
     llm: LLMSettings = field(default_factory=LLMSettings)
 
     @property
@@ -57,9 +62,16 @@ class Config:
         """Directory where Impacta keeps its local state."""
         return self.root / self.store_dir
 
+    @property
+    def map_path(self) -> Path:
+        """The coverage map's file: one per named environment."""
+        name = f"map-{self.environment}.sqlite" if self.environment else "map.sqlite"
+        return self.store_path / name
+
 
 _LIST_KEYS = {"source_paths", "test_paths", "ignore", "always_run"}
-_STRING_KEYS = {"store_dir", "language"}
+_STRING_KEYS = {"store_dir", "language", "environment"}
+_BOOL_KEYS = {"check_environment"}
 _ALLOWED_KEYS = {f.name.replace("_", "-") for f in fields(Config) if f.name != "root"}
 _LLM_KEYS = {f.name.replace("_", "-"): f.name for f in fields(LLMSettings)}
 
@@ -92,9 +104,20 @@ def load_config(start: Path | None = None) -> Config:
     if "language" not in values and (root / GO_MOD).is_file() and not pyproject.is_file():
         values["language"] = "go"
     language = languages.get_language(values.get("language", "python"))
-    values.setdefault("source_paths", language.default_source_paths)
-    values.setdefault("test_paths", language.default_test_paths)
+    values.setdefault("source_paths", _existing_or_root(root, language.default_source_paths))
+    values.setdefault("test_paths", _existing_or_root(root, language.default_test_paths))
+    if "environment" not in values and os.environ.get(ENV_ENVIRONMENT):
+        values["environment"] = os.environ[ENV_ENVIRONMENT]
     return Config(root=root, **values)
+
+
+ENV_ENVIRONMENT = "IMPACTA_ENV"
+
+
+def _existing_or_root(root: Path, defaults: tuple[str, ...]) -> tuple[str, ...]:
+    """The default paths that exist; the project root when none does (a flat layout)."""
+    existing = tuple(path for path in defaults if (root / path).exists())
+    return existing or (".",)
 
 
 def _read_toml(path: Path) -> dict[str, Any]:
@@ -127,6 +150,10 @@ def _parse_table(table: dict[str, Any], source: Path) -> dict[str, Any]:
             if name == "language" and value not in languages.names():
                 known = ", ".join(languages.names())
                 raise ConfigError(f"{source}: unknown language {value!r}. Supported: {known}")
+        elif name in _BOOL_KEYS:
+            if not isinstance(value, bool):
+                raise ConfigError(f"{source}: '{key}' must be true or false")
+            values[name] = value
         elif name == "llm":
             values["llm"] = _parse_llm(value, source)
     return values

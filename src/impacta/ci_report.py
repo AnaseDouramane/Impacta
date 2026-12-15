@@ -7,7 +7,7 @@ from pathlib import Path
 
 from impacta.ci import CIResult
 from impacta.config import Config
-from impacta.store import MAP_FILENAME, CoverageMap
+from impacta.store import CoverageMap
 
 COMMENT_MARKER = "<!-- impacta -->"
 MAX_LISTED = 30
@@ -31,7 +31,7 @@ def estimate_savings(config: Config, result: CIResult) -> Savings | None:
     """Compare the run with the full suite, using the durations in the coverage map."""
     if result.report is None and result.selection is None:
         return None
-    if not (config.store_path / MAP_FILENAME).is_file():
+    if not config.map_path.is_file():
         return None
     with CoverageMap.open(config) as store:
         results = store.test_results()

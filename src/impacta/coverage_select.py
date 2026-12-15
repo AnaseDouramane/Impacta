@@ -61,7 +61,6 @@ def select_by_coverage(
     itself. Whatever would now import it is changed too, and selected for.
     """
     selection = CoverageSelection()
-    stale = store.stale_files()
     for change in changes:
         if change.old_path is None:
             selection.fallback[change.new_path or ""] = "new file"
@@ -75,8 +74,6 @@ def select_by_coverage(
             else:
                 selection.fallback[change.old_path] = "not in the coverage map"
             continue
-        if change.old_path in stale:
-            selection.fallback[change.old_path] = "coverage of this file is out of date"
         at_import = change.old_lines & store.import_time_lines(change.old_path)
         source = read_source(change.old_path) if at_import and read_source and spans else None
         for span in spans(source) if spans and source else []:

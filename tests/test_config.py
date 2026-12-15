@@ -11,15 +11,36 @@ def _write_pyproject(directory: Path, body: str) -> None:
 
 def test_defaults_without_tool_table(tmp_path: Path) -> None:
     _write_pyproject(tmp_path, '[project]\nname = "demo"\n')
+    (tmp_path / "src").mkdir()
+    (tmp_path / "tests").mkdir()
     config = load_config(tmp_path)
     assert config == Config(root=tmp_path.resolve())
     assert config.store_path == tmp_path.resolve() / ".impacta"
+    assert config.map_path == tmp_path.resolve() / ".impacta" / "map.sqlite"
 
 
 def test_defaults_without_pyproject(tmp_path: Path) -> None:
+    (tmp_path / "tests").mkdir()
     config = load_config(tmp_path)
     assert config.root == tmp_path.resolve()
     assert config.test_paths == ("tests",)
+
+
+def test_flat_layout_defaults_to_the_project_root(tmp_path: Path) -> None:
+    _write_pyproject(tmp_path, '[project]\nname = "demo"\n')
+    config = load_config(tmp_path)
+    assert config.source_paths == (".",)
+    assert config.test_paths == (".",)
+
+
+def test_named_environment_gets_its_own_map(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _write_pyproject(tmp_path, "[tool.impacta]\ncheck-environment = false\n")
+    monkeypatch.setenv("IMPACTA_ENV", "py312")
+    config = load_config(tmp_path)
+    assert not config.check_environment
+    assert config.map_path.name == "map-py312.sqlite"
 
 
 def test_reads_tool_impacta_table(tmp_path: Path) -> None:

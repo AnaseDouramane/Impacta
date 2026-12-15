@@ -16,7 +16,7 @@ from impacta.coverage import read_coverage_data
 from impacta.coverage import run_with_coverage as run_pytest
 from impacta.coverage import runs_whole_suite as pytest_runs_whole_suite
 from impacta.coverage_select import FunctionSpan
-from impacta.git import ChangedFile, FileLineChanges, GitError, run_git
+from impacta.git import ChangedFile, FileLineChanges
 from impacta.graph import DependencyGraph, Parser, resolve_import
 from impacta.import_time import ImportTimeTracer, helper_importers
 from impacta.imports import parse_file
@@ -183,12 +183,11 @@ class PythonAnalysis(Analysis):
         by name; the reason says why.
         """
         pending = {path for path, why in fallback.items() if why.startswith(IMPORT_TIME)}
-        if not pending or store.commit is None:
+        if not pending:
             return {}
         config = self.config
         root = config.root
         hashes = store.file_hashes()
-        commit = store.commit
 
         def read_current(path: str) -> str | None:
             try:
@@ -200,10 +199,7 @@ class PythonAnalysis(Analysis):
             file = root / path
             if file.is_file() and hashes.get(path) == file_sha(file):
                 return read_current(path)
-            try:
-                return run_git(root, "show", f"{commit}:{path}")
-            except GitError:
-                return None
+            return store.baseline_text(path)
 
         tracer = ImportTimeTracer(
             graph=self.graph,

@@ -1,0 +1,279 @@
+"""Fold a test run back into the coverage map.
+
+Every run teaches the map something. A run of the whole suite rebuilds it. A
+run of some tests moves it forward: the tests that ran record what they ran
+now, every other test keeps its lines, renumbered through the diff of each
+file that changed, and the map's picture of the project becomes the project
+as it was when the run started.
+
+Moving forward is only safe if no test is left behind. Every test that a
+change since the map affected must either have run, or stay *pending*: it is
+then selected again, run after run, until it runs and passes. That covers
+tests the user deselected (``-k``, a path), tests a ``-x`` stop never
+reached, tests a time budget left out, failing tests, and test files that
+could not be imported.
+"""
+
+from __future__ import annotations
+
+import hashlib
+import sys
+from collections.abc import Collection as Items
+from collections.abc import Mapping
+from dataclasses import dataclass, field
+from pathlib import Path
+
+from impacta.baseline import Manifest, scan
+from impacta.config import Config
+from impacta.engine import EngineSelection
+from impacta.engine import select as select_tests
+from impacta.environment import ProbeError, probe, project_name
+from impacta.languages import language_for
+from impacta.log import event, get_logger
+from impacta.results import Collection, TestResult
+from impacta.savings import record_savings
+from impacta.store import CoverageMap, CoverageSnapshot
+
+logger = get_logger("recording")
+
+NO_MAP = "no coverage map yet"
+FAILED = "failed in the last run"
+NOT_COLLECTED = "could not be collected in the last run"
+
+
+@dataclass
+class RunStart:
+    """The project when a run started, and the tests its changes owed a run then."""
+
+    manifest: Manifest
+    owed: dict[str, str] = field(default_factory=dict)
+    rebuild: bool = True  # no usable map, or a change only the whole suite can answer
+    reasons: list[str] = field(default_factory=list)
+
+
+def start_run(config: Config, selection: EngineSelection | None = None) -> RunStart:
+    """Take stock before tests run.
+
+    ``selection`` is the selection about to run. When it counts every change
+    since the map (no git base), it already says what is owed; otherwise the
+    changes since the map are selected here too.
+    """
+    since_map = selection
+    if since_map is None or since_map.base is not None or since_map.manifest is None:
+        since_map = select_tests(config)
+    if since_map.manifest is None or since_map.strategy == "static":
+        manifest = _scan(config)
+        return RunStart(manifest=manifest, rebuild=True, reasons=[NO_MAP])
+    owed = {test.path: "; ".join(test.reasons) for test in since_map.tests}
+    for nodeid in since_map.dropped_by_budget:
+        owed.setdefault(nodeid, "left out by the time budget")
+    return RunStart(
+        manifest=since_map.manifest,
+        owed=owed,
+        rebuild=since_map.needs_full_suite,
+        reasons=list(since_map.full_suite_reasons),
+    )
+
+
+def start_build(config: Config) -> RunStart:
+    """Take stock before a run of the whole suite that rebuilds the map."""
+    return RunStart(manifest=_scan(config), rebuild=True, reasons=["map build"])
+
+
+def _scan(config: Config) -> Manifest:
+    if config.map_path.is_file():
+        with CoverageMap.open(config) as store:
+            return store.scan(config.root)
+    skip = (config.store_dir,)
+    return scan(config.root, skip=skip)
+
+
+def code_state(manifest: Manifest) -> str:
+    """Identify the exact code a run ran: two runs with the same state ran the same code."""
+    digest = hashlib.sha256()
+    for path, state in sorted(manifest.items()):
+        digest.update(f"{path}\0{state.sha}\n".encode())
+    return digest.hexdigest()
+
+
+@dataclass
+class Recorded:
+    """What a run did to the map."""
+
+    action: str  # "built", "updated" or "kept"
+    detail: str = ""
+    pending: int = 0
+
+
+def finish_run(
+    config: Config,
+    start: RunStart,
+    results: Mapping[str, TestResult],
+    snapshot: CoverageSnapshot,
+    *,
+    collection: Collection | None,
+    whole_suite: bool,
+    runner: str | None = None,
+    complete: bool = True,
+) -> Recorded:
+    """Record a run's results and fold its coverage into the map.
+
+    ``whole_suite`` says the run collected and finished every test, so it
+    rebuilds the map from scratch. A run that starts without a usable map
+    rebuilds it too, from whatever ran, when the runner says what it
+    collected: the rest is pending (``complete`` False when the run was narrowed
+    on purpose, as ``impacta map build -- tests/unit`` does). ``runner`` is the
+    interpreter the tests ran in, whose packages the map records.
+    """
+    root = config.root
+    with CoverageMap.open(config) as store:
+        store.record_run(code_state(start.manifest), results)
+        record_savings(
+            store,
+            full_suite=start.rebuild,
+            ran_tests=len(results),
+            ran_seconds=sum(r.duration for r in results.values()),
+        )
+        changed = _changed_during_run(store, root, start.manifest, snapshot.files)
+        if changed:
+            logger.warning(event("files changed while the tests ran", files=changed[:5]))
+            return Recorded("kept", f"{', '.join(changed[:3])} changed while the tests ran")
+        if whole_suite or (start.rebuild and collection is not None):
+            store.replace_all(snapshot, root, results, complete=complete)
+            store.stamp(root, start.manifest)
+            _record_environment(store, config, runner)
+            pending = _not_run_since_build(config, results, collection)
+            pending.update(_failures(results, collection))
+            store.set_pending(pending)
+            return Recorded("built", pending=len(pending))
+        if start.rebuild:
+            return Recorded("kept", "the map needs a run of the whole suite")
+        owed = {**store.pending(), **start.owed}
+        pending = still_owed(owed, results, collection, root)
+        pending.update(_failures(results, collection))
+        store.advance(
+            snapshot,
+            root,
+            results,
+            start.manifest,
+            removed_tests=_removed_tests(store.test_ids(), collection, root),
+        )
+        store.set_pending(pending)
+        store.stamp_commit(root)
+        return Recorded("updated", pending=len(pending))
+
+
+def _not_run_since_build(
+    config: Config, results: Mapping[str, TestResult], collection: Collection | None
+) -> dict[str, str]:
+    """What a rebuild leaves out: tests collected but not run, and test files never collected.
+
+    A first run can be narrowed (a path, ``-m "not slow"``, ``-x``). The map
+    is built from what ran, and the rest is pending, so it is selected
+    whenever a later run could run it, until it does.
+    """
+    if collection is None:
+        return {}
+    owed = {item: "has not run since the map was built" for item in collection.items}
+    language = language_for(config)
+    for file in language.test_files(config.root, config.test_paths):
+        if str(file) not in collection.files:
+            owed[str(file)] = "not collected since the map was built"
+    return still_owed(owed, results, collection, config.root)
+
+
+def _record_environment(store: CoverageMap, config: Config, runner: str | None) -> None:
+    if config.language != "python":
+        return
+    try:
+        store.set_environment(probe(runner or sys.executable, project_name(config.root)))
+    except ProbeError as exc:
+        logger.warning(event("cannot record the test environment", error=str(exc)))
+
+
+def _changed_during_run(
+    store: CoverageMap, root: Path, manifest: Manifest, measured: Items[str]
+) -> list[str]:
+    """Measured files whose content is not what it was when the run started."""
+    if not measured:
+        return []
+    now = store.scan(root, manifest)
+    return sorted(
+        path
+        for path in measured
+        if path in manifest and (path not in now or now[path].sha != manifest[path].sha)
+    )
+
+
+def covers(selected: str, nodeid: str) -> bool:
+    """Whether running ``nodeid`` is part of running the selected id (a file, class or test)."""
+    return (
+        nodeid == selected
+        or nodeid.startswith(f"{selected}::")
+        or (nodeid.startswith(f"{selected}[") and "::" in selected)
+    )
+
+
+def still_owed(
+    owed: Mapping[str, str],
+    results: Mapping[str, TestResult],
+    collection: Collection | None,
+    root: Path,
+) -> dict[str, str]:
+    """The owed tests this run did not settle.
+
+    With the runner's collection, an owed id is settled when every collected
+    test it names ran, or when it names no test any more (it was deleted).
+    Either needs the runner to have collected all the id could name: its
+    whole file, or the id itself (or something holding it) asked for by
+    name. Without the collection, one run test settles the id. An id whose
+    file is gone is settled too.
+    """
+    left: dict[str, str] = {}
+    for selected, reason in owed.items():
+        file = selected.split("::", 1)[0]
+        if not (root / file).exists():
+            continue
+        if collection is None:
+            if not any(covers(selected, nodeid) for nodeid in results):
+                left[selected] = reason
+            continue
+        status = collection.files.get(file)
+        asked = any(_within(arg, selected) for arg in collection.args)
+        if status not in ("passed", "partial") or (status == "partial" and not asked):
+            left[selected] = reason  # not collected this time, or not all of it
+            continue
+        named = [item for item in collection.items if covers(selected, item)]
+        if any(item not in results for item in named):
+            left[selected] = reason
+    return left
+
+
+def _within(arg: str, selected: str) -> bool:
+    """Whether asking the runner for ``arg`` collects everything ``selected`` names."""
+    arg = arg.rstrip("/")
+    if arg in ("", "."):
+        return True
+    file = selected.split("::", 1)[0]
+    return covers(arg, selected) or file.startswith(f"{arg}/")
+
+
+def _failures(results: Mapping[str, TestResult], collection: Collection | None) -> dict[str, str]:
+    pending = {nodeid: FAILED for nodeid, r in results.items() if r.outcome == "failed"}
+    if collection is not None:
+        for file in collection.failed_files:
+            pending[file] = NOT_COLLECTED
+    return pending
+
+
+def _removed_tests(known: list[str], collection: Collection | None, root: Path) -> list[str]:
+    """Tests the map knows that no longer exist."""
+    removed = [nodeid for nodeid in known if not (root / nodeid.split("::", 1)[0]).exists()]
+    if collection is not None:
+        removed += [
+            nodeid
+            for nodeid in known
+            if collection.files.get(nodeid.split("::", 1)[0]) == "passed"
+            and nodeid not in collection.items
+        ]
+    return sorted(set(removed))

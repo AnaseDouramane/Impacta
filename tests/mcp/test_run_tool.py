@@ -19,12 +19,18 @@ def test_runs_affected_tests_and_reports(repo: GitRepo) -> None:
     assert len(message.splitlines()) <= 20
     assert report["exit_code"] == 1
     with CoverageMap.open(load_config(repo.root)) as store:
-        assert store.stale_files() == {"src/shop/money.py"}
+        # The map moved past the change; the failing tests stay owed a run.
+        assert store.pending() == {
+            "tests/test_checkout.py::test_receipt": "failed in the last run",
+            "tests/test_money.py::test_format_price": "failed in the last run",
+        }
+    again = call(repo, "run_impacted_tests")
+    assert again["summary"] == "Ran 2 test(s) (2 selected): 2 failed."
 
 
 def test_nothing_to_run(repo: GitRepo) -> None:
     assert call(repo, "run_impacted_tests") == {
-        "summary": "No tests affected by changes since HEAD.",
+        "summary": "No tests affected by changes since the last recorded run.",
         "ran": 0,
     }
 

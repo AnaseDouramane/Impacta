@@ -11,11 +11,9 @@ from typing import Any
 
 from impacta.config import Config
 from impacta.engine import EngineSelection
-from impacta.git import code_state
 from impacta.languages import language_for
+from impacta.recording import NO_MAP, finish_run, start_run
 from impacta.results import CoverageRun
-from impacta.savings import record_savings
-from impacta.store import CoverageMap
 
 
 @dataclass
@@ -57,16 +55,36 @@ def run_selection(
     timeout: float | None = None,
     cancel: threading.Event | None = None,
 ) -> RunReport:
-    """Run the selected tests (or the full suite) and update the map with their coverage.
+    """Run the selected tests (or the full suite) and fold their coverage into the map.
 
-    A full run replaces the map; a partial run updates it. Either way the
-    outcomes go into the run history used for ordering and flaky detection.
+    A run of the whole suite rebuilds the map; a partial run moves it forward
+    (see ``impacta.recording``). Without a map yet, the whole suite runs once
+    to build it. Either way the outcomes go into the run history used for
+    ordering and flaky detection.
     """
+    start = start_run(config, selection)
+    if start.reasons == [NO_MAP] and not selection.needs_full_suite:
+        selection.full_suite_reasons = [f"{NO_MAP}: running everything once to build it"]
+    language = language_for(config)
     tests = [] if selection.needs_full_suite else selection.nodeids
-    result = language_for(config).run_with_coverage(
+    result = language.run_with_coverage(
         config, tests, runner=python, args=pytest_args, timeout=timeout, cancel=cancel
     )
-    _record(config, selection, result, pytest_args)
+    collection = result.collection
+    whole = (
+        selection.needs_full_suite
+        and language.runs_whole_suite(pytest_args)
+        and (collection is None or all(item in result.results for item in collection.items))
+    )
+    finish_run(
+        config,
+        start,
+        result.results,
+        language.read_coverage(result, config),
+        collection=collection,
+        whole_suite=whole,
+        runner=python,
+    )
     report = summarize_run(result, selection.needs_full_suite)
     save_last_run(config, selection, report)
     return report
@@ -115,32 +133,3 @@ def summarize_run(result: CoverageRun, full_suite: bool) -> RunReport:
         ],
         output=result.output,
     )
-
-
-def _record(
-    config: Config,
-    selection: EngineSelection,
-    result: CoverageRun,
-    pytest_args: Sequence[str] = (),
-) -> None:
-    language = language_for(config)
-    snapshot = language.read_coverage(result, config)
-    with CoverageMap.open(config) as store:
-        if selection.needs_full_suite:
-            store.replace_all(
-                snapshot,
-                config.root,
-                result.results,
-                complete=language.runs_whole_suite(pytest_args),
-            )
-            store.stamp(config.root)
-        else:
-            store.update(snapshot, config.root, result.results)
-        store.record_run(code_state(config.root), result.results)
-        outcomes = result.results.values()
-        record_savings(
-            store,
-            full_suite=selection.needs_full_suite,
-            ran_tests=len(result.results),
-            ran_seconds=sum(r.duration for r in outcomes),
-        )

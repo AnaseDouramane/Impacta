@@ -3,8 +3,10 @@
 from __future__ import annotations
 
 import hashlib
+import json
 import sqlite3
-from collections.abc import Mapping
+import zlib
+from collections.abc import Collection, Mapping
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
@@ -13,14 +15,24 @@ from types import TracebackType
 from coverage.numbits import numbits_to_nums, nums_to_numbits, register_sqlite_functions
 
 from impacta import __version__
+from impacta.baseline import (
+    MAX_TEXT_BYTES,
+    FileState,
+    Manifest,
+    content_sha,
+    decode,
+    line_map,
+    scan,
+)
 from impacta.config import Config
+from impacta.environment import Environment
 from impacta.git import GitError, run_git, working_tree_changes
 from impacta.log import event, get_logger
 from impacta.results import TestResult
 
 logger = get_logger("store")
 
-SCHEMA_VERSION = 7
+SCHEMA_VERSION = 8
 MAP_FILENAME = "map.sqlite"
 COMPLETE = "complete"  # meta key: the map was built from the whole suite
 HISTORY_RUNS = 200
@@ -32,14 +44,35 @@ CREATE TABLE IF NOT EXISTS meta (
 );
 
 -- One row per measured source file. sha is the hash of the content the
--- coverage was recorded against. stale is set when a partial run saw a new
--- version of the file but some tests covering it did not run again, so
--- their line numbers may no longer match.
+-- coverage was recorded against: every line number stored for the file
+-- counts in that version.
 CREATE TABLE IF NOT EXISTS file (
     id    INTEGER PRIMARY KEY,
     path  TEXT NOT NULL UNIQUE,
-    sha   TEXT NOT NULL,
-    stale INTEGER NOT NULL DEFAULT 0
+    sha   TEXT NOT NULL
+);
+
+-- Every project file as the map last saw it, measured or not. Comparing it
+-- with the files on disk tells what changed since, without git.
+CREATE TABLE IF NOT EXISTS manifest (
+    path     TEXT PRIMARY KEY,
+    sha      TEXT NOT NULL,
+    size     INTEGER NOT NULL,
+    mtime_ns INTEGER NOT NULL
+);
+
+-- The text of those files, compressed and keyed by content hash, so the
+-- lines that changed can be found in the map's own numbering.
+CREATE TABLE IF NOT EXISTS blob (
+    sha  TEXT PRIMARY KEY,
+    data BLOB NOT NULL
+);
+
+-- Tests that a change affected but that have not run since: the map has
+-- moved past that change, so they are selected until they run and pass.
+CREATE TABLE IF NOT EXISTS pending (
+    nodeid TEXT PRIMARY KEY,
+    reason TEXT NOT NULL
 );
 
 -- One row per test, identified by its pytest node id.
@@ -122,6 +155,10 @@ CREATE TABLE IF NOT EXISTS import_time (
 """
 
 _TABLES = (
+    "pending",
+    "blob",
+    "manifest",
+    "savings",
     "llm_call",
     "llm_cache",
     "result",
@@ -188,7 +225,7 @@ class CoverageMap:
 
     @classmethod
     def open(cls, config: Config) -> CoverageMap:
-        return cls(config.store_path / MAP_FILENAME)
+        return cls(config.map_path)
 
     def close(self) -> None:
         self.connection.close()
@@ -243,7 +280,7 @@ class CoverageMap:
         self.set_meta(COMPLETE, "1" if complete else "0")
         results = results or {}
         with self.connection:
-            for table in ("import_time", "coverage", "test", "file"):
+            for table in ("pending", "import_time", "coverage", "test", "file"):
                 self.connection.execute(f"DELETE FROM {table}")
             self.connection.executemany(
                 "INSERT INTO file (path, sha) VALUES (?, ?)",
@@ -275,8 +312,19 @@ class CoverageMap:
             )
         return self.stats()
 
-    def stamp(self, root: Path) -> None:
-        """Record the commit and time the map was built against."""
+    def stamp(self, root: Path, manifest: Manifest | None = None) -> None:
+        """Record the files, commit and time the map was built against.
+
+        ``manifest`` is the project as it was when the run started; without
+        it, the project is scanned now.
+        """
+        if manifest is None:
+            manifest = scan(root, skip=self.skip_dirs(root))
+        self.set_manifest(manifest, root)
+        self.stamp_commit(root)
+
+    def stamp_commit(self, root: Path) -> None:
+        """Record the commit (if any) and the time of the map's latest update."""
         try:
             commit = run_git(root, "rev-parse", "HEAD").strip()
             dirty = bool(working_tree_changes(root))
@@ -286,6 +334,18 @@ class CoverageMap:
         self.set_meta("dirty", "1" if dirty else "0")
         self.set_meta("built_at", datetime.now(UTC).isoformat(timespec="seconds"))
         self.set_meta("impacta_version", __version__)
+
+    def skip_dirs(self, root: Path) -> tuple[str, ...]:
+        """The store's own directory, relative to ``root``, which scans leave out."""
+        try:
+            return (self.path.parent.resolve().relative_to(root.resolve()).as_posix(),)
+        except ValueError:
+            return ()
+
+    def scan(self, root: Path, previous: Manifest | None = None) -> Manifest:
+        """The project's files now, reusing the hashes of files that look untouched."""
+        known = self.manifest() if previous is None else previous
+        return scan(root, known, skip=self.skip_dirs(root))
 
     @property
     def commit(self) -> str | None:
@@ -297,27 +357,50 @@ class CoverageMap:
         rows = self.connection.execute("SELECT path, sha FROM file ORDER BY path")
         return {str(path): str(sha) for path, sha in rows}
 
-    def update(
+    def advance(
         self,
         snapshot: CoverageSnapshot,
         root: Path,
-        results: Mapping[str, TestResult] | None = None,
+        results: Mapping[str, TestResult],
+        manifest: Manifest,
+        *,
+        removed_tests: Collection[str] = (),
     ) -> MapStats:
-        """Merge the coverage of a partial run into the map.
+        """Move the map forward to ``manifest`` after a run of some of the tests.
 
-        The tests that ran replace their previous coverage. When a file's
-        content changed since it was recorded, it is marked stale: its line
-        numbers no longer match the map's commit, so selection falls back to
-        file level for it until the next full build.
+        The tests that ran replace their coverage with what they ran now.
+        Every other test keeps its coverage, renumbered through a diff of each
+        file that changed: an unchanged line keeps its test, wherever it
+        moved. Tests that ran a changed line lose that line here; the caller
+        makes sure each of them either ran or is pending.
         """
-        results = results or {}
         ran = set(snapshot.by_test) | set(results)
         with self.connection:
+            files = {
+                str(path): (int(file_id), str(sha))
+                for file_id, path, sha in self.connection.execute("SELECT id, path, sha FROM file")
+            }
+            ran_ids = {
+                int(row[0])
+                for row in self.connection.execute("SELECT id, nodeid FROM test")
+                if str(row[1]) in ran
+            }
+            for path, (file_id, sha) in files.items():
+                state = manifest.get(path)
+                if state is not None and state.sha == sha:
+                    continue
+                if state is None and not (root / path).is_file():
+                    self.connection.execute("DELETE FROM file WHERE id = ?", (file_id,))
+                    continue
+                new_sha = state.sha if state is not None else file_sha(root / path)
+                if new_sha == sha:
+                    continue
+                self._renumber(path, file_id, root, new_sha, ran_ids, set(snapshot.import_time))
             test_ids = {nodeid: self._upsert_test(nodeid, results.get(nodeid)) for nodeid in ran}
             self.connection.executemany(
                 "DELETE FROM coverage WHERE test_id = ?", ((i,) for i in test_ids.values())
             )
-            file_ids = {path: self._refresh_file(path, root) for path in snapshot.files}
+            file_ids = {path: self._file_id(path, root, manifest) for path in snapshot.files}
             self.connection.executemany(
                 "INSERT INTO coverage (test_id, file_id, numbits) VALUES (?, ?, ?)",
                 (
@@ -334,12 +417,153 @@ class CoverageMap:
                     for path, lines in snapshot.import_time.items()
                 ),
             )
+            self.connection.executemany(
+                "DELETE FROM test WHERE nodeid = ?",
+                ((nodeid,) for nodeid in removed_tests if nodeid not in ran),
+            )
+        self.set_manifest(manifest, root)
         return self.stats()
 
-    def stale_files(self) -> set[str]:
-        """Files whose coverage is partly out of date after a partial run."""
-        rows = self.connection.execute("SELECT path FROM file WHERE stale = 1")
-        return {str(row[0]) for row in rows}
+    def _renumber(
+        self,
+        path: str,
+        file_id: int,
+        root: Path,
+        new_sha: str,
+        keep_tests: set[int],
+        keep_import_time: set[str],
+    ) -> None:
+        """Carry a changed file's coverage over to its new version, by diff."""
+        old_text = self.baseline_text(path)
+        try:
+            data = (root / path).read_bytes()
+        except OSError:
+            data = None
+        new_text = decode(data) if data is not None and content_sha(data) == new_sha else None
+        mapping = line_map(old_text, new_text) if old_text is not None and new_text else {}
+        rows = self.connection.execute(
+            "SELECT test_id, numbits FROM coverage WHERE file_id = ?", (file_id,)
+        ).fetchall()
+        for test_id, numbits in rows:
+            if int(test_id) in keep_tests:
+                continue  # replaced below by what the test ran now
+            self._store_lines("coverage", "test_id", int(test_id), file_id, numbits, mapping)
+        if path not in keep_import_time:
+            row = self.connection.execute(
+                "SELECT numbits FROM import_time WHERE file_id = ?", (file_id,)
+            ).fetchone()
+            if row is not None:
+                self._store_lines("import_time", None, None, file_id, row[0], mapping)
+        self.connection.execute("UPDATE file SET sha = ? WHERE id = ?", (new_sha, file_id))
+
+    def _store_lines(
+        self,
+        table: str,
+        key: str | None,
+        key_value: int | None,
+        file_id: int,
+        numbits: bytes,
+        mapping: Mapping[int, int],
+    ) -> None:
+        lines = {mapping[n] for n in numbits_to_nums(numbits) if n in mapping}
+        where = "file_id = ?" + (f" AND {key} = ?" if key else "")
+        args: tuple[object, ...] = (file_id, key_value) if key else (file_id,)
+        if lines:
+            self.connection.execute(
+                f"UPDATE {table} SET numbits = ? WHERE {where}", (nums_to_numbits(lines), *args)
+            )
+        else:
+            self.connection.execute(f"DELETE FROM {table} WHERE {where}", args)
+
+    def _file_id(self, path: str, root: Path, manifest: Manifest) -> int:
+        state = manifest.get(path)
+        sha = state.sha if state is not None else file_sha(root / path)
+        row = self.connection.execute(
+            "INSERT INTO file (path, sha) VALUES (?, ?) "
+            "ON CONFLICT (path) DO UPDATE SET sha = excluded.sha RETURNING id",
+            (path, sha),
+        ).fetchone()
+        return int(row[0])
+
+    # --- the project as the map saw it -----------------------------------------
+
+    def manifest(self) -> Manifest:
+        """Every project file as it was when the map was last brought up to date."""
+        rows = self.connection.execute("SELECT path, sha, size, mtime_ns FROM manifest")
+        return {str(p): FileState(str(sha), int(size), int(mtime)) for p, sha, size, mtime in rows}
+
+    @property
+    def has_baseline(self) -> bool:
+        return self.connection.execute("SELECT 1 FROM manifest LIMIT 1").fetchone() is not None
+
+    def set_manifest(self, manifest: Manifest, root: Path) -> None:
+        """Record ``manifest`` as the map's view of the project, with each file's text.
+
+        A file read now whose content no longer matches the manifest keeps no
+        text: its every line then counts as changed, which is the safe side.
+        """
+        known = {str(row[0]) for row in self.connection.execute("SELECT sha FROM blob")}
+        blobs: dict[str, bytes] = {}
+        for path, state in manifest.items():
+            if state.sha in known or state.sha in blobs or state.size > MAX_TEXT_BYTES:
+                continue
+            try:
+                data = (root / path).read_bytes()
+            except OSError:
+                continue
+            if content_sha(data) == state.sha and decode(data) is not None:
+                blobs[state.sha] = zlib.compress(data, 6)
+        with self.connection:
+            self.connection.execute("DELETE FROM manifest")
+            self.connection.executemany(
+                "INSERT INTO manifest (path, sha, size, mtime_ns) VALUES (?, ?, ?, ?)",
+                ((p, s.sha, s.size, s.mtime_ns) for p, s in sorted(manifest.items())),
+            )
+            self.connection.executemany(
+                "INSERT OR IGNORE INTO blob (sha, data) VALUES (?, ?)", blobs.items()
+            )
+            self.connection.execute("DELETE FROM blob WHERE sha NOT IN (SELECT sha FROM manifest)")
+
+    def baseline_text(self, path: str) -> str | None:
+        """The text of ``path`` as the map saw it, if it existed and was text."""
+        row = self.connection.execute(
+            "SELECT blob.data FROM manifest JOIN blob ON blob.sha = manifest.sha "
+            "WHERE manifest.path = ?",
+            (path,),
+        ).fetchone()
+        if row is None:
+            return None
+        return decode(zlib.decompress(row[0]))
+
+    # --- tests owed a run ------------------------------------------------------
+
+    def pending(self) -> dict[str, str]:
+        """Tests to select until they run and pass, with why."""
+        rows = self.connection.execute("SELECT nodeid, reason FROM pending ORDER BY nodeid")
+        return {str(nodeid): str(reason) for nodeid, reason in rows}
+
+    def set_pending(self, pending: Mapping[str, str]) -> None:
+        with self.connection:
+            self.connection.execute("DELETE FROM pending")
+            self.connection.executemany(
+                "INSERT INTO pending (nodeid, reason) VALUES (?, ?)", sorted(pending.items())
+            )
+
+    # --- the Python environment ------------------------------------------------
+
+    def environment(self) -> Environment | None:
+        """The interpreter and packages the map's tests ran with, if recorded."""
+        raw = self.get_meta("environment")
+        if not raw:
+            return None
+        try:
+            value = json.loads(raw)
+        except ValueError:
+            return None
+        return Environment.from_meta(value) if isinstance(value, dict) else None
+
+    def set_environment(self, environment: Environment) -> None:
+        self.set_meta("environment", json.dumps(environment.to_meta(), sort_keys=True))
 
     def _ids(self, table: str, key: str) -> dict[str, int]:
         rows = self.connection.execute(f"SELECT {key}, id FROM {table}")
@@ -355,25 +579,6 @@ class CoverageMap:
             _test_row(nodeid, result),
         ).fetchone()
         return int(row[0])
-
-    def _refresh_file(self, path: str, root: Path) -> int:
-        sha = file_sha(root / path)
-        row = self.connection.execute("SELECT id, sha FROM file WHERE path = ?", (path,)).fetchone()
-        if row is None:
-            cursor = self.connection.execute(
-                "INSERT INTO file (path, sha) VALUES (?, ?)", (path, sha)
-            )
-            return int(cursor.lastrowid or 0)
-        file_id, old_sha = int(row[0]), str(row[1])
-        if old_sha != sha:
-            # Line numbers recorded now belong to the new content, while the
-            # rest of the map (and any diff against the map's commit) uses the
-            # old numbering. Mixing them is unsafe, so the file is stale until
-            # the next full build.
-            self.connection.execute(
-                "UPDATE file SET sha = ?, stale = 1 WHERE id = ?", (sha, file_id)
-            )
-        return file_id
 
     def test_results(self) -> dict[str, TestResult]:
         """Last known outcome and duration of every test that has one."""
@@ -454,7 +659,7 @@ class CoverageMap:
     def clear(self) -> None:
         """Remove all recorded coverage, keeping the schema."""
         with self.connection:
-            for table in ("import_time", "coverage", "test", "file"):
+            for table in ("pending", "manifest", "blob", "import_time", "coverage", "test", "file"):
                 self.connection.execute(f"DELETE FROM {table}")
 
     def _ensure_schema(self) -> None:

@@ -2,10 +2,11 @@
 
 from __future__ import annotations
 
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path, PurePosixPath
 
+from impacta.baseline import unified_diff
 from impacta.config import Config
 from impacta.git import GitError, run_git
 from impacta.languages import language_for
@@ -38,12 +39,16 @@ def list_test_functions(root: Path, config: Config) -> dict[str, list[str]]:
     return inventory
 
 
-def change_excerpt(root: Path, path: str, base: str) -> str:
-    """The diff of ``path`` since ``base``, or its beginning if git does not know it."""
-    try:
-        diff = run_git(root, "diff", "--no-color", "-U2", base, "--", path)
-    except GitError:
-        diff = ""
+def change_excerpt(root: Path, path: str, base: str | None, before: str | None = None) -> str:
+    """The diff of ``path`` since ``base``, or since ``before`` (its earlier text) when
+    ``base`` is None; the file's beginning when neither knows it."""
+    if base is None:
+        diff = unified_diff(path, before, _read(root / path)) if before is not None else ""
+    else:
+        try:
+            diff = run_git(root, "diff", "--no-color", "-U2", base, "--", path)
+        except GitError:
+            diff = ""
     if not diff.strip():
         try:
             lines = (root / path).read_text(encoding="utf-8").splitlines()
@@ -54,6 +59,13 @@ def change_excerpt(root: Path, path: str, base: str) -> str:
     if len(lines) > MAX_DIFF_LINES:
         lines = [*lines[:MAX_DIFF_LINES], f"... ({len(lines) - MAX_DIFF_LINES} more lines)"]
     return "\n".join(lines)
+
+
+def _read(path: Path) -> str | None:
+    try:
+        return path.read_text(encoding="utf-8")
+    except (OSError, UnicodeDecodeError):
+        return None
 
 
 def name_hints(root: Path, config: Config, path: str) -> list[str]:
@@ -76,16 +88,23 @@ def build_context(
     config: Config,
     untraced: dict[str, str],
     already_selected: Sequence[str],
-    base: str = "HEAD",
+    base: str | None = "HEAD",
     *,
     max_chars: int = 12_000,
+    read_before: Callable[[str], str | None] | None = None,
 ) -> LLMContext:
-    """Describe the untraced changes and the tests available, within ``max_chars``."""
+    """Describe the untraced changes and the tests available, within ``max_chars``.
+
+    The changes count from ``base``, or, when it is None, from the text
+    ``read_before`` gives (the project as the coverage map saw it).
+    """
     root = config.root
     inventory = list_test_functions(root, config)
     parts = ["## Changed files that no Python file refers to by name"]
     for path, kind in untraced.items():
-        parts.append(f"\n### {path} ({kind})\n```\n{change_excerpt(root, path, base)}\n```")
+        before = read_before(path) if base is None and read_before is not None else None
+        excerpt = change_excerpt(root, path, base, before)
+        parts.append(f"\n### {path} ({kind})\n```\n{excerpt}\n```")
         hints = name_hints(root, config, path)
         if hints:
             parts.append(

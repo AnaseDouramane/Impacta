@@ -30,7 +30,9 @@ def test_fresh_map(built: tuple[GitRepo, CoverageMap]) -> None:
     assert status.usable
     assert status.commits_behind == 0
     assert status.tests == 11
-    assert status.modified_files == status.missing_files == status.stale_files == []
+    assert status.modified_files == status.missing_files == []
+    assert status.has_baseline
+    assert status.pending == 0
 
 
 def test_map_behind_head(built: tuple[GitRepo, CoverageMap]) -> None:
@@ -51,13 +53,20 @@ def test_missing_files_are_reported(built: tuple[GitRepo, CoverageMap]) -> None:
     assert map_status(store, repo.root).missing_files == ["src/shop/config.py"]
 
 
-def test_diverged_history_makes_map_unusable(built: tuple[GitRepo, CoverageMap]) -> None:
+def test_map_stays_usable_on_another_history(built: tuple[GitRepo, CoverageMap]) -> None:
     repo, store = built
     repo.git("checkout", "--quiet", "--orphan", "other")
     repo.commit("unrelated history")
     status = map_status(store, repo.root)
     assert status.diverged
-    assert not status.usable
+    assert status.usable
+
+
+def test_map_without_its_files_is_not_usable(built: tuple[GitRepo, CoverageMap]) -> None:
+    repo, store = built
+    store.connection.execute("DELETE FROM manifest")
+    store.connection.commit()
+    assert not map_status(store, repo.root).usable
 
 
 def test_empty_map_is_not_usable(tmp_path: Path) -> None:

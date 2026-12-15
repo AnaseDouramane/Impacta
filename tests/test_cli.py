@@ -164,7 +164,11 @@ def test_run_command_runs_affected_tests_and_updates_map(git_repo: GitRepo) -> N
     status = json.loads(
         runner.invoke(app, ["map", "status", "--project", str(repo.root), "--json"]).output
     )
-    assert status["stale_files"] == ["src/shop/discounts.py"]
+    # The map moved forward with the run: nothing is owed, nothing differs.
+    assert status["modified_files"] == []
+    assert status["pending"] == 0
+    again = runner.invoke(app, ["run", "--project", str(repo.root)])
+    assert "No tests affected by changes since the last recorded run." in again.output
 
 
 def test_run_command_propagates_failures(git_repo: GitRepo) -> None:

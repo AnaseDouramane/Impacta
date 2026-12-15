@@ -17,7 +17,7 @@ from impacta.runs import RunReport, run_selection
 from impacta.select import SelectedTest
 from impacta.sharding import shard
 from impacta.status import map_status
-from impacta.store import MAP_FILENAME, CoverageMap
+from impacta.store import CoverageMap
 
 
 @dataclass
@@ -239,7 +239,7 @@ def save_misses(config: Config, result: CIResult) -> None:
 
 
 def _has_usable_map(config: Config) -> bool:
-    if not (config.store_path / MAP_FILENAME).is_file():
+    if not config.map_path.is_file():
         return False
     with CoverageMap.open(config) as store:
         return map_status(store, config.root).usable
