@@ -1,0 +1,287 @@
+"""Follow real history with a map that every run updates and nothing rebuilds.
+
+This is how a developer uses Impacta day to day: the map is recorded once,
+then each run selects the tests the changes since the previous run affect,
+runs them, and folds what they ran back into the map. Over many commits,
+mistakes in that update would pile up. This benchmark looks for them.
+
+From a starting commit, the map is recorded once. Then for each following
+commit of the first-parent history:
+
+1. update: check the commit out, select since the last run, run the
+   selection with coverage, fold it in (testmon does the same with
+   ``pytest --testmon``);
+2. probe: put a few mutants on the lines the commit changed, and for each
+   one compare what Impacta and testmon would select with the tests the
+   full suite shows failing.
+
+At the end, a map recorded from scratch at the last commit is compared
+with the one that was updated all along.
+"""
+
+from __future__ import annotations
+
+import json
+import time
+from collections.abc import Callable
+from itertools import pairwise
+from pathlib import Path
+from typing import Any
+
+from impacta_bench.env import DISABLE_TOOLS, RepoEnv, checkout, git, prepare
+from impacta_bench.manifest import RepoSpec
+from impacta_bench.runner import (
+    bench_config,
+    commit_mutants,
+    evaluate,
+    ground_truth,
+    run_suite,
+)
+from impacta_bench.sampling import SampledCommit, _in_paths
+from impacta_bench.tools import ToolBuild, _pytest, build_testmon, select_with_testmon
+
+
+def _history(env: RepoEnv, steps: int) -> list[SampledCommit]:
+    """The last ``steps`` first-parent commits up to the pinned ref, oldest first,
+    after the commit the chain starts from."""
+    log = git(
+        env.root, "log", "--first-parent", f"--max-count={steps + 1}", "--format=%H", env.spec.ref
+    )
+    shas = list(reversed(log.split()))
+    commits = []
+    for parent, sha in pairwise(shas):
+        changed = git(env.root, "diff", "--name-only", "--diff-filter=M", parent, sha).split()
+        sources = tuple(
+            path
+            for path in changed
+            if path.endswith(".py") and _in_paths(path, env.spec.source_paths)
+        )
+        subject = git(env.root, "log", "-1", "--format=%s", sha).strip()
+        commits.append(SampledCommit(sha, parent, subject, sources))
+    return commits
+
+
+def _record_full(env: RepoEnv) -> dict[str, Any]:
+    """Record the map from the whole suite, as the first ``pytest --impacta`` would."""
+    from impacta.coverage import run_with_coverage
+    from impacta.recording import finish_run, start_build
+
+    config = bench_config(env)
+    for leftover in config.store_path.glob("map*"):
+        leftover.unlink()
+    start = start_build(config)
+    started = time.perf_counter()
+    run = run_with_coverage(
+        config,
+        list(env.spec.test_paths),
+        python=str(env.python),
+        pytest_args=[*DISABLE_TOOLS, *env.spec.pytest_args],
+    )
+    from impacta.languages import language_for
+
+    recorded = finish_run(
+        config,
+        start,
+        run.results,
+        language_for(config).read_coverage(run, config),
+        collection=run.collection,
+        whole_suite=True,
+        runner=str(env.python),
+    )
+    return {
+        "action": recorded.action,
+        "tests": len(run.results),
+        "seconds": round(time.perf_counter() - started, 3),
+    }
+
+
+def _update(env: RepoEnv) -> dict[str, Any]:
+    """One developer run: select since the last run, run that, fold it in."""
+    from impacta.coverage import run_with_coverage
+    from impacta.engine import select
+    from impacta.languages import language_for
+    from impacta.recording import finish_run, start_run
+    from impacta.store import CoverageSnapshot
+
+    config = bench_config(env)
+    started = time.perf_counter()
+    selection = select(config)
+    selecting = time.perf_counter() - started
+    start = start_run(config, selection)
+    tests = list(env.spec.test_paths) if selection.needs_full_suite else selection.nodeids
+    ran = 0
+    if tests:
+        run = run_with_coverage(
+            config,
+            tests,
+            python=str(env.python),
+            pytest_args=[*DISABLE_TOOLS, *env.spec.pytest_args],
+        )
+        ran = len(run.results)
+        recorded = finish_run(
+            config,
+            start,
+            run.results,
+            language_for(config).read_coverage(run, config),
+            collection=run.collection,
+            whole_suite=False,
+            runner=str(env.python),
+        )
+    else:
+        recorded = finish_run(
+            config,
+            start,
+            {},
+            CoverageSnapshot(by_test={}, import_time={}),
+            collection=None,
+            whole_suite=False,
+        )
+    return {
+        "selected": len(selection.nodeids),
+        "full_suite": selection.needs_full_suite,
+        "full_suite_reasons": selection.full_suite_reasons,
+        "changed_files": len(selection.changed_files),
+        "ran": ran,
+        "select_seconds": round(selecting, 4),
+        "action": recorded.action,
+        "detail": recorded.detail,
+        "pending": recorded.pending,
+    }
+
+
+def _testmon_update(env: RepoEnv) -> dict[str, Any]:
+    started = time.perf_counter()
+    result = _pytest(env, ["--testmon", *DISABLE_TOOLS[2:]], timeout=env.spec.timeout * 3)
+    seconds = time.perf_counter() - started
+    if result is None:
+        return {"ok": False, "seconds": round(seconds, 3)}
+    return {"ok": result.returncode in (0, 1, 5), "seconds": round(seconds, 3)}
+
+
+def _impacta_now(env: RepoEnv, truth: Any) -> Any:
+    from impacta.engine import select
+
+    started = time.perf_counter()
+    selection = select(bench_config(env))
+    seconds = time.perf_counter() - started
+    outcome = evaluate("impacta", selection.nodeids, selection.needs_full_suite, truth, seconds)
+    outcome.fallback_files = dict(selection.fallback_files)
+    return outcome
+
+
+def _drift(env: RepoEnv) -> dict[str, Any]:
+    """Compare the map updated all along with one recorded from scratch now."""
+    from impacta.store import CoverageMap
+
+    config = bench_config(env)
+
+    def snapshot() -> dict[tuple[str, str], frozenset[int]]:
+        from coverage.numbits import numbits_to_nums
+
+        with CoverageMap.open(config) as store:
+            rows = store.connection.execute(
+                "SELECT test.nodeid, file.path, coverage.numbits FROM coverage "
+                "JOIN test ON test.id = coverage.test_id JOIN file ON file.id = coverage.file_id"
+            )
+            return {(str(t), str(f)): frozenset(numbits_to_nums(n)) for t, f, n in rows}
+
+    updated = snapshot()
+    _record_full(env)
+    fresh = snapshot()
+    pairs = updated.keys() | fresh.keys()
+    same = sum(1 for pair in pairs if updated.get(pair) == fresh.get(pair))
+    missing = [pair for pair in fresh if pair not in updated]  # fresh knows, updated does not
+    lines_missing = sum(len(fresh[p] - updated.get(p, frozenset())) for p in fresh)
+    lines_total = sum(len(lines) for lines in fresh.values())
+    return {
+        "pairs": len(pairs),
+        "identical_pairs": same,
+        "pairs_only_fresh": len(missing),
+        "lines_only_fresh": lines_missing,
+        "lines_fresh": lines_total,
+    }
+
+
+def run_chain(
+    spec: RepoSpec,
+    work_dir: Path,
+    results_dir: Path,
+    steps: int,
+    mutants: int,
+    seed: int,
+    log: Callable[[str], None] = print,
+) -> Path:
+    """Benchmark one repository along its history; one JSON record per line."""
+    path = results_dir / f"{spec.name}.jsonl"
+    path.unlink(missing_ok=True)
+
+    def emit(record: dict[str, Any]) -> None:
+        with path.open("a", encoding="utf-8") as out:
+            out.write(json.dumps(record, sort_keys=True) + "\n")
+
+    env = prepare(spec, work_dir)
+    history = _history(env, steps)
+    if not history:
+        return path
+    checkout(env.root, history[0].parent)
+    emit({"type": "start", "commit": history[0].parent, "map": _record_full(env)})
+    testmon = build_testmon(env)
+    log(f"[{spec.name}] chain of {len(history)} commits from {history[0].parent[:10]}")
+    for step, commit in enumerate(history, 1):
+        checkout(env.root, commit.sha)
+        update = _update(env)
+        tm = _testmon_update(env) if testmon.ok else {"ok": False}
+        emit(
+            {
+                "type": "update",
+                "step": step,
+                "commit": commit.sha,
+                "subject": commit.subject,
+                "impacta": update,
+                "testmon": tm,
+            }
+        )
+        if not commit.source_files or mutants <= 0:
+            continue
+        chosen = commit_mutants(env, commit, mutants, seed)
+        if not chosen:
+            continue
+        checkout(env.root, commit.sha)
+        baseline = run_suite(env)
+        for mutant in chosen:
+            truth = ground_truth(env, commit, mutant, baseline.failing, baseline=baseline)
+            if truth.status != "killed":
+                emit({"type": "mutant", "step": step, "mutant": mutant.id, "status": truth.status})
+                continue
+            impacta = _impacta_now(env, truth)
+            tool = select_with_testmon(env, ToolBuild(testmon.ok, 0.0), truth)
+            emit(
+                {
+                    "type": "mutant",
+                    "step": step,
+                    "commit": commit.sha,
+                    "mutant": mutant.id,
+                    "status": truth.status,
+                    "killers": sorted(truth.killers),
+                    "impacta": _brief(impacta),
+                    "testmon": _brief(tool),
+                }
+            )
+        checkout(env.root, commit.sha)
+    emit({"type": "drift", "commit": history[-1].sha, **_drift(env)})
+    checkout(env.root, spec.ref)
+    return path
+
+
+def _brief(outcome: Any) -> dict[str, Any]:
+    return {
+        "caught": outcome.caught,
+        "selected_tests": outcome.selected_tests,
+        "total_tests": outcome.total_tests,
+        "selected_seconds": round(outcome.selected_seconds, 4),
+        "total_seconds": round(outcome.total_seconds, 4),
+        "full_suite": outcome.full_suite,
+        "seconds": round(outcome.seconds, 4),
+        "error": outcome.error,
+        "fallback_files": getattr(outcome, "fallback_files", {}),
+    }
