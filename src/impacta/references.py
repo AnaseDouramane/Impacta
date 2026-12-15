@@ -22,21 +22,54 @@ def python_files(root: Path, directories: Iterable[str]) -> list[PurePosixPath]:
 
 
 def find_references(
-    root: Path, changed: Iterable[str], candidates: Iterable[PurePosixPath]
+    root: Path,
+    changed: Iterable[str],
+    candidates: Iterable[PurePosixPath],
+    test_paths: Iterable[str] = (),
 ) -> dict[str, list[str]]:
     """Map each changed file to the candidate files whose source mentions its name.
 
     The match is on the file name (``tax_rates.json``), which is how code
-    usually builds the path to a data file, template or fixture.
+    usually builds the path to a data file, template or fixture. A file in
+    the test directories also matches, when nothing names the file itself, by
+    the distinctive directories it sits in below them: tests often name a
+    fixture directory (``custom-extension-pre``) and let the code find the
+    files inside. A plain word (``data``, ``unit``) would match too much.
     """
-    names = {path: PurePosixPath(path).name for path in changed}
-    references: dict[str, list[str]] = {path: [] for path in names}
+    roots = [PurePosixPath(t) for t in test_paths if t not in ("", ".")]
+    changed = list(changed)
+    texts: dict[PurePosixPath, str] = {}
     for candidate in candidates:
         try:
-            text = (root / candidate).read_text(encoding="utf-8")
+            texts[candidate] = (root / candidate).read_text(encoding="utf-8")
         except (OSError, UnicodeDecodeError):
             continue
-        for path, name in names.items():
-            if name in text and str(candidate) != path:
-                references[path].append(str(candidate))
+
+    def mentioning(path: str, names: list[str]) -> list[str]:
+        return [
+            str(candidate)
+            for candidate, text in texts.items()
+            if str(candidate) != path and any(name in text for name in names)
+        ]
+
+    references: dict[str, list[str]] = {}
+    for path in changed:
+        file = PurePosixPath(path)
+        references[path] = mentioning(path, [file.name])
+        if references[path]:
+            continue
+        directories = [
+            part
+            for test_root in roots
+            if file.is_relative_to(test_root)
+            for part in file.relative_to(test_root).parent.parts
+            if _distinctive(part)
+        ]
+        if directories:
+            references[path] = mentioning(path, directories)
     return references
+
+
+def _distinctive(name: str) -> bool:
+    """A directory name specific enough to look for in code: not a plain short word."""
+    return len(name) >= 10 or any(ch in name for ch in "-_.") or any(ch.isdigit() for ch in name)

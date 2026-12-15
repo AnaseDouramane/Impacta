@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import ast
-from collections.abc import Iterable
+from collections.abc import Iterable, Iterator
 from typing import TypeGuard
 
 
@@ -58,7 +58,7 @@ def _whole_classes(source: str, file: str, lines: set[int]) -> tuple[list[str], 
         return [], lines
     selected: list[str] = []
     rest = set(lines)
-    for node in tree.body:
+    for node in module_statements(tree.body):
         if not is_test_class(node):
             continue
         start = min([node.lineno, *(d.lineno for d in node.decorator_list)])
@@ -77,6 +77,11 @@ def _whole_classes(source: str, file: str, lines: set[int]) -> tuple[list[str], 
     return selected, rest
 
 
+def tests_containing(source: str, file: str, lines: set[int]) -> list[str]:
+    """Node ids of the tests in ``source`` that contain any of ``lines``."""
+    return _inside_tests(source, file, set(lines), partial=True) or []
+
+
 def _all_lines(source: str) -> set[int]:
     return set(range(1, source.count("\n") + 2))
 
@@ -90,7 +95,7 @@ def _inside_tests(
     except SyntaxError:
         return None
     spans: list[tuple[int, int, str]] = []
-    for node in tree.body:
+    for node in module_statements(tree.body):
         if _is_test_function(node):
             spans.append((_start(node), node.end_lineno or node.lineno, f"{file}::{node.name}"))
         elif is_test_class(node):
@@ -108,6 +113,27 @@ def _inside_tests(
         if owner not in selected:
             selected.append(owner)
     return selected
+
+
+def module_statements(body: list[ast.stmt]) -> Iterator[ast.stmt]:
+    """Statements at module level, including those under ``if``, ``try`` and ``with``.
+
+    pytest collects a test defined in such a block (``if sys.platform == ...:``)
+    like any other.
+    """
+    for node in body:
+        yield node
+        if isinstance(node, ast.If | ast.For | ast.While):
+            yield from module_statements(node.body)
+            yield from module_statements(node.orelse)
+        elif isinstance(node, ast.With | ast.AsyncWith):
+            yield from module_statements(node.body)
+        elif isinstance(node, ast.Try | ast.TryStar):
+            yield from module_statements(node.body)
+            for handler in node.handlers:
+                yield from module_statements(handler.body)
+            yield from module_statements(node.orelse)
+            yield from module_statements(node.finalbody)
 
 
 def _is_test_function(node: ast.stmt) -> TypeGuard[ast.FunctionDef | ast.AsyncFunctionDef]:

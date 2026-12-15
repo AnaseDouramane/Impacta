@@ -5,6 +5,11 @@ through environment variables. Lines run while a test executes are recorded
 under a coverage *context* named after the test's node id. Lines run outside
 any test, such as module-level code executed at import time, are recorded
 under the empty context.
+
+A fixture with a wider scope than the function runs once, inside whichever
+test needs it first. Its setup is recorded under a context of its own, and
+each test lists the wider fixtures it uses, so that every one of them gets
+those lines, not only the first.
 """
 
 from __future__ import annotations
@@ -19,9 +24,12 @@ import pytest
 ENV_DATA_FILE = "IMPACTA_COVERAGE_DATA"
 ENV_SOURCES = "IMPACTA_COVERAGE_SOURCES"
 ENV_REPORT = "IMPACTA_REPORT"
+# Coverage context of a wider fixture's setup. Node ids never start with "@".
+FIXTURE_CONTEXT = "@fixture:"
 
 _coverage: coverage.Coverage | None = None
 _results: dict[str, dict[str, object]] = {}
+_current = ""  # the context of the test being run
 
 
 def _start() -> None:
@@ -58,13 +66,42 @@ def pytest_configure(config: pytest.Config) -> None:
 
 @pytest.hookimpl(wrapper=True)
 def pytest_runtest_protocol(item: pytest.Item, nextitem: pytest.Item | None) -> object:
+    global _current
+    result = _results.setdefault(item.nodeid, {"outcome": "passed", "duration": 0.0})
+    result["fixtures"] = _wider_fixtures(item)
+    _current = item.nodeid
     if _coverage is not None:
         _coverage.switch_context(item.nodeid)
     try:
         return (yield)
     finally:
+        _current = ""
         if _coverage is not None:
             _coverage.switch_context("")
+
+
+@pytest.hookimpl(wrapper=True)
+def pytest_fixture_setup(fixturedef: pytest.FixtureDef[object], request: object) -> object:
+    if _coverage is None or fixturedef.scope == "function":
+        return (yield)
+    _coverage.switch_context(f"{FIXTURE_CONTEXT}{fixturedef.argname}")
+    try:
+        return (yield)
+    finally:
+        _coverage.switch_context(_current)
+
+
+def _wider_fixtures(item: pytest.Item) -> list[str]:
+    """Fixtures the test uses whose scope is wider than the function."""
+    info = getattr(item, "_fixtureinfo", None)
+    definitions = getattr(info, "name2fixturedefs", None)
+    if not isinstance(definitions, dict):
+        return sorted(getattr(item, "fixturenames", ()))  # every fixture: more, never less
+    return sorted(
+        name
+        for name, defs in definitions.items()
+        if defs and getattr(defs[-1], "scope", "function") != "function"
+    )
 
 
 def pytest_runtest_logreport(report: pytest.TestReport) -> None:

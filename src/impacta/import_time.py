@@ -436,8 +436,15 @@ def changed_tests_by_name(
     return [f"{file}::{test}" for test in sorted(tests)]
 
 
-def imports_any(tree: ast.Module, helpers: set[PurePosixPath]) -> bool:
-    """Whether a module imports one of the helper modules, by its module name."""
+def imports_any(
+    tree: ast.Module, helpers: set[PurePosixPath], file: PurePosixPath | None = None
+) -> bool:
+    """Whether a module imports one of the helper modules.
+
+    Absolute imports are matched by module name; relative ones, given the
+    importing ``file``, by the path they resolve to (``from . import X`` in
+    ``tests/test_a.py`` reaches ``tests/__init__.py`` and ``tests/X.py``).
+    """
     if not helpers:
         return False
     stems = {h.stem if h.name != "__init__.py" else h.parent.name for h in helpers}
@@ -446,10 +453,28 @@ def imports_any(tree: ast.Module, helpers: set[PurePosixPath]) -> bool:
             if any(alias.name.split(".")[-1] in stems for alias in node.names):
                 return True
         elif isinstance(node, ast.ImportFrom):
+            if node.level and file is not None:
+                if _relative_targets(node, file) & helpers:
+                    return True
+                continue
             parts = (node.module or "").split(".")
             if parts[-1] in stems or any(a.name in stems for a in node.names):
                 return True
     return False
+
+
+def _relative_targets(node: ast.ImportFrom, file: PurePosixPath) -> set[PurePosixPath]:
+    """Files a relative import in ``file`` can load."""
+    base = file.parent
+    for _ in range(node.level - 1):
+        base = base.parent
+    if node.module:
+        base = base.joinpath(*node.module.split("."))
+    targets = {base / "__init__.py", base.with_suffix(".py")} if node.module else set()
+    targets.add(base / "__init__.py")
+    for alias in node.names:
+        targets |= {base / f"{alias.name}.py", base / alias.name / "__init__.py"}
+    return targets
 
 
 def helper_importers(
@@ -477,13 +502,13 @@ def helper_importers(
             if file not in helpers
             and not is_test_file(file)
             and file.name != "conftest.py"
-            and imports_any(tree, helpers)
+            and imports_any(tree, helpers, file)
         }
         if not more:
             break
         helpers |= more
-    importers = [f for f, t in trees.items() if is_test_file(f) and imports_any(t, helpers)]
+    importers = [f for f, t in trees.items() if is_test_file(f) and imports_any(t, helpers, f)]
     conftests = [
-        f.parent for f, t in trees.items() if f.name == "conftest.py" and imports_any(t, helpers)
+        f.parent for f, t in trees.items() if f.name == "conftest.py" and imports_any(t, helpers, f)
     ]
     return importers, conftests

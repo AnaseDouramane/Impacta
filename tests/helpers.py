@@ -76,7 +76,10 @@ def build_map(repo: GitRepo) -> None:
     run = run_with_coverage(config)
     with CoverageMap.open(config) as store:
         store.replace_all(
-            read_coverage_data(run.data_file, repo.root), repo.root, run.results, complete=True
+            read_coverage_data(run.data_file, repo.root, run.results),
+            repo.root,
+            run.results,
+            complete=True,
         )
         store.stamp(repo.root)
 

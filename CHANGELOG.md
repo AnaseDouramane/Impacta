@@ -25,12 +25,23 @@ version can change behaviour or configuration.
   graph from a small helper built with the local Go toolchain, and settings in
   `impacta.toml`. Not yet measured on a benchmark.
 
+- The coverage map measures test code too: helpers, fixtures and `conftest.py`.
+  A change there selects the tests that ran it, instead of a whole file or
+  directory, and the setup of a session or module fixture, which runs once,
+  counts for every test that uses it.
+- Tests added after the map was recorded are selected: the map knows nothing of
+  what they run.
+- A test the change deleted is never asked for, so the run does not fail on it.
+
 ### Fixed
 
 - Edits to test files could miss tests. Lines deleted outside the tests (from a
   fixture or a helper) were not looked at, so a deletion alone selected nothing; a
   helper method of a test class selected no test; and with a map older than the
   base, deleted lines were read in the wrong version of the file.
+- Test helpers imported relatively (`from . import Mixin`), tests defined under an
+  `if` or `try`, and Python files that tests use as data (found through the
+  directory the tests name) were missed.
 - A changed test helper (`tests/base.py`) selects the tests that import it.
 - unittest test classes are recognised whatever their name.
 - Projects without their own pytest configuration, inside a directory that has one:
