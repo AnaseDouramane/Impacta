@@ -192,13 +192,14 @@ def test_side_mutants(env: RepoEnv, commit: SampledCommit, count: int, seed: int
     candidates: list[Mutant] = []
     for directory in env.spec.test_paths:
         for file in sorted((env.root / directory).rglob("*.py")):
-            if any(part.startswith(".") or part == "__pycache__" for part in file.parts):
+            relative = file.relative_to(env.root)
+            if any(part.startswith(".") or part == "__pycache__" for part in relative.parts):
                 continue
             try:
                 source = file.read_text(encoding="utf-8")
             except (OSError, UnicodeDecodeError):
                 continue
-            path = file.relative_to(env.root).as_posix()
+            path = relative.as_posix()
             lines = outside_tests(source)
             candidates.extend(find_mutants(source, path, lines))
             candidates.extend(find_deletions(source, path, lines))

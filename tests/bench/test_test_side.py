@@ -73,7 +73,8 @@ def three_commits(tiny_project: GitRepo, tmp_path_factory: pytest.TempPathFactor
     spec = RepoSpec(
         name="calc", url=str(tiny_project.root), ref=tiny_project.git("rev-parse", "HEAD")
     )
-    return prepare(spec, tmp_path_factory.mktemp("work"))
+    # Under a dot directory, as ~/.cache is for real runs.
+    return prepare(spec, tmp_path_factory.mktemp(".work"))
 
 
 def test_test_side_mutants_stay_out_of_the_tests(three_commits: RepoEnv) -> None:
