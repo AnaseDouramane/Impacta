@@ -42,6 +42,9 @@ version can change behaviour or configuration.
 - Test helpers imported relatively (`from . import Mixin`), tests defined under an
   `if` or `try`, and Python files that tests use as data (found through the
   directory the tests name) were missed.
+- Turning an autouse fixture off selected none of the tests it used to run.
+- A change in a test class outside its tests runs the class as a whole, with the
+  tests it inherits.
 - A changed test helper (`tests/base.py`) selects the tests that import it.
 - unittest test classes are recognised whatever their name.
 - Projects without their own pytest configuration, inside a directory that has one:
