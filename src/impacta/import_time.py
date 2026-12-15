@@ -392,6 +392,7 @@ def changed_tests_by_name(
     """
     try:
         new_tree = ast.parse(new[0])
+        old_tree = ast.parse(old[0])
         bindings = compare(
             changed_bindings(*old, other=new[0]), changed_bindings(*new, other=old[0])
         )
@@ -400,15 +401,18 @@ def changed_tests_by_name(
     names = set(bindings.names)
     if any(_is_hook(name) for name in names):
         return None
-    for node in new_tree.body:  # an edited helper or fixture body rebinds its name
-        if (
-            isinstance(node, ast.FunctionDef | ast.AsyncFunctionDef)
-            and not node.name.startswith("test")
-            and set(range(node.lineno, (node.end_lineno or node.lineno) + 1)) & new[1]
-        ):
-            if _is_hook(node.name):
-                return None
-            names.add(node.name)
+    # An edited helper or fixture body rebinds its name, whether the edit added
+    # lines to it (seen in the new file) or only removed some (seen in the old).
+    for tree, lines in ((new_tree, new[1]), (old_tree, old[1])):
+        for node in tree.body:
+            if (
+                isinstance(node, ast.FunctionDef | ast.AsyncFunctionDef)
+                and not node.name.startswith("test")
+                and set(range(node.lineno, (node.end_lineno or node.lineno) + 1)) & lines
+            ):
+                if _is_hook(node.name):
+                    return None
+                names.add(node.name)
     fixtures: set[str] = set()
     for _ in range(MAX_ROUNDS):
         before = (len(names), len(fixtures))

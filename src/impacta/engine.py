@@ -165,7 +165,7 @@ def select(
             selection.fallback_files = dict(coverage.fallback_files)
             selection.never_imported = list(coverage.never_imported)
             _explain_fallbacks(static, coverage.fallback_files, config, language)
-            _narrow_changed_test_files(static, line_changes, analysis, base)
+            _narrow_changed_test_files(static, line_changes, analysis, store.commit or base)
             _merge(selection, static, coverage=coverage)
     finally:
         if store is not None:
@@ -418,9 +418,12 @@ def _is_strict_ancestor(root: Path, older: str, newer: str) -> bool:
 
 
 def _narrow_changed_test_files(
-    static: SelectorResult, line_changes: list[FileLineChanges], analysis: Analysis, base: str
+    static: SelectorResult, line_changes: list[FileLineChanges], analysis: Analysis, since: str
 ) -> None:
-    """Run only the tests an edit reaches, in a test file selected just for being edited."""
+    """Run only the tests an edit reaches, in a test file selected just for being edited.
+
+    ``since`` is the commit the old line numbers count from: the map's, not the base.
+    """
     root = analysis.config.root
     by_file = {c.new_path: c for c in line_changes if c.new_path and c.old_path}
     for nodeid, reasons in list(static.tests.items()):
@@ -432,7 +435,7 @@ def _narrow_changed_test_files(
         except OSError:
             continue
         try:
-            before = (run_git(root, "show", f"{base}:{change.old_path}"), set(change.old_lines))
+            before = (run_git(root, "show", f"{since}:{change.old_path}"), set(change.old_lines))
         except GitError:
             before = None
         narrowed = analysis.tests_reached(nodeid, source, set(change.new_lines), before)

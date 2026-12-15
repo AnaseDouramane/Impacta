@@ -1,6 +1,6 @@
 import pytest
 
-from helpers import GitRepo, build_map, edit_line, sample_repo_with_map
+from helpers import GitRepo, build_map, copy_sample_project, edit_line, sample_repo_with_map
 from impacta.config import load_config
 from impacta.engine import select
 from impacta.store import CoverageMap
@@ -212,3 +212,65 @@ def test_a_partial_map_does_not_vouch_for_unimported_modules(repo: GitRepo) -> N
     selection = select(config)
     assert selection.never_imported == []
     assert selection.fallback_files == {"src/shop/legacy.py": "not in the coverage map"}
+
+
+def test_an_older_map_reads_an_edited_test_file_as_it_was_then(git_repo: GitRepo) -> None:
+    """Old line numbers count from the map's commit, so the old source must too."""
+    copy_sample_project(git_repo.root / "_sample")
+    for item in (git_repo.root / "_sample").iterdir():
+        item.rename(git_repo.root / item.name)
+    (git_repo.root / "_sample").rmdir()
+    git_repo.write(".gitignore", ".impacta/\n__pycache__/\n")
+    git_repo.write(
+        "tests/test_shift.py",
+        "import pytest\n"
+        "\n\n"
+        "def test_two():\n"
+        "    assert True\n"
+        "\n\n"
+        "@pytest.fixture\n"
+        "def value():\n"
+        "    v = 1\n"
+        "    v += 1\n"
+        "    return v\n"
+        "\n\n"
+        "def test_one(value):\n"
+        "    assert value == 2\n",
+    )
+    git_repo.commit("map commit")
+    build_map(git_repo)
+    # A later commit grows test_two, so every line below it moves down.
+    shifted = (
+        (git_repo.root / "tests/test_shift.py")
+        .read_text()
+        .replace("    assert True\n", "    assert True\n    assert 1\n    assert 2\n    assert 3\n")
+    )
+    git_repo.write("tests/test_shift.py", shifted)
+    git_repo.commit("longer test_two")
+    # Now the fixture loses a line: test_one fails, test_two is untouched.
+    git_repo.write("tests/test_shift.py", shifted.replace("    v += 1\n", ""))
+    selection = select(load_config(git_repo.root), base="HEAD")
+    assert any(
+        n.startswith("tests/test_shift.py") and "test_two" not in n for n in selection.nodeids
+    ), selection.nodeids
+
+
+def test_a_line_deleted_from_a_fixture_selects_its_tests(git_repo: GitRepo) -> None:
+    copy_sample_project(git_repo.root / "_sample")
+    for item in (git_repo.root / "_sample").iterdir():
+        item.rename(git_repo.root / item.name)
+    (git_repo.root / "_sample").rmdir()
+    git_repo.write(".gitignore", ".impacta/\n__pycache__/\n")
+    source = (
+        "import pytest\n\n\n"
+        "def test_two():\n    assert True\n\n\n"
+        "@pytest.fixture\ndef value():\n    v = 1\n    v += 1\n    return v\n\n\n"
+        "def test_one(value):\n    assert value == 2\n"
+    )
+    git_repo.write("tests/test_shift.py", source)
+    git_repo.commit("map commit")
+    build_map(git_repo)
+    git_repo.write("tests/test_shift.py", source.replace("    v += 1\n", ""))
+    selection = select(load_config(git_repo.root), base="HEAD")
+    assert "tests/test_shift.py::test_two" not in selection.nodeids
+    assert any(n.startswith("tests/test_shift.py") for n in selection.nodeids), selection.nodeids
