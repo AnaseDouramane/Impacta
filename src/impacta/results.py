@@ -19,6 +19,7 @@ class TestResult:
     outcome: str
     duration: float
     message: str = ""  # a compact failure report, for failed tests
+    fixtures: tuple[str, ...] = ()  # wider-scoped fixtures the test uses, set up maybe once
 
 
 @dataclass(frozen=True)

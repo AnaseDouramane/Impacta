@@ -49,3 +49,14 @@ def test_unreferenced_changes_are_untraced(git_repo: GitRepo) -> None:
     selection = select(load_config(repo.root))
     assert selection.tests == []
     assert selection.untraced_changes == ["src/shop/data/currencies.yaml"]
+
+
+def test_a_fixture_is_found_through_the_directory_tests_name(tmp_path: Path) -> None:
+    (tmp_path / "tests" / "hooks-pre" / "hooks").mkdir(parents=True)
+    (tmp_path / "tests" / "hooks-pre" / "hooks" / "pre_gen.py").write_text("x = 1\n")
+    (tmp_path / "tests" / "test_hooks.py").write_text("PARAMS = ['hooks-pre']\n")
+    (tmp_path / "tests" / "test_other.py").write_text("PARAMS = ['hooks']\n")
+    candidates = [PurePosixPath("tests/test_hooks.py"), PurePosixPath("tests/test_other.py")]
+    found = find_references(tmp_path, ["tests/hooks-pre/hooks/pre_gen.py"], candidates, ["tests"])
+    # "hooks" is too plain a word to count; "hooks-pre" is not.
+    assert found == {"tests/hooks-pre/hooks/pre_gen.py": ["tests/test_hooks.py"]}

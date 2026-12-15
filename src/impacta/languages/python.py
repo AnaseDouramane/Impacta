@@ -24,7 +24,12 @@ from impacta.languages import Analysis, ContentPair, Language
 from impacta.references import python_files
 from impacta.results import CoverageRun
 from impacta.store import CoverageMap, CoverageSnapshot, file_sha
-from impacta.test_changes import changed_tests
+from impacta.test_changes import (
+    changed_tests,
+    is_test_class,
+    module_statements,
+    tests_containing,
+)
 
 
 def function_spans(source: str) -> list[FunctionSpan]:
@@ -84,11 +89,11 @@ class PythonLanguage(Language):
         except SyntaxError:
             return []
         names = []
-        for node in tree.body:
+        for node in module_statements(tree.body):
             if isinstance(node, ast.FunctionDef | ast.AsyncFunctionDef):
                 if node.name.startswith("test"):
                     names.append(node.name)
-            elif isinstance(node, ast.ClassDef) and node.name.startswith("Test"):
+            elif is_test_class(node):
                 names += [
                     f"{node.name}::{item.name}"
                     for item in node.body
@@ -123,7 +128,7 @@ class PythonLanguage(Language):
         )
 
     def read_coverage(self, run: CoverageRun, config: Config) -> CoverageSnapshot:
-        return read_coverage_data(run.data_file, config.root)
+        return read_coverage_data(run.data_file, config.root, run.results)
 
     def runs_whole_suite(self, args: Sequence[str]) -> bool:
         return pytest_runs_whole_suite(args)
@@ -227,6 +232,24 @@ class PythonAnalysis(Analysis):
                 kept = selected.setdefault(nodeid, [])
                 kept.extend(reason for reason in reasons if reason not in kept)
         return selected
+
+    def function_body_lines(self, source: str) -> set[int] | None:
+        try:
+            tree = ast.parse(source)
+        except SyntaxError:
+            return None
+        lines: set[int] = set()
+        for node in ast.walk(tree):
+            if isinstance(node, ast.FunctionDef | ast.AsyncFunctionDef | ast.Lambda) and isinstance(
+                node.body, list
+            ):
+                first = node.body[0]
+                # The docstring or first statement on, so the def line and decorators stay out.
+                lines.update(range(first.lineno, (node.end_lineno or first.lineno) + 1))
+        return lines
+
+    def tests_holding(self, test_file: str, source: str, lines: set[int]) -> list[str]:
+        return tests_containing(source, test_file, lines)
 
     def tests_reached(
         self,

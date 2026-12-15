@@ -91,8 +91,10 @@ def test_snapshot_groups_lines_by_test(sample_snapshot: tuple[Path, CoverageSnap
     _, snapshot = sample_snapshot
     assert len(snapshot.by_test) == 11
     money_test = snapshot.by_test["tests/test_money.py::test_format_price"]
-    assert set(money_test) == {"src/shop/money.py"}
+    assert set(money_test) == {"src/shop/money.py", "tests/test_money.py"}
     assert money_test["src/shop/money.py"] == {6}
+    # Test code is measured too: the test's own body.
+    assert money_test["tests/test_money.py"] == {9}
 
 
 def test_snapshot_separates_import_time_lines(
@@ -103,11 +105,12 @@ def test_snapshot_separates_import_time_lines(
     assert 2 not in snapshot.import_time["src/shop/money.py"]
 
 
-def test_snapshot_only_contains_source_files(
+def test_snapshot_contains_source_and_test_files_only(
     sample_snapshot: tuple[Path, CoverageSnapshot],
 ) -> None:
     _, snapshot = sample_snapshot
-    assert all(path.startswith("src/shop/") for path in snapshot.files)
+    assert all(path.startswith(("src/shop/", "tests/")) for path in snapshot.files)
+    assert "tests/conftest.py" in snapshot.files or "tests/test_money.py" in snapshot.files
 
 
 def test_replace_all_stores_everything(

@@ -9,13 +9,13 @@ import sys
 import threading
 import time
 from collections import defaultdict
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from pathlib import Path
 
 import coverage
 
 from impacta.config import Config
-from impacta.coverage_plugin import ENV_DATA_FILE, ENV_REPORT, ENV_SOURCES
+from impacta.coverage_plugin import ENV_DATA_FILE, ENV_REPORT, ENV_SOURCES, FIXTURE_CONTEXT
 from impacta.log import event, get_logger
 from impacta.results import CoverageRun, CoverageRunError, TestResult
 from impacta.store import CoverageSnapshot
@@ -44,6 +44,7 @@ def read_results(path: Path) -> dict[str, TestResult]:
                 outcome=str(item["outcome"]),
                 duration=float(item["duration"]),
                 message=str(item.get("message", "")),
+                fixtures=tuple(str(name) for name in item.get("fixtures", ())),
             )
     return results
 
@@ -81,7 +82,10 @@ def run_with_coverage(
 
     env = os.environ.copy()
     env[ENV_DATA_FILE] = str(data_file)
-    env[ENV_SOURCES] = os.pathsep.join(str(config.root / path) for path in config.source_paths)
+    # Test code too: fixtures, helpers and conftest.py, so a change to them selects
+    # the tests that ran it.
+    measured = dict.fromkeys([*config.source_paths, *config.test_paths])
+    env[ENV_SOURCES] = os.pathsep.join(str(config.root / path) for path in measured)
     env[ENV_REPORT] = str(report_file)
     command = [
         python,
@@ -201,11 +205,18 @@ def runs_whole_suite(pytest_args: Sequence[str]) -> bool:
     return True
 
 
-def read_coverage_data(data_file: Path, root: Path) -> CoverageSnapshot:
-    """Read a coverage.py data file and group executed lines by test and file."""
+def read_coverage_data(
+    data_file: Path, root: Path, results: Mapping[str, TestResult] | None = None
+) -> CoverageSnapshot:
+    """Read a coverage.py data file and group executed lines by test and file.
+
+    The setup of a wider-scoped fixture, recorded on its own, goes to every
+    test that ``results`` says uses it.
+    """
     data = coverage.CoverageData(basename=str(data_file))
     data.read()
     by_test: dict[str, dict[str, set[int]]] = defaultdict(dict)
+    fixtures: dict[str, dict[str, set[int]]] = defaultdict(dict)
     import_time: dict[str, set[int]] = {}
     root = root.resolve()
     for measured in data.measured_files():
@@ -215,8 +226,15 @@ def read_coverage_data(data_file: Path, root: Path) -> CoverageSnapshot:
         relative = path.relative_to(root).as_posix()
         for line, contexts in data.contexts_by_lineno(measured).items():
             for context in contexts:
-                if context:
+                if context.startswith(FIXTURE_CONTEXT):
+                    name = context.removeprefix(FIXTURE_CONTEXT)
+                    fixtures[name].setdefault(relative, set()).add(line)
+                elif context:
                     by_test[context].setdefault(relative, set()).add(line)
                 else:
                     import_time.setdefault(relative, set()).add(line)
+    for nodeid, result in (results or {}).items():
+        for name in result.fixtures:
+            for file, lines in fixtures.get(name, {}).items():
+                by_test[nodeid].setdefault(file, set()).update(lines)
     return CoverageSnapshot(by_test=dict(by_test), import_time=import_time)

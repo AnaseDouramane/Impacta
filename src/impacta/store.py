@@ -421,6 +421,10 @@ class CoverageMap:
         """Whether the map comes from a run of the whole suite."""
         return self.get_meta(COMPLETE) == "1"
 
+    def test_ids(self) -> list[str]:
+        """Every test the map has recorded."""
+        return [str(row[0]) for row in self.connection.execute("SELECT nodeid FROM test")]
+
     def has_file(self, path: str) -> bool:
         row = self.connection.execute("SELECT 1 FROM file WHERE path = ?", (path,)).fetchone()
         return row is not None

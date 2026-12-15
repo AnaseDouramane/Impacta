@@ -164,6 +164,18 @@ class Analysis(ABC):
         """
         return {}
 
+    def function_body_lines(self, source: str) -> set[int] | None:
+        """Lines inside function bodies, at any depth; None when the language cannot tell.
+
+        A change outside them (an import, a constant, a decorator, a new
+        definition) runs when the file loads and can reach any test using it.
+        """
+        return None
+
+    def tests_holding(self, test_file: str, source: str, lines: set[int]) -> list[str]:
+        """Test ids of the tests in ``source`` that contain any of ``lines``."""
+        return []
+
     def tests_reached(
         self,
         test_file: str,

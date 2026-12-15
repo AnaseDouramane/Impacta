@@ -2,9 +2,10 @@
 
 from __future__ import annotations
 
+from collections.abc import Collection
 from dataclasses import dataclass, field
 from fnmatch import fnmatch
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 
 from impacta.budget import apply_budget
 from impacta.config import Config
@@ -123,6 +124,7 @@ def select(
     selection = EngineSelection(base=base)
     changes = _drop_ignored(working_tree_changes(root, base), config, selection)
     line_changes: list[FileLineChanges] = []
+    precise_test_code: set[str] = set()
 
     store = _open_usable_map(config) if use_map else None
     try:
@@ -158,14 +160,21 @@ def select(
             needs_static = [
                 change
                 for change in changes
-                if change.path in coverage.fallback_files or change.path not in in_diff
+                if change.path in coverage.fallback_files
+                or change.path not in in_diff
+                # A changed test file can hold new tests, which no map knows.
+                or language.is_test_file(PurePosixPath(change.path))
             ]
             context.changes = needs_static
             static = StaticSelector().select(context)
             selection.fallback_files = dict(coverage.fallback_files)
             selection.never_imported = list(coverage.never_imported)
             _explain_fallbacks(static, coverage.fallback_files, config, language)
-            _narrow_changed_test_files(static, line_changes, analysis, store.commit or base)
+            since = store.commit or base
+            precise_test_code = _test_code_answered(store, line_changes, coverage, analysis)
+            _narrow_changed_test_files(static, line_changes, analysis, since, precise_test_code)
+            _add_tests_new_since_map(static, store, analysis, since)
+            _add_users_of_changed_test_modules(static, store, line_changes, coverage, analysis)
             _merge(selection, static, coverage=coverage)
     finally:
         if store is not None:
@@ -177,7 +186,8 @@ def select(
         config.test_paths,
     )
     _trace_references(selection, analysis)
-    _apply_rules(selection, changes, line_changes, analysis)
+    _apply_rules(selection, changes, line_changes, analysis, precise_test_code)
+    _drop_deleted_tests(selection, config)
     if selection.untraced_changes and not selection.needs_full_suite:
         if llm is not None:
             _ask_model(selection, config, base, llm, llm_prices)
@@ -212,7 +222,9 @@ def _trace_references(selection: EngineSelection, analysis: Analysis) -> None:
     config = analysis.config
     language = analysis.language
     searched = language.source_files(config.root, (*config.source_paths, *config.test_paths))
-    selection.references = find_references(config.root, selection.non_code_changes, searched)
+    selection.references = find_references(
+        config.root, selection.non_code_changes, searched, config.test_paths
+    )
     selected = {test.path: list(test.reasons) for test in selection.tests}
     test_files = {str(path) for path in language.test_files(config.root, config.test_paths)}
     for changed, files in selection.references.items():
@@ -302,6 +314,7 @@ def _apply_rules(
     changes: list[ChangedFile],
     line_changes: list[FileLineChanges],
     analysis: Analysis,
+    precise_test_code: Collection[str] = (),
 ) -> None:
     """Widen the selection for changes the strategies cannot trace, and add always-run tests."""
     config = analysis.config
@@ -323,7 +336,9 @@ def _apply_rules(
     if changes or selection.tests:
         for nodeid in config.always_run:
             selected.setdefault(nodeid, []).append("always run (configured)")
-    scopes = language.scopes(changes)
+    # Test code the map answered line by line needs no rule widening it to files.
+    unanswered = [change for change in changes if change.path not in precise_test_code]
+    scopes = language.scopes(unanswered)
 
     def read_before(path: str) -> str | None:
         if selection.map_commit is None:
@@ -333,7 +348,7 @@ def _apply_rules(
         except GitError:
             return None
 
-    importers, helper_scopes = analysis.helper_dependents(changes, line_changes, read_before)
+    importers, helper_scopes = analysis.helper_dependents(unanswered, line_changes, read_before)
     for importer, reason in importers.items():
         selected.setdefault(importer, []).append(reason)
     for directory, why in helper_scopes.items():
@@ -417,12 +432,63 @@ def _is_strict_ancestor(root: Path, older: str, newer: str) -> bool:
     return True
 
 
+def _test_code_answered(
+    store: CoverageMap,
+    line_changes: list[FileLineChanges],
+    coverage: SelectorResult,
+    analysis: Analysis,
+) -> set[str]:
+    """Changed test code (tests, fixtures, helpers, conftest.py) the map answers line by line.
+
+    That takes a map of the whole suite that measured the file, no change to
+    code that runs when the file loads (the map reports those as fallbacks),
+    and no new line outside a function body, which would also run on load.
+    """
+    if not store.complete:
+        return set()
+    config = analysis.config
+    answered: set[str] = set()
+    for change in line_changes:
+        if change.old_path is None or change.new_path is None:
+            continue
+        if not _is_test_code(change.new_path, analysis):
+            continue
+        if change.old_path in coverage.fallback_files or not store.has_file(change.old_path):
+            continue
+        try:
+            source = (config.root / change.new_path).read_text(encoding="utf-8")
+        except (OSError, UnicodeDecodeError):
+            continue
+        bodies = analysis.function_body_lines(source)
+        if bodies is None or set(change.new_lines) - bodies:
+            continue
+        answered.add(change.new_path)
+    return answered
+
+
+def _is_test_code(path: str, analysis: Analysis) -> bool:
+    """A test file, or a file under the test paths that is no project module."""
+    file = PurePosixPath(path)
+    if analysis.language.is_test_file(file):
+        return True
+    config = analysis.config
+    under = any(file.is_relative_to(d) for d in config.test_paths if d not in ("", "."))
+    return under and analysis.language.module_for_path(path, config) is None
+
+
 def _narrow_changed_test_files(
-    static: SelectorResult, line_changes: list[FileLineChanges], analysis: Analysis, since: str
+    static: SelectorResult,
+    line_changes: list[FileLineChanges],
+    analysis: Analysis,
+    since: str,
+    answered: Collection[str] = (),
 ) -> None:
     """Run only the tests an edit reaches, in a test file selected just for being edited.
 
     ``since`` is the commit the old line numbers count from: the map's, not the base.
+    For a file in ``answered``, the map has already selected the tests that ran
+    the changed code outside the tests, so only the tests holding changed lines
+    are added here.
     """
     root = analysis.config.root
     by_file = {c.new_path: c for c in line_changes if c.new_path and c.old_path}
@@ -435,15 +501,131 @@ def _narrow_changed_test_files(
         except OSError:
             continue
         try:
-            before = (run_git(root, "show", f"{since}:{change.old_path}"), set(change.old_lines))
+            old_source: str | None = run_git(root, "show", f"{since}:{change.old_path}")
         except GitError:
-            before = None
-        narrowed = analysis.tests_reached(nodeid, source, set(change.new_lines), before)
+            old_source = None
+        if nodeid in answered and old_source is not None:
+            current = set(analysis.tests_holding(nodeid, source, _every_line(source)))
+            narrowed: list[str] | None = [
+                *analysis.tests_holding(nodeid, source, set(change.new_lines)),
+                *(
+                    test
+                    for test in analysis.tests_holding(nodeid, old_source, set(change.old_lines))
+                    if test in current
+                ),
+            ]
+        else:
+            before = (old_source, set(change.old_lines)) if old_source is not None else None
+            narrowed = analysis.tests_reached(nodeid, source, set(change.new_lines), before)
         if narrowed is None:
             continue
         del static.tests[nodeid]
-        for test in narrowed:
+        for test in dict.fromkeys(narrowed):
             static.add(test, "test changed")
+
+
+def _drop_deleted_tests(selection: EngineSelection, config: Config) -> None:
+    """Leave out tests the change deleted: asking pytest for them would fail the run.
+
+    The map can still name a deleted test, because it ran the changed lines
+    before. A test whose file is gone, or whose name was in its file at the
+    map's commit and is not any more, was deleted.
+    """
+    if selection.map_commit is None:
+        return
+    current: dict[str, str | None] = {}
+    before: dict[str, str | None] = {}
+    kept = []
+    for test in selection.tests:
+        file, _, rest = test.path.partition("::")
+        if not rest:
+            kept.append(test)
+            continue
+        if file not in current:
+            try:
+                current[file] = (config.root / file).read_text(encoding="utf-8")
+            except (OSError, UnicodeDecodeError):
+                current[file] = None
+        name = rest.split("::", 1)[0].split("[", 1)[0]
+        source = current[file]
+        if source is not None and name in source:
+            kept.append(test)
+            continue
+        if file not in before:
+            try:
+                before[file] = run_git(config.root, "show", f"{selection.map_commit}:{file}")
+            except GitError:
+                before[file] = None
+        old = before[file]
+        deleted = old is not None and name in old and (source is None or name not in source)
+        if not deleted:
+            kept.append(test)
+    selection.tests = kept
+
+
+def _every_line(source: str) -> set[int]:
+    return set(range(1, source.count("\n") + 2))
+
+
+def _add_users_of_changed_test_modules(
+    static: SelectorResult,
+    store: CoverageMap,
+    line_changes: list[FileLineChanges],
+    coverage: SelectorResult,
+    analysis: Analysis,
+) -> None:
+    """Tests elsewhere that use test code whose module-level code changed.
+
+    A helper module or class in the test directories (``tests/__init__.py``,
+    a mixin, a test file imported by another) affects every test that ran
+    any of it when the code that runs on import changes. The map knows them,
+    however the helper was imported.
+    """
+    for change in line_changes:
+        path = change.old_path
+        if path is None or path not in coverage.fallback_files:
+            continue
+        if not _is_test_code(path, analysis):
+            continue
+        try:
+            old = run_git(analysis.config.root, "show", f"{store.commit or 'HEAD'}:{path}")
+        except GitError:
+            continue
+        users = store.tests_covering(path, _every_line(old))
+        for nodeid in users:
+            if nodeid.split("::", 1)[0] != path:
+                static.add(nodeid, f"uses {path}, whose module-level code changed")
+
+
+def _add_tests_new_since_map(
+    static: SelectorResult, store: CoverageMap, analysis: Analysis, since: str
+) -> None:
+    """Select tests the map has never seen, in test files changed since it was recorded.
+
+    A test added after the map knows nothing of the code it runs, so any
+    change may affect it. Tests added since the base are selected anyway, as
+    their file changed; this catches those added between the map and the base.
+    """
+    if not store.complete:
+        return
+    root = analysis.config.root
+    try:
+        names = run_git(root, "diff", "--name-only", "--no-renames", since).splitlines()
+    except GitError:
+        return
+    known = {nodeid.split("[", 1)[0] for nodeid in store.test_ids()}
+    for name in names:
+        file = PurePosixPath(name)
+        if not analysis.language.is_test_file(file) or name in static.tests:
+            continue
+        try:
+            source = (root / file).read_text(encoding="utf-8")
+        except (OSError, UnicodeDecodeError):
+            continue
+        for test in analysis.language.tests_in_file(source):
+            nodeid = f"{name}::{test}"
+            if nodeid not in known:
+                static.add(nodeid, "added since the coverage map was recorded")
 
 
 def _explain_fallbacks(

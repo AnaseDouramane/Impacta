@@ -82,7 +82,11 @@ def test_engine_runs_only_the_edited_test(git_repo: GitRepo) -> None:
     )
     selection = select(load_config(repo.root))
     assert selection.nodeids == ["tests/test_money.py::test_format_price"]
-    assert selection.explain("tests/test_money.py::test_format_price") == ("test changed",)
+    # The map saw the test run that line, and the edit sits inside the test.
+    assert set(selection.explain("tests/test_money.py::test_format_price")) == {
+        "runs tests/test_money.py:9",
+        "test changed",
+    }
 
 
 def test_engine_follows_an_import_change_to_the_tests_that_read_it(git_repo: GitRepo) -> None:
@@ -120,3 +124,31 @@ def test_hooks_and_module_setup_reach_every_test() -> None:
 def test_an_edit_to_a_helper_method_runs_its_class() -> None:
     new = SOURCE.replace("            return 2\n", "            return 3\n")
     assert changed_tests(new, "t.py", {18}, (SOURCE, {18})) == ["t.py::TestGroup::test_two"]
+
+
+def test_relative_imports_reach_test_helpers() -> None:
+    import ast
+    from pathlib import PurePosixPath
+
+    from impacta.import_time import imports_any
+
+    helpers = {PurePosixPath("tests/__init__.py"), PurePosixPath("tests/tools.py")}
+    file = PurePosixPath("tests/test_a.py")
+    assert imports_any(
+        ast.parse("from . import Mixin\n"), {PurePosixPath("tests/__init__.py")}, file
+    )
+    assert imports_any(ast.parse("from .tools import make\n"), helpers, file)
+    assert imports_any(ast.parse("from . import tools\n"), {PurePosixPath("tests/tools.py")}, file)
+    deeper = PurePosixPath("tests/unit/test_b.py")
+    assert imports_any(ast.parse("from .. import Mixin\n"), helpers, deeper)
+    assert not imports_any(ast.parse("from . import Mixin\n"), helpers, deeper)
+
+
+def test_tests_under_an_if_are_tests() -> None:
+    source = (
+        "import sys\n\n"
+        "if sys.platform == 'win32':\n\n"
+        "    def test_console():\n"
+        "        assert 1\n"
+    )
+    assert changed_tests(source, "t.py", {6}, (source, {6})) == ["t.py::test_console"]
