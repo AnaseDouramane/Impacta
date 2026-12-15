@@ -360,8 +360,10 @@ def _fixtures(tree: ast.Module) -> list[tuple[ast.FunctionDef | ast.AsyncFunctio
             call = decorator.func if isinstance(decorator, ast.Call) else decorator
             name = call.attr if isinstance(call, ast.Attribute) else getattr(call, "id", "")
             if name == "fixture":
+                # autouse=<anything but a literal false> may be on: count it as on.
                 autouse = isinstance(decorator, ast.Call) and any(
-                    k.arg == "autouse" and isinstance(k.value, ast.Constant) and k.value.value
+                    k.arg == "autouse"
+                    and not (isinstance(k.value, ast.Constant) and not k.value.value)
                     for k in decorator.keywords
                 )
                 found.append((node, autouse))
@@ -413,6 +415,11 @@ def changed_tests_by_name(
                 if _is_hook(node.name):
                     return None
                 names.add(node.name)
+    # A fixture that was autouse before the change ran for every test of its
+    # scope, whether or not they ask for it: turning that off reaches them all.
+    was_autouse = {function.name for function, autouse in _fixtures(old_tree) if autouse}
+    if names & was_autouse:
+        return None
     fixtures: set[str] = set()
     for _ in range(MAX_ROUNDS):
         before = (len(names), len(fixtures))
@@ -425,7 +432,7 @@ def changed_tests_by_name(
         names |= {r.name for r in use.readers if r.owner is None and not r.name.startswith("test")}
         for function, is_autouse in _fixtures(new_tree):
             if function.name in names or set(_parameters(function)) & fixtures:
-                if is_autouse:
+                if is_autouse or function.name in was_autouse:
                     return None
                 fixtures.add(function.name)
         if (len(names), len(fixtures)) == before:

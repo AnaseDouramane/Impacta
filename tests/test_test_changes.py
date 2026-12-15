@@ -161,3 +161,14 @@ def test_a_class_attribute_runs_the_class_with_its_inherited_tests() -> None:
     )
     new = old.replace("    test_inherited = None\n", "")
     assert changed_tests(new, "t.py", set(), (old, {5})) == ["t.py::TestChild"]
+
+
+def test_turning_autouse_off_runs_the_whole_file() -> None:
+    old = (
+        "import pytest\n\n\n"
+        "@pytest.fixture(autouse=True)\n"
+        "def clean():\n    yield\n\n\n"
+        "def test_a():\n    assert True\n"
+    )
+    new = old.replace("autouse=True", "autouse=False")
+    assert changed_tests(new, "t.py", {4}, (old, {4})) is None
