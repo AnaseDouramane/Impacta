@@ -136,3 +136,10 @@ def test_a_tool_that_could_not_run_is_shown_as_such() -> None:
     ]
     table = tools_table({"jinja": {**SECTION, "strategies": strategies}})
     assert "| jinja | 10/10 | 10.0% | could not run | - | 5/10 | 5.0% |" in table
+
+
+def test_report_names_test_side_bugs_and_older_maps() -> None:
+    summary = {**SUMMARY, "scopes": ["tests"], "map_ages": [10]}
+    text = render_markdown(summary, [])
+    assert "**Bugs in test code.**" in text
+    assert "recorded 10 commits before the base" in text

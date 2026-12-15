@@ -16,19 +16,44 @@ from impacta.git import changed_lines
 from impacta.llm.client import LLMClient
 from impacta.results import TestResult
 from impacta.store import MAP_FILENAME, CoverageMap
-from impacta_bench.env import DISABLE_TOOLS, RepoEnv, checkout
-from impacta_bench.mutation import AnyMutant, Change, Mutant, choose, combine, find_mutants
+from impacta_bench.env import DISABLE_TOOLS, BenchError, RepoEnv, checkout, git
+from impacta_bench.mutation import (
+    AnyMutant,
+    Change,
+    Mutant,
+    choose,
+    combine,
+    find_deletions,
+    find_mutants,
+    outside_tests,
+)
 from impacta_bench.sampling import SampledCommit
 
 
 @dataclass
 class MapBuild:
-    """The coverage map recorded at a commit's parent."""
+    """The coverage map recorded at a commit's parent, or further back."""
 
     tests: int
     files: int
     seconds: float
     failing: set[str] = field(default_factory=set)
+    commit: str = ""  # where the map was recorded
+    age: int = 0  # commits between the map and the commit's parent
+
+
+class StaleMapError(RuntimeError):
+    """Raised when history does not go back far enough for an older map."""
+
+
+def map_commit(env: RepoEnv, commit: SampledCommit, age: int) -> str:
+    """The commit ``age`` first parents behind the commit's parent."""
+    if age == 0:
+        return commit.parent
+    try:
+        return git(env.root, "rev-parse", "--verify", f"{commit.parent}~{age}^{{commit}}").strip()
+    except BenchError as exc:
+        raise StaleMapError(f"no commit {age} behind {commit.parent[:10]}") from exc
 
 
 def bench_config(env: RepoEnv) -> Config:
@@ -41,9 +66,14 @@ def bench_config(env: RepoEnv) -> Config:
     )
 
 
-def build_parent_map(env: RepoEnv, commit: SampledCommit) -> MapBuild:
-    """Check out the commit's parent and record the coverage map there."""
-    checkout(env.root, commit.parent)
+def build_parent_map(env: RepoEnv, commit: SampledCommit, age: int = 0) -> MapBuild:
+    """Record the coverage map at the commit's parent, or ``age`` commits before it.
+
+    An older map is what a developer has when the map was built a while ago:
+    the base of the comparison stays the parent, the map lags behind.
+    """
+    where = map_commit(env, commit, age)
+    checkout(env.root, where)
     config = bench_config(env)
     for leftover in config.store_path.glob(f"{MAP_FILENAME}*"):
         leftover.unlink()
@@ -64,6 +94,8 @@ def build_parent_map(env: RepoEnv, commit: SampledCommit) -> MapBuild:
         files=stats.files,
         seconds=time.perf_counter() - started,
         failing={nodeid for nodeid, r in run.results.items() if r.outcome == "failed"},
+        commit=where,
+        age=age,
     )
 
 
@@ -126,12 +158,17 @@ def commit_mutants(
     *,
     multi: int = 0,
     multi_size: int = 3,
+    scope: str = "source",
 ) -> list[AnyMutant]:
     """Mutants on the lines the commit added or changed in its source files.
 
     ``count`` single-line mutants, then up to ``multi`` mutants that combine
-    ``multi_size`` of them on different lines.
+    ``multi_size`` of them on different lines. With ``scope="tests"`` the
+    mutants go instead into the test side, outside the tests (see
+    ``test_side_mutants``), and none are combined.
     """
+    if scope == "tests":
+        return list(test_side_mutants(env, commit, count, seed))
     checkout(env.root, commit.sha)
     candidates: list[Mutant] = []
     for change in changed_lines(env.root, commit.parent, commit.sha):
@@ -142,6 +179,30 @@ def commit_mutants(
         candidates.extend(find_mutants(source, path, change.new_lines))
     singles: list[AnyMutant] = list(choose(candidates, count, seed))
     return singles + list(combine(candidates, multi_size, multi, seed))
+
+
+def test_side_mutants(env: RepoEnv, commit: SampledCommit, count: int, seed: int) -> list[Mutant]:
+    """Mutants in test code that is not a test: fixtures, helpers, conftest.py, setup.
+
+    Every Python file under the test paths counts, not only those the commit
+    changed: such code is edited rarely, but a slip in it reaches many tests.
+    Statements may be deleted as well as changed.
+    """
+    checkout(env.root, commit.sha)
+    candidates: list[Mutant] = []
+    for directory in env.spec.test_paths:
+        for file in sorted((env.root / directory).rglob("*.py")):
+            if any(part.startswith(".") or part == "__pycache__" for part in file.parts):
+                continue
+            try:
+                source = file.read_text(encoding="utf-8")
+            except (OSError, UnicodeDecodeError):
+                continue
+            path = file.relative_to(env.root).as_posix()
+            lines = outside_tests(source)
+            candidates.extend(find_mutants(source, path, lines))
+            candidates.extend(find_deletions(source, path, lines))
+    return choose(candidates, count, seed)
 
 
 @dataclass

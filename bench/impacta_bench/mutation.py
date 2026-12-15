@@ -8,6 +8,11 @@ exact text, so a line-level diff shows only the mutated line.
 A multi-line mutant combines several of them, on different lines and, when
 the commit allows, in different files: closer to an agent's change that is
 wrong in more than one place.
+
+Mutants can also go into the test side of a project, outside the tests
+themselves: fixtures, helpers, ``conftest.py``, setup methods. There a
+mutant may also delete a whole statement, which leaves a diff with no new
+line at all.
 """
 
 from __future__ import annotations
@@ -225,6 +230,82 @@ def find_mutants(source: str, path: str, lines: set[int]) -> list[Mutant]:
     return sorted(found, key=lambda m: (m.line, m.start, m.operator))
 
 
+DELETE = "delete-statement"
+# Statements whose deletion leaves valid code and a different behaviour.
+_DELETABLE = (ast.Assign, ast.AugAssign, ast.AnnAssign, ast.Expr, ast.Return)
+
+
+def find_deletions(source: str, path: str, lines: set[int]) -> list[Mutant]:
+    """Mutants that delete a one-line statement on ``lines``, where its block keeps another."""
+    try:
+        tree = ast.parse(source)
+    except SyntaxError:
+        return []
+    raw_lines = source.splitlines(keepends=True)
+    found = []
+    for node in ast.walk(tree):
+        for field_name in ("body", "orelse", "finalbody"):
+            block = getattr(node, field_name, None)
+            if not isinstance(block, list) or len(block) < 2:
+                continue
+            for statement in block:
+                line = getattr(statement, "lineno", None)
+                if (
+                    not isinstance(statement, _DELETABLE)
+                    or line not in lines
+                    or statement.end_lineno != line
+                    or _is_docstring(statement, block)
+                ):
+                    continue
+                text = raw_lines[line - 1]
+                if text.strip() != ast.get_source_segment(source, statement):
+                    continue  # not alone on its line
+                found.append(
+                    Mutant(
+                        path=path,
+                        line=line,
+                        start=0,
+                        end=len(text.encode("utf-8")),
+                        operator=DELETE,
+                        original=text,
+                        replacement="",
+                    )
+                )
+    return sorted(found, key=lambda m: m.line)
+
+
+def _is_docstring(statement: ast.stmt, block: list[ast.stmt]) -> bool:
+    return (
+        statement is block[0]
+        and isinstance(statement, ast.Expr)
+        and isinstance(statement.value, ast.Constant)
+        and isinstance(statement.value.value, str)
+    )
+
+
+def outside_tests(source: str) -> set[int]:
+    """Lines of a test-side file that are not inside a test function or method."""
+    try:
+        tree = ast.parse(source)
+    except SyntaxError:
+        return set()
+    every = set(range(1, source.count("\n") + 2))
+    inside: set[int] = set()
+
+    def is_test(node: ast.AST) -> bool:
+        return isinstance(node, ast.FunctionDef | ast.AsyncFunctionDef) and node.name.startswith(
+            "test"
+        )
+
+    for node in tree.body:
+        members = node.body if isinstance(node, ast.ClassDef) else [node]
+        for member in members:
+            if is_test(member):
+                start = min([member.lineno, *(d.lineno for d in member.decorator_list)])  # type: ignore[attr-defined]
+                inside.update(range(start, (member.end_lineno or member.lineno) + 1))
+    return every - inside
+
+
 def choose(mutants: list[Mutant], count: int, seed: int) -> list[Mutant]:
     """A reproducible sample that spreads over different lines and operators."""
     rng = random.Random(seed)
@@ -240,7 +321,8 @@ def choose(mutants: list[Mutant], count: int, seed: int) -> list[Mutant]:
             if mutant in chosen:
                 continue
             fresh = (mutant.path, mutant.line) not in used_lines and (
-                mutant.operator not in used_operators or len(used_operators) == len(OPERATORS)
+                # >= rather than ==: deletions are one operator more than OPERATORS.
+                mutant.operator not in used_operators or len(used_operators) >= len(OPERATORS)
             )
             if strict and not fresh:
                 continue
