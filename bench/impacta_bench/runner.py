@@ -115,8 +115,8 @@ class SuiteRun:
         return {nodeid for nodeid, r in self.results.items() if r.outcome == "failed"}
 
 
-def run_suite(env: RepoEnv) -> SuiteRun:
-    """Run every test and record each one's outcome and duration."""
+def run_suite(env: RepoEnv, tests: list[str] | None = None) -> SuiteRun:
+    """Run every test, or only ``tests``, and record each one's outcome and duration."""
     with tempfile.TemporaryDirectory(prefix="impacta-bench-") as tmp:
         report = Path(tmp) / "results.json"
         environment = os.environ.copy()
@@ -135,7 +135,7 @@ def run_suite(env: RepoEnv) -> SuiteRun:
             f"--rootdir={env.root}",
             *DISABLE_TOOLS,
             *env.spec.pytest_args,
-            *env.spec.test_paths,
+            *(tests if tests is not None else env.spec.test_paths),
         ]
         started = time.perf_counter()
         try:
@@ -222,6 +222,7 @@ class GroundTruth:
     killers: set[str]
     suite: SuiteRun
     baseline: SuiteRun | None = None  # the suite without the change, when known
+    flaky: set[str] = field(default_factory=set)  # failures not confirmed by a rerun
 
     def broken_files(self) -> set[str]:
         """Files with a killer that no longer collect: none of their tests ran."""
@@ -247,10 +248,13 @@ def ground_truth(
     baseline_failures: set[str],
     *,
     baseline: SuiteRun | None = None,
+    confirm: bool = True,
 ) -> GroundTruth:
     """Apply the mutant on top of the commit and run the full suite.
 
-    Tests that already fail without the mutant are not counted as killers.
+    Tests that already fail without the mutant are not counted as killers,
+    nor, with ``confirm``, failing tests that a second run with the mutant and
+    one without it show to be flaky.
     Given the ``baseline`` run, a test that passed there and no longer runs
     counts as a killer: its file failed to import, which running it shows.
     """
@@ -259,7 +263,11 @@ def ground_truth(
     suite = run_suite(env)
     if suite.timed_out:
         return GroundTruth("timeout", set(), suite, baseline)
-    failing = set(suite.failing)
+    failing = set(suite.failing) - baseline_failures
+    flaky: set[str] = set()
+    if failing and confirm:
+        flaky = _unconfirmed(env, commit, mutant, failing)
+        failing -= flaky
     if baseline is not None:
         # A test that passed and no longer runs, because its file no longer
         # imports. One whose name merely changed (a parameter id with the time
@@ -268,7 +276,33 @@ def ground_truth(
         passed = {n for n, r in baseline.results.items() if r.outcome == "passed"}
         failing |= {n for n in passed - set(suite.results) if _base(n) not in ran}
     killers = failing - baseline_failures
-    return GroundTruth("killed" if killers else "survived", killers, suite, baseline)
+    return GroundTruth("killed" if killers else "survived", killers, suite, baseline, flaky)
+
+
+def _unconfirmed(
+    env: RepoEnv, commit: SampledCommit, mutant: Change, failing: set[str]
+) -> set[str]:
+    """Failing tests that are flaky: they pass again with the change, or fail without it.
+
+    Leaves the change applied, as it found it.
+    """
+    tests = sorted(failing)
+    again = run_suite(env, tests)
+    checkout(env.root, commit.sha)
+    clean = run_suite(env, tests)
+    mutant.apply_to(env.root)
+    if again.timed_out or clean.timed_out:
+        return set()
+
+    def outcome(run: SuiteRun, nodeid: str) -> str:
+        result = run.results.get(nodeid)
+        return result.outcome if result else "missing"
+
+    return {
+        nodeid
+        for nodeid in tests
+        if outcome(again, nodeid) != "failed" or outcome(clean, nodeid) == "failed"
+    }
 
 
 @dataclass

@@ -232,3 +232,34 @@ def test_selecting_any_test_of_a_file_that_no_longer_imports_catches_it() -> Non
     after = SuiteRun({}, 0.0)
     truth = GroundTruth("killed", {"a.py::t1"}, after, before)
     assert evaluate("x", ["a.py::t2"], False, truth).caught
+
+
+def test_a_flaky_failure_is_not_a_killer(tiny_env: RepoEnv) -> None:
+    (commit,) = sample_commits(tiny_env.root, tiny_env.spec, 5)
+    marker = tiny_env.root.parent / "flaky-ran-once"
+    # Fails the first time it runs, then passes: whatever the change.
+    flaky_test = (
+        "from pathlib import Path\n\n\n"
+        "def test_sometimes() -> None:\n"
+        f"    marker = Path({str(marker)!r})\n"
+        "    first = not marker.exists()\n"
+        "    marker.touch()\n"
+        "    assert not first\n"
+    )
+
+    class AddFlaky:
+        @property
+        def id(self) -> str:
+            return "flaky"
+
+        @property
+        def paths(self) -> tuple[str, ...]:
+            return ("tests/test_flaky.py",)
+
+        def apply_to(self, root: Path) -> None:
+            (root / "tests" / "test_flaky.py").write_text(flaky_test, encoding="utf-8")
+
+    truth = ground_truth(tiny_env, commit, AddFlaky(), set())
+    assert truth.flaky == {"tests/test_flaky.py::test_sometimes"}
+    assert truth.status == "survived"
+    assert (tiny_env.root / "tests" / "test_flaky.py").exists()  # the change stays applied

@@ -219,6 +219,7 @@ def _mutant_record(
         },
         "status": truth.status,
         "killers": sorted(truth.killers),
+        "flaky": sorted(truth.flaky),
         "suite_seconds": round(truth.suite.seconds, 3),
         "map": {
             "tests": build.tests,
