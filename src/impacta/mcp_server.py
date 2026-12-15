@@ -23,7 +23,7 @@ from impacta.engine import EngineSelection, select
 from impacta.results import CoverageRunError
 from impacta.runs import load_last_run, run_selection
 from impacta.status import map_status
-from impacta.store import MAP_FILENAME, CoverageMap
+from impacta.store import CoverageMap
 
 MAX_TESTS = 200
 DEFAULT_TIMEOUT = 600.0
@@ -32,7 +32,7 @@ INSTRUCTIONS = """\
 Impacta selects the tests affected by the current changes in this repository.
 Before pushing or after editing code, call select_tests to see which tests matter,
 then run_impacted_tests to run only those. Every selected test comes with the
-reason it was selected. If the coverage map is missing or stale, map_status says so.
+reason it was selected. If the coverage map is missing or behind, map_status says so.
 """
 
 
@@ -47,22 +47,25 @@ def create_server(project: Path | None = None) -> MCPServer:
     )
 
     @server.tool(annotations=ToolAnnotations(read_only_hint=True))
-    def select_tests(base: str = "HEAD", budget_seconds: float | None = None) -> dict[str, Any]:
-        """List the tests affected by changes since a git ref, and why each was chosen.
+    def select_tests(
+        base: str | None = None, budget_seconds: float | None = None
+    ) -> dict[str, Any]:
+        """List the tests affected by your changes, and why each was chosen.
 
         Args:
-            base: Git ref to compare the working tree against, e.g. HEAD or main.
+            base: Git ref to count changes from, e.g. main. Leave it out to count
+                every change since the last recorded run, committed or not.
             budget_seconds: If set, keep only the riskiest tests that fit in this time.
         """
         return selection_report(_select(config, base, budget_seconds))
 
     @server.tool()
     async def run_impacted_tests(
-        base: str = "HEAD",
+        base: str | None = None,
         budget_seconds: float | None = None,
         timeout_seconds: float = DEFAULT_TIMEOUT,
     ) -> dict[str, Any]:
-        """Run only the tests affected by changes since a git ref, and report the results.
+        """Run only the tests affected by your changes, and report the results.
 
         Also keeps Impacta's coverage map up to date. Runs the full suite when a
         change can affect every test (dependencies, pytest configuration).
@@ -70,13 +73,14 @@ def create_server(project: Path | None = None) -> MCPServer:
         and where it happened.
 
         Args:
-            base: Git ref to compare the working tree against, e.g. HEAD or main.
+            base: Git ref to count changes from, e.g. main. Leave it out to count
+                every change since the last recorded run, committed or not.
             budget_seconds: If set, run only the riskiest tests that fit in this time.
             timeout_seconds: Stop the run after this many seconds.
         """
         selection = await anyio.to_thread.run_sync(_select, config, base, budget_seconds)
         if not selection.needs_full_suite and not selection.tests:
-            return {"summary": f"No tests affected by changes since {base}.", "ran": 0}
+            return {"summary": f"No tests affected by changes since {selection.since}.", "ran": 0}
         cancel = threading.Event()
         try:
             report = await anyio.to_thread.run_sync(
@@ -96,12 +100,13 @@ def create_server(project: Path | None = None) -> MCPServer:
         }
 
     @server.tool(annotations=ToolAnnotations(read_only_hint=True))
-    def explain_selection(nodeid: str, base: str = "HEAD") -> dict[str, Any]:
-        """Explain why a test is, or is not, selected for the changes since a git ref.
+    def explain_selection(nodeid: str, base: str | None = None) -> dict[str, Any]:
+        """Explain why a test is, or is not, selected for your changes.
 
         Args:
             nodeid: A pytest node id (tests/test_x.py::test_y) or a test file path.
-            base: Git ref to compare the working tree against.
+            base: Git ref to count changes from; leave it out for every change
+                since the last recorded run.
         """
         return explain(_select(config, base, None), nodeid)
 
@@ -128,7 +133,7 @@ def create_server(project: Path | None = None) -> MCPServer:
 
 def status_report(config: Config) -> dict[str, Any]:
     """The map's freshness, with plain advice for an agent."""
-    if not (config.store_path / MAP_FILENAME).is_file():
+    if not config.map_path.is_file():
         return {
             "exists": False,
             "usable": False,
@@ -139,10 +144,10 @@ def status_report(config: Config) -> dict[str, Any]:
     if status.usable:
         behind = status.commits_behind or 0
         advice = "The map is usable."
-        if behind > 20 or len(status.stale_files) > 10:
-            advice += " It is getting old; `impacta map build` would sharpen selection."
-    elif status.diverged:
-        advice = "The map was built on another history. Run `impacta map build`."
+        if behind > 20 or len(status.modified_files) > 50:
+            advice += (
+                " Many changes since it was last updated; running the selected tests updates it."
+            )
     else:
         advice = "The map cannot be used. Run `impacta map build`."
     return {**asdict(status), "usable": status.usable, "advice": advice}
@@ -166,15 +171,15 @@ def explain(selection: EngineSelection, nodeid: str) -> dict[str, Any]:
         return {"nodeid": nodeid, "selected": True, "reasons": reasons}
     changed = len(selection.changed_files)
     why = (
-        f"none of the {changed} changed file(s) since {selection.base} reaches it: "
+        f"none of the {changed} changed file(s) since {selection.since} reaches it: "
         "it runs no changed line and imports no changed module"
         if changed
-        else f"nothing changed since {selection.base}"
+        else f"nothing changed since {selection.since}"
     )
     return {"nodeid": nodeid, "selected": False, "reasons": [], "why_not": why}
 
 
-def _select(config: Config, base: str, budget_seconds: float | None) -> EngineSelection:
+def _select(config: Config, base: str | None, budget_seconds: float | None) -> EngineSelection:
     from impacta.llm.setup import llm_from_config
 
     setup = llm_from_config(config)
@@ -188,11 +193,11 @@ def selection_report(selection: EngineSelection, max_tests: int = MAX_TESTS) -> 
     if selection.needs_full_suite:
         summary = "Run the full suite: " + "; ".join(selection.full_suite_reasons)
     elif not selection.tests:
-        summary = f"No tests affected by changes since {selection.base}."
+        summary = f"No tests affected by changes since {selection.since}."
     else:
         summary = (
             f"{len(selection.tests)} test(s) affected by {len(selection.changed_files)} "
-            f"changed file(s) since {selection.base}."
+            f"changed file(s) since {selection.since}."
         )
     if selection.untraced_changes:
         summary += " Not traced: " + ", ".join(selection.untraced_changes) + "."

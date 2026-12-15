@@ -1,0 +1,92 @@
+import sys
+from pathlib import Path
+
+import pytest
+
+from helpers import GitRepo, sample_repo_with_map
+from impacta import engine
+from impacta.cli import _edited_during_run
+from impacta.config import load_config
+from impacta.environment import (
+    Environment,
+    canonical_name,
+    changes_since,
+    describe_differences,
+    key_unchanged,
+    probe,
+    project_name,
+)
+from impacta.store import CoverageMap
+
+
+def test_probe_reads_this_interpreter() -> None:
+    env = probe(sys.executable, project="impacta")
+    assert env.python.startswith(("CPython", "PyPy"))
+    assert "pytest" in env.packages
+    assert "impacta" not in env.packages  # Impacta reads the map; it does not run tests
+    assert key_unchanged(env)
+    assert changes_since(env) == []
+
+
+def test_a_package_change_is_described() -> None:
+    old = Environment("python", "CPython 3.12.1", {"six": "1.0", "gone": "2"}, [])
+    new = Environment("python", "CPython 3.13.0", {"six": "1.1", "fresh": "3"}, [])
+    assert describe_differences(old, new) == [
+        "Python changed: CPython 3.12.1 -> CPython 3.13.0",
+        "fresh 3 installed",
+        "gone 2 removed",
+        "six 1.0 -> 1.1",
+    ]
+
+
+def test_a_touched_package_directory_is_read_again(tmp_path: Path) -> None:
+    recorded = probe(sys.executable)
+    recorded.key = [(str(tmp_path), 1)]  # as if site-packages changed since
+    assert not key_unchanged(recorded)
+    recorded.packages["made-up-package"] = "9.9"
+    assert changes_since(recorded) == ["made-up-package 9.9 removed"]
+
+
+def test_meta_roundtrip() -> None:
+    env = Environment("python", "CPython 3.13", {"a": "1"}, [("/x", 5)])
+    assert Environment.from_meta(env.to_meta()) == env
+    assert Environment.from_meta({"python": "x"}) is None
+
+
+def test_names_and_project(tmp_path: Path) -> None:
+    assert canonical_name("Typing_Extensions") == "typing-extensions"
+    (tmp_path / "pyproject.toml").write_text('[project]\nname = "demo"\n')
+    assert project_name(tmp_path) == "demo"
+    assert project_name(tmp_path / "missing") is None
+
+
+def test_selection_runs_everything_when_the_environment_changed(
+    git_repo: GitRepo, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    repo = sample_repo_with_map(git_repo)
+    config = load_config(repo.root)
+    with CoverageMap.open(config) as store:
+        store.set_environment(Environment("python", "CPython 3.13", {}, [("/x", 1)]))
+    monkeypatch.setattr(engine, "changes_since", lambda recorded, project: ["six 1 -> 2"])
+    selection = engine.select(config)
+    assert selection.full_suite_reasons == ["the test environment changed: six 1 -> 2"]
+
+
+def test_the_check_can_be_turned_off(git_repo: GitRepo, monkeypatch: pytest.MonkeyPatch) -> None:
+    repo = sample_repo_with_map(git_repo)
+    pyproject = repo.root / "pyproject.toml"
+    pyproject.write_text(pyproject.read_text() + "\n[tool.impacta]\ncheck-environment = false\n")
+    repo.commit("no environment check")
+    config = load_config(repo.root)
+    with CoverageMap.open(config) as store:
+        store.set_environment(Environment("python", "CPython 3.13", {}, [("/x", 1)]))
+    monkeypatch.setattr(engine, "changes_since", lambda recorded, project: ["six 1 -> 2"])
+    assert not any("environment" in r for r in engine.select(config).full_suite_reasons)
+
+
+def test_watch_tells_edits_from_files_tests_write() -> None:
+    before = {"src/a.py": (1, 1), "data.json": (1, 1)}
+    assert not _edited_during_run(before, {**before, "out/report.txt": (5, 5)})
+    assert _edited_during_run(before, {**before, "src/a.py": (2, 2)})
+    assert _edited_during_run(before, {**before, "src/b.py": (1, 1)})
+    assert _edited_during_run(before, {"src/a.py": (1, 1)})

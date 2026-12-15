@@ -23,16 +23,18 @@ class MapStatus:
     files: int = 0
     modified_files: list[str] = field(default_factory=list)
     missing_files: list[str] = field(default_factory=list)
-    stale_files: list[str] = field(default_factory=list)
+    has_baseline: bool = False
+    pending: int = 0
 
     @property
     def usable(self) -> bool:
         """Whether line-level selection can trust this map.
 
-        The map must exist and its commit must be an ancestor of HEAD, so a
-        diff from that commit describes the changes since it was built.
+        The map must exist and hold the project's files as it recorded them,
+        so that comparing them with the files on disk describes every change
+        since. Git history plays no part: the map works on any branch.
         """
-        return self.exists and self.tests > 0 and self.commit is not None and not self.diverged
+        return self.exists and self.tests > 0 and self.has_baseline
 
 
 def map_status(store: CoverageMap, root: Path) -> MapStatus:
@@ -44,7 +46,8 @@ def map_status(store: CoverageMap, root: Path) -> MapStatus:
         built_at=store.get_meta("built_at"),
         tests=stats.tests,
         files=stats.files,
-        stale_files=sorted(store.stale_files()),
+        has_baseline=store.has_baseline,
+        pending=len(store.pending()),
     )
     for path, sha in store.file_hashes().items():
         current = file_sha(root / path)

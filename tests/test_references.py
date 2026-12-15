@@ -39,7 +39,7 @@ def test_fixture_named_by_a_test_file(git_repo: GitRepo) -> None:
     )
     repo.commit("prices fixture")
     repo.write("tests/data/prices.csv", "mug,11\n")
-    selection = select(load_config(repo.root))
+    selection = select(load_config(repo.root), base="HEAD")
     assert selection.explain("tests/test_prices.py") == ("reads tests/data/prices.csv",)
 
 

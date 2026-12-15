@@ -3,6 +3,8 @@
 import difflib
 import json
 import os
+import subprocess
+import sys
 import time
 from collections.abc import Mapping, Sequence
 from dataclasses import asdict
@@ -13,13 +15,15 @@ import typer
 from rich.console import Console
 
 from impacta import __version__
+from impacta.baseline import stat_all
 from impacta.config import Config, ConfigError, load_config
 from impacta.engine import EngineSelection
 from impacta.engine import select as select_affected
-from impacta.git import ChangedFile, GitError, code_state
+from impacta.git import ChangedFile, GitError
 from impacta.graph import DependencyGraph
 from impacta.languages import language_for
 from impacta.log import configure_logging
+from impacta.recording import finish_run, start_build
 from impacta.results import CoverageRunError
 from impacta.runs import run_selection
 from impacta.select import select_tests
@@ -177,20 +181,27 @@ def map_build(
     console = Console(highlight=False)
     started = time.perf_counter()
     language = language_for(config)
+    start = start_build(config)
     try:
         run = language.run_with_coverage(config, runner=python, args=ctx.args)
     except CoverageRunError as exc:
         console.print(f"[red]Could not run the tests.[/red]\n{exc}")
         raise typer.Exit(1) from exc
+    recorded = finish_run(
+        config,
+        start,
+        run.results,
+        language.read_coverage(run, config),
+        collection=run.collection,
+        whole_suite=True,
+        runner=python,
+        complete=language.runs_whole_suite(ctx.args),
+    )
+    if recorded.action == "kept":
+        console.print(f"[red]The map was not rebuilt: {recorded.detail}.[/red]")
+        raise typer.Exit(1)
     with CoverageMap.open(config) as store:
-        stats = store.replace_all(
-            language.read_coverage(run, config),
-            config.root,
-            run.results,
-            complete=language.runs_whole_suite(ctx.args),
-        )
-        store.stamp(config.root)
-        store.record_run(code_state(config.root), run.results)
+        stats = store.stats()
     failed = sum(result.outcome == "failed" for result in run.results.values())
     elapsed = time.perf_counter() - started
     console.print(
@@ -220,24 +231,34 @@ def map_status_command(
         console.print("No coverage map yet. Run [bold]impacta map build[/bold].")
         raise typer.Exit(1)
     commit = (status.commit or "unknown")[:12]
-    console.print(f"Map: {status.tests} tests, {status.files} files, built {status.built_at}")
-    if status.diverged:
-        console.print(f"[red]Built on {commit}, which is not in the current history.[/red]")
-    elif status.commits_behind is not None:
-        console.print(f"Built on {commit}, {status.commits_behind} commit(s) behind HEAD.")
+    console.print(f"Map: {status.tests} tests, {status.files} files, updated {status.built_at}")
+    if status.commit and status.diverged:
+        console.print(
+            f"Updated on {commit}, another branch: changes are still compared by content."
+        )
+    elif status.commit and status.commits_behind is not None:
+        console.print(f"Updated on {commit}, {status.commits_behind} commit(s) behind HEAD.")
     for title, items in (
         ("Changed since the map was built", status.modified_files),
         ("Deleted since the map was built", status.missing_files),
-        ("Stale after partial runs", status.stale_files),
     ):
         if items:
             console.print(f"{title} ({len(items)}): {', '.join(items[:10])}")
+    if status.pending:
+        console.print(f"Tests owed a run (failing, or skipped after a change): {status.pending}")
     verdict = "[green]usable[/green]" if status.usable else "[red]rebuild recommended[/red]"
     console.print(f"Line-level selection: {verdict}")
 
 
 BaseOption = Annotated[
-    str, typer.Option("--base", "-b", help="Git ref to compare the working tree against.")
+    str | None,
+    typer.Option(
+        "--base",
+        "-b",
+        help="Only count changes since this git ref. Default: every change since the "
+        "coverage map was last updated, committed or not.",
+        show_default=False,
+    ),
 ]
 
 
@@ -264,7 +285,7 @@ OfflineOption = Annotated[
 
 def _select_or_exit(
     config: Config,
-    base: str,
+    base: str | None,
     budget: float | None = None,
     llm: bool | None = None,
     offline: bool = False,
@@ -288,7 +309,7 @@ def _select_or_exit(
 @app.command()
 def select(
     project: ProjectOption = Path(),
-    base: BaseOption = "HEAD",
+    base: BaseOption = None,
     budget: BudgetOption = None,
     llm: LLMOption = None,
     offline: OfflineOption = False,
@@ -313,7 +334,7 @@ def select(
 def _print_selection(selection: EngineSelection) -> None:
     console = Console(highlight=False, soft_wrap=True)
     console.print(
-        f"[bold]{len(selection.changed_files)}[/bold] changed file(s) since {selection.base}, "
+        f"[bold]{len(selection.changed_files)}[/bold] changed file(s) since {selection.since}, "
         f"strategy: {selection.strategy}"
     )
     if selection.needs_full_suite:
@@ -355,7 +376,7 @@ def _print_selection(selection: EngineSelection) -> None:
 def run(
     ctx: typer.Context,
     project: ProjectOption = Path(),
-    base: BaseOption = "HEAD",
+    base: BaseOption = None,
     budget: BudgetOption = None,
     llm: LLMOption = None,
     offline: OfflineOption = False,
@@ -377,11 +398,11 @@ def run(
     console = Console(highlight=False, soft_wrap=True)
     selection = _select_or_exit(config, base, budget, llm, offline)
     if not selection.needs_full_suite and not selection.tests:
-        console.print(f"No tests affected by changes since {base}.")
+        console.print(f"No tests affected by changes since {selection.since}.")
         return
     tests = [] if selection.needs_full_suite else selection.nodeids
     label = "the full suite" if selection.needs_full_suite else f"{len(tests)} test(s)"
-    console.print(f"Running {label} ({selection.strategy}, base {base})")
+    console.print(f"Running {label} ({selection.strategy}, since {selection.since})")
     try:
         report = run_selection(config, selection, python=python, pytest_args=ctx.args)
     except CoverageRunError as exc:
@@ -389,6 +410,83 @@ def run(
         raise typer.Exit(2) from exc
     typer.echo(report.output.rstrip())
     raise typer.Exit(report.exit_code)
+
+
+@app.command(context_settings={"allow_extra_args": True, "ignore_unknown_options": True})
+def watch(
+    ctx: typer.Context,
+    project: ProjectOption = Path(),
+    python: Annotated[
+        str | None,
+        typer.Option("--python", help="The Python interpreter that runs the tests."),
+    ] = None,
+    interval: Annotated[
+        float, typer.Option("--interval", help="Seconds between looks for changes.", min=0.05)
+    ] = 0.4,
+    clear: Annotated[
+        bool, typer.Option("--clear/--no-clear", help="Clear the screen before each run.")
+    ] = True,
+) -> None:
+    """Run the affected tests every time a file changes, until Ctrl+C.
+
+    Each run is ``pytest --impacta``: the first records the coverage map if
+    there is none, and every run keeps it up to date. Extra arguments go to
+    pytest, e.g. ``impacta watch -- -x -n 4``.
+    """
+    config = _load(project)
+    if config.language != "python":
+        typer.echo("impacta watch runs pytest; for other languages use impacta run.", err=True)
+        raise typer.Exit(2)
+    command = [python or sys.executable, "-m", "pytest", "--impacta", *ctx.args]
+    skip = (config.store_dir,)
+    console = Console(highlight=False)
+
+    def run() -> None:
+        if clear:
+            console.clear()
+        subprocess.run(command, cwd=config.root, check=False)
+        console.print("[dim]impacta: watching for changes (Ctrl+C to stop)[/dim]")
+
+    seen = stat_all(config.root, skip=skip)
+    run()
+    after = stat_all(config.root, skip=skip)
+    try:
+        while True:
+            if not _edited_during_run(seen, after):
+                seen = after
+                time.sleep(interval)
+            now = stat_all(config.root, skip=skip)
+            if now == seen:
+                continue
+            # Let a burst of saves (an editor, a formatter, a git checkout) settle.
+            while True:
+                time.sleep(min(interval, 0.2))
+                settled = stat_all(config.root, skip=skip)
+                if settled == now:
+                    break
+                now = settled
+            seen = now
+            run()
+            after = stat_all(config.root, skip=skip)
+    except KeyboardInterrupt:
+        console.print()
+
+
+def _edited_during_run(
+    before: Mapping[str, tuple[int, int]], after: Mapping[str, tuple[int, int]]
+) -> bool:
+    """Whether someone edited code while the tests ran.
+
+    Tests may write files of their own into the project; counting those would
+    rerun forever. An edit to a file that was there, or a new Python file,
+    is someone's work.
+    """
+    for path, stat in after.items():
+        if path in before and before[path] != stat:
+            return True
+        if path not in before and path.endswith(".py"):
+            return True
+    return any(path not in after for path in before)
 
 
 @app.command()

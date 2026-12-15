@@ -10,6 +10,9 @@ A fixture with a wider scope than the function runs once, inside whichever
 test needs it first. Its setup is recorded under a context of its own, and
 each test lists the wider fixtures it uses, so that every one of them gets
 those lines, not only the first.
+
+It also records what pytest collected before anything was deselected, so
+that Impacta knows which tests a run left out on purpose.
 """
 
 from __future__ import annotations
@@ -24,15 +27,38 @@ import pytest
 ENV_DATA_FILE = "IMPACTA_COVERAGE_DATA"
 ENV_SOURCES = "IMPACTA_COVERAGE_SOURCES"
 ENV_REPORT = "IMPACTA_REPORT"
+ENV_COLLECTION = "IMPACTA_COLLECTION"
+# The project root, when pytest's rootdir may differ: node ids are made relative to it.
+ENV_ROOT = "IMPACTA_ROOT"
 # Coverage context of a wider fixture's setup. Node ids never start with "@".
 FIXTURE_CONTEXT = "@fixture:"
 
 _coverage: coverage.Coverage | None = None
 _results: dict[str, dict[str, object]] = {}
+_items: set[str] = set()  # every test collected, deselected or not
+_files: dict[str, str] = {}  # test file -> "passed" or "failed" collection
+_args: list[str] = []  # what pytest was asked to collect, as project node ids
 _current = ""  # the context of the test being run
+_rootpath: Path | None = None
+_finished = False
 
 
-def _start() -> None:
+def project_nodeid(nodeid: str, rootpath: Path | None = None) -> str:
+    """``nodeid`` with its file relative to the project root instead of pytest's rootdir."""
+    root = os.environ.get(ENV_ROOT)
+    base = rootpath or _rootpath
+    if not root or base is None:
+        return nodeid
+    file, sep, rest = nodeid.partition("::")
+    try:
+        relative = Path(os.path.relpath(base / file, root)).as_posix()
+    except ValueError:  # another drive on Windows
+        return nodeid
+    return f"{relative}{sep}{rest}"
+
+
+def start() -> None:
+    """Start measuring, if Impacta set this process up to. Safe to call twice."""
     global _coverage
     data_file = os.environ.get(ENV_DATA_FILE)
     if _coverage is not None or not data_file:
@@ -51,27 +77,59 @@ def _start() -> None:
     # only the first time it runs, so later tests would not see it. Per-test
     # contexts need every execution, which the C tracer records.
     _coverage.set_option("run:core", "ctrace")
+    # With pytest-xdist the main process runs no test, and has nothing to report.
+    _coverage.set_option("run:disable_warnings", ["no-data-collected"])
     _coverage.start()
 
 
 @pytest.hookimpl(tryfirst=True)
 def pytest_load_initial_conftests(early_config: pytest.Config) -> None:
     # Start before conftest files are imported, so their imports are measured too.
-    _start()
+    start()
 
 
 def pytest_configure(config: pytest.Config) -> None:
-    _start()
+    global _rootpath
+    _rootpath = config.rootpath
+    _args[:] = [_arg_nodeid(config, arg) for arg in config.args]
+    start()
+
+
+def _arg_nodeid(config: pytest.Config, arg: str) -> str:
+    """A command-line path or node id, relative to pytest's rootdir, then to the project."""
+    path, sep, rest = arg.partition("::")
+    absolute = (config.invocation_params.dir / path).resolve()
+    try:
+        relative = absolute.relative_to(config.rootpath.resolve()).as_posix()
+    except ValueError:
+        return arg
+    return project_nodeid(f"{relative}{sep}{rest}")
+
+
+def pytest_itemcollected(item: pytest.Item) -> None:
+    _items.add(project_nodeid(item.nodeid))
+
+
+def pytest_collectreport(report: pytest.CollectReport) -> None:
+    nodeid = report.nodeid
+    if not nodeid or "::" in nodeid or _rootpath is None or not (_rootpath / nodeid).is_file():
+        return
+    file = project_nodeid(nodeid)
+    if report.failed or _files.get(file) == "failed":
+        _files[file] = "failed"
+    else:
+        _files[file] = "passed"
 
 
 @pytest.hookimpl(wrapper=True)
 def pytest_runtest_protocol(item: pytest.Item, nextitem: pytest.Item | None) -> object:
     global _current
-    result = _results.setdefault(item.nodeid, {"outcome": "passed", "duration": 0.0})
+    nodeid = project_nodeid(item.nodeid)
+    result = _results.setdefault(nodeid, {"outcome": "passed", "duration": 0.0})
     result["fixtures"] = _wider_fixtures(item)
-    _current = item.nodeid
+    _current = nodeid
     if _coverage is not None:
-        _coverage.switch_context(item.nodeid)
+        _coverage.switch_context(nodeid)
     try:
         return (yield)
     finally:
@@ -105,7 +163,9 @@ def _wider_fixtures(item: pytest.Item) -> list[str]:
 
 
 def pytest_runtest_logreport(report: pytest.TestReport) -> None:
-    result = _results.setdefault(report.nodeid, {"outcome": "passed", "duration": 0.0})
+    result = _results.setdefault(
+        project_nodeid(report.nodeid), {"outcome": "passed", "duration": 0.0}
+    )
     result["duration"] = float(str(result["duration"])) + report.duration
     if report.failed:
         result["outcome"] = "failed"
@@ -119,12 +179,30 @@ def pytest_runtest_logreport(report: pytest.TestReport) -> None:
 
 @pytest.hookimpl(trylast=True)
 def pytest_unconfigure(config: pytest.Config) -> None:
-    global _coverage
+    finish()
+
+
+def finish() -> None:
+    """Stop measuring and write what this process saw. Safe to call twice."""
+    global _coverage, _finished
+    if _finished:
+        return
+    _finished = True
+    pid = os.getpid()
     report_path = os.environ.get(ENV_REPORT)
     if report_path and _results:
         # With pytest-xdist, the controller and every worker write their own file.
-        target = Path(f"{report_path}.{os.getpid()}")
+        target = Path(f"{report_path}.{pid}")
         target.write_text(json.dumps(_results, sort_keys=True), encoding="utf-8")
+    collection_path = os.environ.get(ENV_COLLECTION)
+    if collection_path and (_items or _files):
+        # Asked for single tests, pytest collects them without reporting their
+        # module: those files were only partly collected.
+        files = dict(_files)
+        for item in _items:
+            files.setdefault(item.split("::", 1)[0], "partial")
+        payload = {"items": sorted(_items), "files": files, "args": _args}
+        Path(f"{collection_path}.{pid}").write_text(json.dumps(payload), encoding="utf-8")
     if _coverage is None:
         return
     _coverage.stop()

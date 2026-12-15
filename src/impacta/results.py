@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 
 
@@ -23,6 +23,25 @@ class TestResult:
 
 
 @dataclass(frozen=True)
+class Collection:
+    """What the test runner collected, before anything was deselected.
+
+    ``files`` maps each test file it tried to collect to "passed" (all of it),
+    "partial" (only the tests asked for by id) or "failed" (it could not be
+    imported, so none of its tests are in ``items``). ``args`` are the paths
+    and ids the runner was asked for, relative to the project root.
+    """
+
+    items: frozenset[str] = frozenset()
+    files: dict[str, str] = field(default_factory=dict)
+    args: tuple[str, ...] = ()
+
+    @property
+    def failed_files(self) -> list[str]:
+        return sorted(file for file, outcome in self.files.items() if outcome == "failed")
+
+
+@dataclass(frozen=True)
 class CoverageRun:
     """Where a run left its coverage data, how the test runner exited, and each test's result."""
 
@@ -30,3 +49,4 @@ class CoverageRun:
     returncode: int
     output: str
     results: dict[str, TestResult]
+    collection: Collection | None = None  # None when the runner does not report it

@@ -27,4 +27,4 @@ def test_last_run_after_a_run(repo: GitRepo) -> None:
     last = _read_last_run(repo)
     assert last["selected"] == ["tests/test_discounts.py::test_apply_fixed_never_negative"]
     assert last["failed"] == 1
-    assert last["base"] == "HEAD"
+    assert last["base"] is None  # every change since the last recorded run

@@ -125,12 +125,14 @@ def test_base_older_than_the_map(repo: GitRepo) -> None:
     assert sorted(selection.nodeids) == ["tests/test_discounts.py::test_apply_fixed_never_negative"]
 
 
-def test_diverged_map_falls_back_to_static(repo: GitRepo) -> None:
+def test_map_stays_line_level_on_another_history(repo: GitRepo) -> None:
+    # Changes are found by content, so a rewritten history changes nothing.
     repo.git("checkout", "--quiet", "--orphan", "rewrite")
     repo.commit("rewritten history")
     edit_line(repo.root / "src/shop/discounts.py", 9, "    return 0")
     selection = select(load_config(repo.root))
-    assert selection.strategy == "static"
+    assert selection.strategy == "coverage+static"
+    assert selection.nodeids == ["tests/test_discounts.py::test_apply_fixed_never_negative"]
 
 
 def test_no_changes_selects_nothing(repo: GitRepo) -> None:

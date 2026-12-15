@@ -1,9 +1,11 @@
+import os
 import subprocess
 import sys
+from pathlib import Path
 
 import pytest
 
-from helpers import GitRepo, edit_line, sample_repo_with_map
+from helpers import GitRepo, copy_sample_project, edit_line, sample_repo_with_map
 
 
 @pytest.fixture
@@ -32,7 +34,10 @@ def test_runs_only_affected_tests(repo: GitRepo) -> None:
         repo.root / "src/shop/discounts.py", 9, "    return max(0, cents - to_cents(amount) + 0)"
     )
     result = _pytest(repo, "--impacta")
-    assert "impacta: 1 selected from 1 changed file(s) since HEAD" in result.stdout
+    assert (
+        "impacta: 1 selected, 10 deselected; 1 file(s) changed since the last recorded run"
+        in result.stdout
+    )
     assert "1 passed, 10 deselected" in result.stdout, result.stdout
 
 
@@ -60,3 +65,133 @@ def test_base_option(repo: GitRepo) -> None:
     result = _pytest(repo, "--impacta", f"--impacta-base={base}")
     assert "deselected" in result.stdout
     assert "passed" in result.stdout or "failed" in result.stdout
+
+
+# Without git, without a map, without configuration: the way most people start.
+
+
+@pytest.fixture
+def plain(tmp_path: Path) -> Path:
+    """The sample project in a plain directory: no git, no coverage map."""
+    return copy_sample_project(tmp_path / "project")
+
+
+def _run(root: Path, *args: str) -> subprocess.CompletedProcess[str]:
+    env = {k: v for k, v in os.environ.items() if not k.startswith(("IMPACTA_", "PYTEST_XDIST"))}
+    return subprocess.run(
+        [sys.executable, "-m", "pytest", "-p", "no:cacheprovider", "-q", *args],
+        cwd=root,
+        capture_output=True,
+        text=True,
+        check=False,
+        env=env,
+    )
+
+
+def _edit(path: Path, old: str, new: str) -> None:
+    text = path.read_text()
+    assert old in text
+    path.write_text(text.replace(old, new))
+
+
+def test_first_run_records_the_map_and_the_next_runs_nothing(plain: Path) -> None:
+    first = _run(plain, "--impacta")
+    assert "no coverage map yet" in first.stdout
+    assert "11 passed" in first.stdout
+    second = _run(plain, "--impacta")
+    assert "0 selected, 11 deselected" in second.stdout
+    assert second.returncode == 0  # nothing to run is a success
+
+
+def test_changes_are_found_without_git(plain: Path) -> None:
+    _run(plain, "--impacta")
+    _edit(plain / "src/shop/money.py", "cents / 100:.2f", "cents / 100:,.2f")
+    result = _run(plain, "--impacta")
+    assert "2 passed, 9 deselected" in result.stdout, result.stdout
+    assert "0 selected" in _run(plain, "--impacta").stdout  # the map moved forward
+
+
+def test_failing_tests_run_first_until_they_pass(plain: Path) -> None:
+    _run(plain, "--impacta")
+    _edit(plain / "src/shop/money.py", 'f"€{cents', 'f"EUR {cents')
+    assert "2 failed" in _run(plain, "--impacta").stdout
+    again = _run(plain, "--impacta")
+    assert "2 failed, 9 deselected" in again.stdout  # nothing changed, still failing
+    _edit(plain / "src/shop/money.py", 'f"EUR {cents', 'f"€{cents')
+    assert "2 passed, 9 deselected" in _run(plain, "--impacta").stdout
+    assert "0 selected" in _run(plain, "--impacta").stdout
+
+
+def test_tests_left_out_with_k_stay_owed_a_run(plain: Path) -> None:
+    _run(plain, "--impacta")
+    _edit(plain / "src/shop/money.py", "cents / 100:.2f", "cents / 100:,.2f")
+    narrowed = _run(plain, "--impacta", "-k", "receipt")
+    assert "1 passed" in narrowed.stdout
+    assert "will run again next time" in narrowed.stdout
+    rest = _run(plain, "--impacta")
+    assert "1 passed, 10 deselected" in rest.stdout, rest.stdout
+
+
+def test_tests_a_stop_never_reached_stay_owed_a_run(plain: Path) -> None:
+    _run(plain, "--impacta")
+    _edit(plain / "src/shop/money.py", 'f"€{cents', 'f"EUR {cents')
+    stopped = _run(plain, "--impacta", "-x")
+    assert "1 failed" in stopped.stdout
+    assert "2 failed" in _run(plain, "--impacta").stdout
+
+
+def test_new_and_deleted_tests(plain: Path) -> None:
+    _run(plain, "--impacta")
+    new = plain / "tests/test_new.py"
+    new.write_text(
+        "from shop.money import format_price\n\n\n"
+        "def test_zero() -> None:\n    assert format_price(0) == '€0.00'\n\n\n"
+        "def test_one() -> None:\n    assert format_price(100) == '€1.00'\n"
+    )
+    assert "2 passed, 11 deselected" in _run(plain, "--impacta").stdout
+    _edit(new, "def test_one() -> None:\n    assert format_price(100) == '€1.00'\n", "")
+    assert "0 selected" in _run(plain, "--impacta").stdout
+    _edit(plain / "src/shop/money.py", "cents / 100:.2f", "cents / 100:,.2f")
+    after = _run(plain, "--impacta")
+    assert "3 passed" in after.stdout, after.stdout  # test_one is gone, not asked for
+    assert "ERROR" not in after.stdout
+
+
+def test_xdist(plain: Path) -> None:
+    pytest.importorskip("xdist")
+    _run(plain, "--impacta", "-n", "2")
+    _edit(plain / "src/shop/money.py", "cents / 100:.2f", "cents / 100:,.2f")
+    result = _run(plain, "--impacta", "-n", "2")
+    assert "2 passed" in result.stdout, result.stdout
+    assert "0 selected" in _run(plain, "--impacta").stdout
+
+
+def test_impacta_all_runs_everything_and_records(plain: Path) -> None:
+    _run(plain, "--impacta")
+    _edit(plain / "src/shop/money.py", "cents / 100:.2f", "cents / 100:,.2f")
+    assert "11 passed" in _run(plain, "--impacta-all").stdout
+    assert "0 selected" in _run(plain, "--impacta").stdout
+
+
+def test_a_narrowed_first_run_owes_the_rest(plain: Path) -> None:
+    _run(plain, "--impacta", "tests/test_money.py")
+    rest = _run(plain, "--impacta")
+    assert "9 passed" in rest.stdout, rest.stdout  # every test that never ran
+    assert "0 selected" in _run(plain, "--impacta").stdout
+
+
+def test_named_environments_keep_separate_maps(plain: Path) -> None:
+    _run(plain, "--impacta", "--impacta-env", "one")
+    assert "no coverage map yet" in _run(plain, "--impacta", "--impacta-env", "two").stdout
+    assert "0 selected" in _run(plain, "--impacta", "--impacta-env", "one").stdout
+    assert (plain / ".impacta/map-one.sqlite").is_file()
+
+
+def test_selects_only_alongside_pytest_cov(plain: Path) -> None:
+    pytest.importorskip("pytest_cov")
+    _run(plain, "--impacta")
+    _edit(plain / "src/shop/money.py", "cents / 100:.2f", "cents / 100:,.2f")
+    result = _run(plain, "--impacta", "--cov=src", "-p", "no:randomly")
+    assert "pytest-cov is measuring" in result.stdout
+    assert "2 passed" in result.stdout
+    assert "2 passed" in _run(plain, "--impacta").stdout  # the map was left as it was

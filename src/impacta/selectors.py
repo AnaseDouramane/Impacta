@@ -14,7 +14,7 @@ from typing import Protocol
 
 from impacta.config import Config
 from impacta.coverage_select import select_by_coverage
-from impacta.git import ChangedFile, FileLineChanges, GitError, run_git
+from impacta.git import ChangedFile, FileLineChanges
 from impacta.graph import DependencyGraph
 from impacta.languages import Analysis, Language
 from impacta.store import CoverageMap
@@ -120,16 +120,7 @@ class CoverageSelector:
             result.fallback_files = {change.path: "no coverage map" for change in context.changes}
             return result
         store = context.store
-        root = context.config.root
-
-        def read_source(path: str) -> str | None:
-            if store.commit is None:
-                return None
-            try:
-                return run_git(root, "show", f"{store.commit}:{path}")
-            except GitError:
-                return None
-
+        read_source = store.baseline_text
         config = context.config
 
         def is_source(path: str) -> bool:

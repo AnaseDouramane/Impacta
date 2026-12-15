@@ -1,0 +1,152 @@
+import random
+from pathlib import Path
+
+import pytest
+
+from helpers import GitRepo
+from impacta.baseline import (
+    FileState,
+    changed_files,
+    line_changes,
+    line_map,
+    scan,
+    stat_all,
+    unified_diff,
+)
+from impacta.git import changed_lines
+
+
+def _write(root: Path, name: str, text: str) -> None:
+    (root / name).parent.mkdir(parents=True, exist_ok=True)
+    (root / name).write_text(text)
+
+
+def test_scan_without_git_skips_tool_and_environment_directories(tmp_path: Path) -> None:
+    _write(tmp_path, "src/app.py", "x = 1\n")
+    _write(tmp_path, ".venv/lib/site.py", "y = 1\n")
+    _write(tmp_path, "env/pyvenv.cfg", "home = /usr\n")
+    _write(tmp_path, "env/lib/z.py", "z = 1\n")
+    _write(tmp_path, "pkg.egg-info/PKG-INFO", "Name: pkg\n")
+    _write(tmp_path, "__pycache__/app.cpython-313.pyc", "")
+    _write(tmp_path, ".impacta/map.sqlite", "")
+    manifest = scan(tmp_path, skip=[".impacta"])
+    assert set(manifest) == {"src/app.py"}
+
+
+def test_scan_follows_gitignore_in_a_repository(git_repo: GitRepo) -> None:
+    git_repo.write(".gitignore", "generated/\n")
+    git_repo.write("src/app.py", "x = 1\n")
+    git_repo.write("generated/out.py", "y = 1\n")
+    git_repo.commit("init")
+    git_repo.write("src/new.py", "z = 1\n")  # untracked, not ignored: counts
+    assert set(scan(git_repo.root)) == {".gitignore", "src/app.py", "src/new.py"}
+
+
+def test_scan_reuses_hashes_of_untouched_files(tmp_path: Path) -> None:
+    _write(tmp_path, "a.py", "x = 1\n")
+    first = scan(tmp_path)
+    fake = {"a.py": FileState("not-a-real-hash", first["a.py"].size, first["a.py"].mtime_ns)}
+    assert scan(tmp_path, fake)["a.py"].sha == "not-a-real-hash"  # not read again
+    _write(tmp_path, "a.py", "x = 22\n")
+    assert scan(tmp_path, fake)["a.py"].sha != "not-a-real-hash"
+
+
+def test_changed_files_between_manifests(tmp_path: Path) -> None:
+    _write(tmp_path, "keep.py", "a\n")
+    _write(tmp_path, "edit.py", "a\n")
+    _write(tmp_path, "gone.py", "a\n")
+    old = scan(tmp_path)
+    _write(tmp_path, "edit.py", "b\n")
+    (tmp_path / "gone.py").unlink()
+    _write(tmp_path, "new.py", "a\n")
+    new = scan(tmp_path, old)
+    assert [(c.path, c.status) for c in changed_files(old, new)] == [
+        ("edit.py", "modified"),
+        ("gone.py", "deleted"),
+        ("new.py", "added"),
+    ]
+
+
+def _git_style(old: str, new: str) -> tuple[set[int], set[int]]:
+    change = line_changes("f.py", old, new, old_size=len(old), new_size=len(new))
+    return change.old_lines, change.new_lines
+
+
+@pytest.mark.parametrize(
+    ("old", "new"),
+    [
+        ("a\nb\nc\n", "a\nB\nc\n"),  # replace
+        ("a\nb\nc\n", "a\nb\nx\nc\n"),  # insert
+        ("a\nb\nc\n", "a\nc\n"),  # delete
+        ("a\nb\nc\n", "x\na\nb\nc\n"),  # insert at the top
+        ("a\nb\nc\n", "a\nb\nc\nd\n"),  # append
+    ],
+)
+def test_line_changes_match_git_diff(git_repo: GitRepo, old: str, new: str) -> None:
+    git_repo.write("f.py", old)
+    git_repo.commit("old")
+    git_repo.write("f.py", new)
+    (expected,) = changed_lines(git_repo.root, "HEAD")
+    assert _git_style(old, new) == (expected.old_lines, expected.new_lines)
+
+
+def test_added_and_deleted_files_change_every_line() -> None:
+    added = line_changes("f.py", None, "a\nb\n", old_size=None, new_size=4)
+    assert (added.old_path, added.new_path, added.new_lines) == (None, "f.py", {1, 2})
+    deleted = line_changes("f.py", "a\nb\n", None, old_size=4, new_size=None)
+    assert (deleted.old_path, deleted.new_path, deleted.old_lines) == ("f.py", None, {1, 2})
+
+
+def test_unreadable_text_changes_every_line() -> None:
+    change = line_changes("f.bin", None, None, old_size=3, new_size=3)
+    assert change.old_lines and change.new_lines
+
+
+def test_random_edits_keep_unchanged_lines_unchanged() -> None:
+    """What selection and renumbering rely on, checked on many random edits.
+
+    Every old line outside ``old_lines`` maps to an equal line of the new
+    text, and every new line outside ``new_lines`` comes from one.
+    """
+    rng = random.Random(7)
+    words = ["a", "b", "c", "return x", "pass", "", "def f():"]
+    for _ in range(300):
+        old = [rng.choice(words) for _ in range(rng.randint(0, 25))]
+        new = list(old)
+        for _ in range(rng.randint(1, 4)):
+            position = rng.randint(0, len(new))
+            action = rng.choice(["insert", "delete", "replace"])
+            if action == "insert" or not new:
+                new.insert(position, rng.choice(words))
+            elif action == "delete":
+                del new[min(position, len(new) - 1)]
+            else:
+                new[min(position, len(new) - 1)] = rng.choice(words)
+        old_text, new_text = "\n".join(old) + "\n", "\n".join(new) + "\n"
+        change = line_changes(
+            "f.py", old_text, new_text, old_size=len(old_text), new_size=len(new_text)
+        )
+        mapping = line_map(old_text, new_text)
+        old_lines, new_lines = old_text.splitlines(), new_text.splitlines()
+        for number in range(1, len(old_lines) + 1):
+            if number not in change.old_lines:
+                assert number in mapping
+                assert new_lines[mapping[number] - 1] == old_lines[number - 1]
+        sources = set(mapping.values())
+        for number in range(1, len(new_lines) + 1):
+            if number not in change.new_lines:
+                assert number in sources
+
+
+def test_unified_diff_reads_like_git() -> None:
+    diff = unified_diff("f.py", "a\nb\n", "a\nc\n")
+    assert "--- a/f.py" in diff
+    assert "-b" in diff
+    assert "+c" in diff
+
+
+def test_stat_all_notices_an_edit(tmp_path: Path) -> None:
+    _write(tmp_path, "a.py", "x = 1\n")
+    before = stat_all(tmp_path)
+    _write(tmp_path, "a.py", "x = 100\n")
+    assert stat_all(tmp_path) != before

@@ -6,7 +6,7 @@ from collections.abc import Iterable, Iterator
 from dataclasses import dataclass
 from pathlib import Path, PurePosixPath
 
-_SKIPPED_DIRS = {"__pycache__", "node_modules", "site-packages", "build", "dist"}
+_SKIPPED_DIRS = {"__pycache__", "node_modules", "site-packages", "build", "dist", "venv"}
 
 
 @dataclass(frozen=True)
@@ -123,6 +123,8 @@ def _iter_python_files(directory: Path) -> Iterator[Path]:
         if entry.is_dir():
             if entry.name.startswith(".") or entry.name in _SKIPPED_DIRS:
                 continue
+            if (entry / "pyvenv.cfg").is_file() or entry.name.endswith(".egg-info"):
+                continue  # a virtual environment inside the project
             yield from _iter_python_files(entry)
         elif entry.suffix == ".py":
             yield entry

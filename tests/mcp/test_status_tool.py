@@ -21,8 +21,9 @@ def test_status_without_map(git_repo: GitRepo) -> None:
 
 
 def test_status_on_another_history(repo: GitRepo) -> None:
+    # The map compares file contents, so it stays usable on any branch.
     repo.git("checkout", "--quiet", "--orphan", "other")
     repo.commit("rewrite")
     status = call(repo, "map_status")
-    assert status["usable"] is False
-    assert "another history" in status["advice"]
+    assert status["usable"] is True
+    assert status["advice"] == "The map is usable."

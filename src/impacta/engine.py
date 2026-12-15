@@ -2,13 +2,16 @@
 
 from __future__ import annotations
 
-from collections.abc import Collection
+from collections.abc import Callable, Collection
 from dataclasses import dataclass, field
 from fnmatch import fnmatch
 from pathlib import Path, PurePosixPath
 
+from impacta.baseline import Manifest, decode, line_changes
+from impacta.baseline import changed_files as manifest_changes
 from impacta.budget import apply_budget
 from impacta.config import Config
+from impacta.environment import changes_since, project_name
 from impacta.git import (
     ChangedFile,
     FileLineChanges,
@@ -33,7 +36,7 @@ from impacta.selectors import (
     StaticSelector,
 )
 from impacta.status import map_status
-from impacta.store import MAP_FILENAME, CoverageMap
+from impacta.store import CoverageMap
 
 
 @dataclass
@@ -42,7 +45,7 @@ class EngineSelection:
 
     tests: list[SelectedTest] = field(default_factory=list)
     strategy: str = "static"
-    base: str = "HEAD"
+    base: str | None = None  # None: every change since the coverage map last saw the project
     map_commit: str | None = None
     changed_files: list[str] = field(default_factory=list)
     unmapped_files: list[str] = field(default_factory=list)
@@ -56,10 +59,19 @@ class EngineSelection:
     flaky_tests: list[str] = field(default_factory=list)
     dropped_by_budget: list[str] = field(default_factory=list)
     estimated_seconds: float | None = None
+    # The project's files as selection saw them (with a map), for recording the run.
+    manifest: Manifest | None = field(default=None, repr=False, compare=False)
 
     @property
     def nodeids(self) -> list[str]:
         return [test.path for test in self.tests]
+
+    @property
+    def since(self) -> str:
+        """What the changes are counted from, for people to read."""
+        if self.base is not None:
+            return self.base
+        return "the last recorded run" if self.strategy != "static" else "HEAD"
 
     @property
     def needs_full_suite(self) -> bool:
@@ -103,7 +115,7 @@ class EngineSelection:
 
 def select(
     config: Config,
-    base: str = "HEAD",
+    base: str | None = None,
     *,
     use_map: bool = True,
     budget_seconds: float | None = None,
@@ -111,33 +123,49 @@ def select(
     llm_prices: Prices | None = None,
     llm_note: str | None = None,
 ) -> EngineSelection:
-    """Select the tests affected by the changes between ``base`` and the working tree.
+    """Select the tests affected by changes, and say why each one was chosen.
 
-    With a usable coverage map, changed lines select individual tests, and
-    the import graph covers what the map cannot answer for (new files,
-    import-time code, files the map does not know). Without one, the import
-    graph decides alone, at file level.
+    With a usable coverage map, the changes are every difference between the
+    project as the map last saw it and the files on disk, committed or not;
+    ``base`` (a git ref) narrows them to the files changed since that ref.
+    Changed lines select individual tests, and the import graph covers what
+    the map cannot answer for (new files, import-time code, files the map
+    does not know). Without a map, the changes since ``base`` (HEAD when
+    None) decide alone, at file level, through the import graph.
     """
     root = config.root
     language = language_for(config)
     analysis = language.analyze(config)
     selection = EngineSelection(base=base)
-    changes = _drop_ignored(working_tree_changes(root, base), config, selection)
     line_changes: list[FileLineChanges] = []
     precise_test_code: set[str] = set()
+    changes: list[ChangedFile] = []
 
     store = _open_usable_map(config) if use_map else None
     try:
         if store is None:
+            try:
+                changed = working_tree_changes(root, base or "HEAD")
+                changes = _drop_ignored(changed, config, selection)
+            except GitError:
+                selection.full_suite_reasons = [
+                    "no coverage map yet, and no git history to compare with"
+                ]
+                return _finish(selection, config, base, budget_seconds, llm, llm_prices, llm_note)
             static = StaticSelector().select(
                 SelectionContext(config=config, changes=changes, analysis=analysis)
             )
             _merge(selection, static, coverage=None)
+            read_before = _git_reader(root, base or "HEAD")
         else:
             selection.strategy = "coverage+static"
             selection.map_commit = store.commit
-            map_commit = store.commit or "HEAD"
-            changes, line_changes = _changes_since_map(root, base, map_commit, changes)
+            current = store.scan(root)
+            selection.manifest = current
+            since_map = manifest_changes(store.manifest(), current)
+            since_map = _drop_ignored(since_map, config, selection)
+            read_before = store.baseline_text
+            changes, line_changes = _changes(store, current, since_map, base, root)
             changes = _drop_ignored(changes, config, selection)
             line_changes = [
                 c
@@ -170,24 +198,45 @@ def select(
             selection.fallback_files = dict(coverage.fallback_files)
             selection.never_imported = list(coverage.never_imported)
             _explain_fallbacks(static, coverage.fallback_files, config, language)
-            since = store.commit or base
             precise_test_code = _test_code_answered(store, line_changes, coverage, analysis)
-            _narrow_changed_test_files(static, line_changes, analysis, since, precise_test_code)
-            _add_tests_new_since_map(static, store, analysis, since)
-            _add_users_of_changed_test_modules(static, store, line_changes, coverage, analysis)
+            _narrow_changed_test_files(
+                static, line_changes, analysis, read_before, precise_test_code
+            )
+            _add_tests_new_since_map(static, store, analysis, [c.path for c in since_map])
+            _add_users_of_changed_test_modules(
+                static, store, line_changes, coverage, analysis, read_before
+            )
             _merge(selection, static, coverage=coverage)
+            _check_environment(selection, store, config)
+        selection.changed_files = sorted({change.path for change in changes})
+        selection.non_code_changes = runtime_changes(
+            [path for path in selection.unmapped_files if not language.is_rule_file(path)],
+            config.test_paths,
+        )
+        _trace_references(selection, analysis)
+        read_base = read_before if store is None or base is None else _git_reader(root, base)
+        _apply_rules(
+            selection, changes, line_changes, analysis, read_base, read_before, precise_test_code
+        )
+        if store is not None:
+            _add_pending(selection, store.pending())
+        _drop_deleted_tests(selection, config, read_before if store is not None else None)
     finally:
         if store is not None:
             store.close()
         analysis.save()
-    selection.changed_files = sorted({change.path for change in changes})
-    selection.non_code_changes = runtime_changes(
-        [path for path in selection.unmapped_files if not language.is_rule_file(path)],
-        config.test_paths,
-    )
-    _trace_references(selection, analysis)
-    _apply_rules(selection, changes, line_changes, analysis, precise_test_code)
-    _drop_deleted_tests(selection, config)
+    return _finish(selection, config, base, budget_seconds, llm, llm_prices, llm_note)
+
+
+def _finish(
+    selection: EngineSelection,
+    config: Config,
+    base: str | None,
+    budget_seconds: float | None,
+    llm: LLMClient | None,
+    llm_prices: Prices | None,
+    llm_note: str | None,
+) -> EngineSelection:
     if selection.untraced_changes and not selection.needs_full_suite:
         if llm is not None:
             _ask_model(selection, config, base, llm, llm_prices)
@@ -208,8 +257,138 @@ def select(
     return selection
 
 
+Reader = Callable[[str], str | None]
+
+
+def _git_reader(root: Path, ref: str | None) -> Reader:
+    def read(path: str) -> str | None:
+        if ref is None:
+            return None
+        try:
+            return run_git(root, "show", f"{ref}:{path}")
+        except GitError:
+            return None
+
+    return read
+
+
+def _changes(
+    store: CoverageMap,
+    current: Manifest,
+    since_map: list[ChangedFile],
+    base: str | None,
+    root: Path,
+) -> tuple[list[ChangedFile], list[FileLineChanges]]:
+    """Changed files and lines, with line numbers in the map's numbering."""
+    old = store.manifest()
+    every = [_line_changes(store, root, old, current, change.path) for change in since_map]
+    if base is None:
+        return since_map, every
+    changes = working_tree_changes(root, base)  # a bad ref is the caller's to report
+    return _narrow_to_base(store, root, base, changes, every)
+
+
+def _line_changes(
+    store: CoverageMap, root: Path, old: Manifest, new: Manifest, path: str
+) -> FileLineChanges:
+    before, after = old.get(path), new.get(path)
+    old_text = store.baseline_text(path) if before is not None else None
+    new_text: str | None = None
+    if after is not None:
+        try:
+            new_text = decode((root / path).read_bytes())
+        except OSError:
+            new_text = None
+    return line_changes(
+        path,
+        old_text,
+        new_text,
+        old_size=before.size if before is not None else None,
+        new_size=after.size if after is not None else None,
+    )
+
+
+def _narrow_to_base(
+    store: CoverageMap,
+    root: Path,
+    base: str,
+    changes: list[ChangedFile],
+    since_map: list[FileLineChanges],
+) -> tuple[list[ChangedFile], list[FileLineChanges]]:
+    """The changes since ``base``, with lines from the diff since the map.
+
+    - When the map is as old as ``base`` or older, only the files changed
+      since ``base`` matter; their lines come from the diff since the map,
+      which may include a few earlier edits to the same file (a safe superset).
+    - When ``base`` is older than the map, the changes between ``base`` and
+      the map matter too. They are already part of the map's version of each
+      file, so their *new* line numbers are the ones to look up. That needs
+      the map to hold exactly a commit, with no local changes.
+    """
+    map_commit = store.commit
+    clean = store.get_meta("dirty") == "0"
+    if map_commit is None or not clean or not _is_strict_ancestor(root, base, map_commit):
+        wanted = {change.path for change in changes} | {
+            change.old_path for change in changes if change.old_path
+        }
+        line_changes = [
+            change for change in since_map if change.old_path in wanted or change.new_path in wanted
+        ]
+        return changes, line_changes
+
+    line_changes = list(since_map)
+    files = {change.path: change for change in changes}
+    for change in working_tree_changes(root, map_commit):
+        files.setdefault(change.path, change)
+    for earlier in changed_lines(root, base, map_commit):
+        if earlier.new_path is None:
+            line_changes.append(earlier)
+            continue
+        line_changes.append(
+            FileLineChanges(
+                old_path=earlier.new_path,
+                new_path=earlier.new_path,
+                old_lines=set(earlier.new_lines),
+                new_lines=set(earlier.new_lines),
+            )
+        )
+    return sorted(files.values(), key=lambda c: c.path), line_changes
+
+
+def _check_environment(selection: EngineSelection, store: CoverageMap, config: Config) -> None:
+    """Run everything when the interpreter or a package changed since the map was recorded."""
+    if not config.check_environment:
+        return
+    recorded = store.environment()
+    if recorded is None:
+        return
+    differences = changes_since(recorded, project_name(config.root))
+    if not differences:
+        return
+    shown = "; ".join(differences[:3])
+    more = f" (and {len(differences) - 3} more)" if len(differences) > 3 else ""
+    selection.full_suite_reasons.append(f"the test environment changed: {shown}{more}")
+
+
+def _add_pending(selection: EngineSelection, pending: dict[str, str]) -> None:
+    """Tests owed a run: affected by an earlier change, or failing, and not passed since."""
+    if not pending:
+        return
+    selected = {test.path: list(test.reasons) for test in selection.tests}
+    files = {nodeid for nodeid in selected if "::" not in nodeid}
+    for nodeid, reason in pending.items():
+        if nodeid.split("::", 1)[0] in files and nodeid not in selected:
+            selected[nodeid.split("::", 1)[0]].append(reason)
+            continue
+        selected.setdefault(nodeid, []).append(reason)
+    selection.tests = [
+        SelectedTest(path=nodeid, reasons=tuple(dict.fromkeys(why)))
+        for nodeid, why in sorted(selected.items())
+    ]
+
+
 def _history(config: Config) -> tuple[dict[str, TestResult], set[str]]:
-    if not (config.store_path / MAP_FILENAME).is_file():
+    if not config.map_path.is_file():
         return {}, set()
     with CoverageMap.open(config) as store:
         return store.test_results(), store.flaky_tests()
@@ -251,7 +430,7 @@ def _trace_references(selection: EngineSelection, analysis: Analysis) -> None:
 def _ask_model(
     selection: EngineSelection,
     config: Config,
-    base: str,
+    base: str | None,
     llm: LLMClient,
     prices: Prices | None = None,
 ) -> None:
@@ -262,8 +441,10 @@ def _ask_model(
     from impacta.llm.usage import MeteredClient
 
     untraced = {path: selection.non_code_changes[path] for path in selection.untraced_changes}
-    context = build_context(config, untraced, selection.nodeids, base)
     with CoverageMap.open(config) as store:
+        context = build_context(
+            config, untraced, selection.nodeids, base, read_before=store.baseline_text
+        )
         client = MeteredClient(CachedClient(llm, store), store, prices)
         outcome = ask_for_tests(client, context, set(selection.nodeids))
     completion = outcome.completion
@@ -314,17 +495,20 @@ def _apply_rules(
     changes: list[ChangedFile],
     line_changes: list[FileLineChanges],
     analysis: Analysis,
+    read_base: Reader,
+    read_before: Reader,
     precise_test_code: Collection[str] = (),
 ) -> None:
-    """Widen the selection for changes the strategies cannot trace, and add always-run tests."""
+    """Widen the selection for changes the strategies cannot trace, and add always-run tests.
+
+    ``read_base`` gives a file as it was where the changes are counted from;
+    ``read_before`` as the line numbers in ``line_changes`` count it.
+    """
     config = analysis.config
     language = analysis.language
 
     def contents(path: str) -> tuple[str | None, str | None]:
-        try:
-            before: str | None = run_git(config.root, "show", f"{selection.base}:{path}")
-        except GitError:
-            before = None
+        before = read_base(path)
         try:
             after: str | None = (config.root / path).read_text(encoding="utf-8")
         except (OSError, UnicodeDecodeError):
@@ -339,14 +523,6 @@ def _apply_rules(
     # Test code the map answered line by line needs no rule widening it to files.
     unanswered = [change for change in changes if change.path not in precise_test_code]
     scopes = language.scopes(unanswered)
-
-    def read_before(path: str) -> str | None:
-        if selection.map_commit is None:
-            return None
-        try:
-            return run_git(config.root, "show", f"{selection.map_commit}:{path}")
-        except GitError:
-            return None
 
     importers, helper_scopes = analysis.helper_dependents(unanswered, line_changes, read_before)
     for importer, reason in importers.items():
@@ -367,57 +543,13 @@ def _apply_rules(
 
 
 def _open_usable_map(config: Config) -> CoverageMap | None:
-    if not (config.store_path / MAP_FILENAME).is_file():
+    if not config.map_path.is_file():
         return None
     store = CoverageMap.open(config)
     if map_status(store, config.root).usable:
         return store
     store.close()
     return None
-
-
-def _changes_since_map(
-    root: Path, base: str, map_commit: str, changes: list[ChangedFile]
-) -> tuple[list[ChangedFile], list[FileLineChanges]]:
-    """Changed files and lines, with line numbers in the map's numbering.
-
-    The diff from the map's commit to the working tree gives lines in the
-    numbering the map recorded.
-
-    - When the map is as old as ``base`` or older, only the files changed since
-      ``base`` matter; their lines come from the diff since the map, which
-      may include a few earlier edits to the same file (a safe superset).
-    - When ``base`` is older than the map, the changes between ``base`` and
-      the map's commit matter too. They are already part of the map's version
-      of each file, so their *new* line numbers are the ones to look up.
-    """
-    since_map = changed_lines(root, map_commit)
-    if not _is_strict_ancestor(root, base, map_commit):
-        wanted = {change.path for change in changes} | {
-            change.old_path for change in changes if change.old_path
-        }
-        line_changes = [
-            change for change in since_map if change.old_path in wanted or change.new_path in wanted
-        ]
-        return changes, line_changes
-
-    line_changes = list(since_map)
-    files = {change.path: change for change in changes}
-    for change in working_tree_changes(root, map_commit):
-        files.setdefault(change.path, change)
-    for earlier in changed_lines(root, base, map_commit):
-        if earlier.new_path is None:
-            line_changes.append(earlier)
-            continue
-        line_changes.append(
-            FileLineChanges(
-                old_path=earlier.new_path,
-                new_path=earlier.new_path,
-                old_lines=set(earlier.new_lines),
-                new_lines=set(earlier.new_lines),
-            )
-        )
-    return sorted(files.values(), key=lambda c: c.path), line_changes
 
 
 def _is_strict_ancestor(root: Path, older: str, newer: str) -> bool:
@@ -480,12 +612,12 @@ def _narrow_changed_test_files(
     static: SelectorResult,
     line_changes: list[FileLineChanges],
     analysis: Analysis,
-    since: str,
+    read_before: Reader,
     answered: Collection[str] = (),
 ) -> None:
     """Run only the tests an edit reaches, in a test file selected just for being edited.
 
-    ``since`` is the commit the old line numbers count from: the map's, not the base.
+    ``read_before`` gives the file as the map saw it, where the old line numbers count from.
     For a file in ``answered``, the map has already selected the tests that ran
     the changed code outside the tests, so only the tests holding changed lines
     are added here.
@@ -500,10 +632,7 @@ def _narrow_changed_test_files(
             source = (root / nodeid).read_text(encoding="utf-8")
         except OSError:
             continue
-        try:
-            old_source: str | None = run_git(root, "show", f"{since}:{change.old_path}")
-        except GitError:
-            old_source = None
+        old_source = read_before(change.old_path or nodeid)
         if nodeid in answered and old_source is not None:
             current = set(analysis.tests_holding(nodeid, source, _every_line(source)))
             narrowed: list[str] | None = [
@@ -524,14 +653,16 @@ def _narrow_changed_test_files(
             static.add(test, "test changed")
 
 
-def _drop_deleted_tests(selection: EngineSelection, config: Config) -> None:
+def _drop_deleted_tests(
+    selection: EngineSelection, config: Config, read_before: Reader | None
+) -> None:
     """Leave out tests the change deleted: asking pytest for them would fail the run.
 
     The map can still name a deleted test, because it ran the changed lines
     before. A test whose file is gone, or whose name was in its file at the
-    map's commit and is not any more, was deleted.
+    map's version and is not any more, was deleted.
     """
-    if selection.map_commit is None:
+    if read_before is None:
         return
     current: dict[str, str | None] = {}
     before: dict[str, str | None] = {}
@@ -552,10 +683,7 @@ def _drop_deleted_tests(selection: EngineSelection, config: Config) -> None:
             kept.append(test)
             continue
         if file not in before:
-            try:
-                before[file] = run_git(config.root, "show", f"{selection.map_commit}:{file}")
-            except GitError:
-                before[file] = None
+            before[file] = read_before(file)
         old = before[file]
         deleted = old is not None and name in old and (source is None or name not in source)
         if not deleted:
@@ -573,6 +701,7 @@ def _add_users_of_changed_test_modules(
     line_changes: list[FileLineChanges],
     coverage: SelectorResult,
     analysis: Analysis,
+    read_before: Reader,
 ) -> None:
     """Tests elsewhere that use test code whose module-level code changed.
 
@@ -587,9 +716,8 @@ def _add_users_of_changed_test_modules(
             continue
         if not _is_test_code(path, analysis):
             continue
-        try:
-            old = run_git(analysis.config.root, "show", f"{store.commit or 'HEAD'}:{path}")
-        except GitError:
+        old = read_before(path)
+        if old is None:
             continue
         users = store.tests_covering(path, _every_line(old))
         for nodeid in users:
@@ -598,7 +726,7 @@ def _add_users_of_changed_test_modules(
 
 
 def _add_tests_new_since_map(
-    static: SelectorResult, store: CoverageMap, analysis: Analysis, since: str
+    static: SelectorResult, store: CoverageMap, analysis: Analysis, names: list[str]
 ) -> None:
     """Select tests the map has never seen, in test files changed since it was recorded.
 
@@ -609,10 +737,6 @@ def _add_tests_new_since_map(
     if not store.complete:
         return
     root = analysis.config.root
-    try:
-        names = run_git(root, "diff", "--name-only", "--no-renames", since).splitlines()
-    except GitError:
-        return
     known = {nodeid.split("[", 1)[0] for nodeid in store.test_ids()}
     for name in names:
         file = PurePosixPath(name)

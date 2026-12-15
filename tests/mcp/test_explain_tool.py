@@ -31,4 +31,4 @@ def test_not_selected_test(repo: GitRepo) -> None:
 
 def test_nothing_changed(repo: GitRepo) -> None:
     result = call(repo, "explain_selection", {"nodeid": "tests/test_money.py"})
-    assert result["why_not"] == "nothing changed since HEAD"
+    assert result["why_not"] == "nothing changed since the last recorded run"

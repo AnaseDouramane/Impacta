@@ -26,7 +26,10 @@ def test_agent_session_over_stdio(repo: GitRepo) -> None:
 
     tools, selected, ran = anyio.run(session)
     assert tools == ["explain_selection", "map_status", "run_impacted_tests", "select_tests"]
-    assert selected["summary"] == "1 test(s) affected by 1 changed file(s) since HEAD."
+    assert (
+        selected["summary"]
+        == "1 test(s) affected by 1 changed file(s) since the last recorded run."
+    )
     assert ran["summary"] == "Ran 1 test(s) (1 selected): 1 failed."
     (failure,) = ran["failures"]  # type: ignore[misc]
     assert "apply_fixed" in failure["message"]  # type: ignore[index]

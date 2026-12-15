@@ -15,9 +15,16 @@ from pathlib import Path
 import coverage
 
 from impacta.config import Config
-from impacta.coverage_plugin import ENV_DATA_FILE, ENV_REPORT, ENV_SOURCES, FIXTURE_CONTEXT
+from impacta.coverage_plugin import (
+    ENV_COLLECTION,
+    ENV_DATA_FILE,
+    ENV_REPORT,
+    ENV_ROOT,
+    ENV_SOURCES,
+    FIXTURE_CONTEXT,
+)
 from impacta.log import event, get_logger
-from impacta.results import CoverageRun, CoverageRunError, TestResult
+from impacta.results import Collection, CoverageRun, CoverageRunError, TestResult
 from impacta.store import CoverageSnapshot
 
 logger = get_logger("coverage")
@@ -40,13 +47,46 @@ def read_results(path: Path) -> dict[str, TestResult]:
         except (OSError, ValueError):
             continue
         for nodeid, item in raw.items():
+            # With pytest-xdist the controller sees each report too, without
+            # the fixtures only the worker that ran the test knows.
+            earlier = results.get(nodeid)
+            fixtures = {str(name) for name in item.get("fixtures", ())}
+            if earlier is not None:
+                fixtures |= set(earlier.fixtures)
             results[nodeid] = TestResult(
                 outcome=str(item["outcome"]),
                 duration=float(item["duration"]),
-                message=str(item.get("message", "")),
-                fixtures=tuple(str(name) for name in item.get("fixtures", ())),
+                message=str(item.get("message", "")) or (earlier.message if earlier else ""),
+                fixtures=tuple(sorted(fixtures)),
             )
     return results
+
+
+def read_collection(path: Path) -> Collection | None:
+    """Merge what each pytest process collected; None when none wrote it."""
+    items: set[str] = set()
+    files: dict[str, str] = {}
+    args: list[str] = []
+    found = False
+    for part in sorted(path.parent.glob(f"{path.name}.*")):
+        try:
+            raw = json.loads(part.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            continue
+        found = True
+        items.update(str(item) for item in raw.get("items", ()))
+        for file, outcome in raw.get("files", {}).items():
+            files[str(file)] = _stronger(files.get(str(file)), str(outcome))
+        args += [str(arg) for arg in raw.get("args", ()) if str(arg) not in args]
+    if not found:
+        return None
+    return Collection(items=frozenset(items), files=files, args=tuple(args))
+
+
+def _stronger(old: str | None, new: str) -> str:
+    """Merge two processes' view of a file: a failure wins, then full collection."""
+    order = {"failed": 3, "passed": 2, "partial": 1}
+    return new if old is None or order.get(new, 0) > order.get(old, 0) else old
 
 
 def combine_data(work_dir: Path, data_file: Path) -> None:
@@ -75,18 +115,22 @@ def run_with_coverage(
     """
     work_dir = config.store_path / "coverage"
     work_dir.mkdir(parents=True, exist_ok=True)
-    for stale in [*work_dir.glob(".coverage*"), *work_dir.glob("results.json*")]:
-        stale.unlink()
+    clear_work_dir(work_dir)
     data_file = work_dir / ".coverage"
     report_file = work_dir / "results.json"
+    collection_file = work_dir / "collection.json"
 
     env = os.environ.copy()
+    # Node ids are relative to the rootdir given below; an outer
+    # ``pytest --impacta`` run must not make them relative to its project.
+    env.pop(ENV_ROOT, None)
     env[ENV_DATA_FILE] = str(data_file)
     # Test code too: fixtures, helpers and conftest.py, so a change to them selects
     # the tests that ran it.
     measured = dict.fromkeys([*config.source_paths, *config.test_paths])
     env[ENV_SOURCES] = os.pathsep.join(str(config.root / path) for path in measured)
     env[ENV_REPORT] = str(report_file)
+    env[ENV_COLLECTION] = str(collection_file)
     command = [
         python,
         "-m",
@@ -112,7 +156,18 @@ def run_with_coverage(
         returncode=returncode,
         output=output,
         results=read_results(report_file),
+        collection=read_collection(collection_file),
     )
+
+
+def clear_work_dir(work_dir: Path) -> None:
+    """Remove what an earlier run left: coverage parts, results and collections."""
+    for leftover in [
+        *work_dir.glob(".coverage*"),
+        *work_dir.glob("results.json*"),
+        *work_dir.glob("collection.json*"),
+    ]:
+        leftover.unlink()
 
 
 def _run(

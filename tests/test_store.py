@@ -6,8 +6,6 @@ import pytest
 from helpers import GitRepo, copy_sample_project
 from impacta.config import load_config
 from impacta.coverage import read_coverage_data, run_with_coverage
-from impacta.coverage_select import select_by_coverage
-from impacta.git import FileLineChanges
 from impacta.store import (
     MAP_FILENAME,
     SCHEMA_VERSION,
@@ -165,11 +163,13 @@ def test_file_hashes(tmp_path: Path, sample_snapshot: tuple[Path, CoverageSnapsh
 def _build(project: Path, store: CoverageMap) -> None:
     run = run_with_coverage(load_config(project))
     store.replace_all(read_coverage_data(run.data_file, project), project, run.results)
+    store.stamp(project)
 
 
 def _partial(project: Path, store: CoverageMap, tests: list[str]) -> None:
+    manifest = store.scan(project)
     run = run_with_coverage(load_config(project), tests)
-    store.update(read_coverage_data(run.data_file, project), project, run.results)
+    store.advance(read_coverage_data(run.data_file, project), project, run.results, manifest)
 
 
 def test_partial_run_replaces_only_its_tests(tmp_path: Path) -> None:
@@ -179,35 +179,43 @@ def test_partial_run_replaces_only_its_tests(tmp_path: Path) -> None:
         before = store.stats()
         _partial(project, store, ["tests/test_money.py"])
         assert store.stats() == before
-        assert store.stale_files() == set()
         assert set(store.tests_covering("src/shop/money.py", {6})) == {
             "tests/test_money.py::test_format_price",
             "tests/test_checkout.py::test_receipt",
         }
 
 
-def test_partial_run_on_changed_file_marks_it_stale(tmp_path: Path) -> None:
+def test_tests_that_did_not_run_are_renumbered_through_the_diff(tmp_path: Path) -> None:
     project = copy_sample_project(tmp_path / "sample_project")
     with CoverageMap(tmp_path / "map.sqlite") as store:
         _build(project, store)
         money = project / "src/shop/money.py"
         money.write_text("# moved down one line\n" + money.read_text())
         _partial(project, store, ["tests/test_money.py"])
-        # test_checkout also covers money.py but did not run again.
-        assert store.stale_files() == {"src/shop/money.py"}
-        hashes = store.file_hashes()
-        assert hashes["src/shop/money.py"] == file_sha(money)
+        # test_checkout did not run again: its line 6 is line 7 now, like test_money's.
+        assert set(store.tests_covering("src/shop/money.py", {7})) == {
+            "tests/test_money.py::test_format_price",
+            "tests/test_checkout.py::test_receipt",
+        }
+        assert store.tests_covering("src/shop/money.py", {6}) == {}
+        assert store.file_hashes()["src/shop/money.py"] == file_sha(money)
+        assert store.baseline_text("src/shop/money.py") == money.read_text()
 
 
-def test_changed_file_is_stale_even_when_all_its_tests_reran(tmp_path: Path) -> None:
+def test_lines_that_changed_leave_the_tests_that_did_not_run(tmp_path: Path) -> None:
     project = copy_sample_project(tmp_path / "sample_project")
     with CoverageMap(tmp_path / "map.sqlite") as store:
         _build(project, store)
-        strings = project / "src/shop/utils/strings.py"
-        strings.write_text("# shift\n" + strings.read_text())
-        _partial(project, store, ["tests"])
-        # Line numbers now follow the new content, not the map's commit.
-        assert "src/shop/utils/strings.py" in store.stale_files()
+        money = project / "src/shop/money.py"
+        lines = money.read_text().splitlines(keepends=True)
+        lines[5] = '    return f"EUR {cents / 100:.2f}"\n'
+        money.write_text("".join(lines))
+        _partial(project, store, ["tests/test_money.py"])
+        # The changed line keeps only the test that ran it again; the caller owes
+        # test_checkout a run (see impacta.recording).
+        assert set(store.tests_covering("src/shop/money.py", {6})) == {
+            "tests/test_money.py::test_format_price"
+        }
 
 
 def test_new_tests_are_added_by_partial_runs(tmp_path: Path) -> None:
@@ -223,28 +231,41 @@ def test_new_tests_are_added_by_partial_runs(tmp_path: Path) -> None:
         assert store.stats().tests == 12
 
 
-def test_full_build_clears_stale_flags(tmp_path: Path) -> None:
+def test_deleted_files_leave_the_map(tmp_path: Path) -> None:
     project = copy_sample_project(tmp_path / "sample_project")
     with CoverageMap(tmp_path / "map.sqlite") as store:
         _build(project, store)
-        money = project / "src/shop/money.py"
-        money.write_text("# shift\n" + money.read_text())
+        (project / "src/shop/utils/strings.py").unlink()
+        (project / "tests/test_strings.py").unlink()
         _partial(project, store, ["tests/test_money.py"])
-        assert store.stale_files()
-        _build(project, store)
-        assert store.stale_files() == set()
+        assert not store.has_file("src/shop/utils/strings.py")
+        assert "src/shop/utils/strings.py" not in store.manifest()
 
 
-def test_stale_files_fall_back_in_coverage_selection(tmp_path: Path) -> None:
+def test_pending_and_environment_roundtrip(tmp_path: Path) -> None:
+    from impacta.environment import Environment
+
+    with CoverageMap(tmp_path / "map.sqlite") as store:
+        store.set_pending({"tests/test_a.py::test_x": "failed in the last run"})
+        assert store.pending() == {"tests/test_a.py::test_x": "failed in the last run"}
+        env = Environment("python", "CPython 3.13", {"six": "1.0"}, [("/x", 1)])
+        store.set_environment(env)
+        assert store.environment() == env
+
+
+def test_manifest_keeps_text_once_per_content(tmp_path: Path) -> None:
     project = copy_sample_project(tmp_path / "sample_project")
     with CoverageMap(tmp_path / "map.sqlite") as store:
-        _build(project, store)
-        money = project / "src/shop/money.py"
-        money.write_text("# shift\n" + money.read_text())
-        _partial(project, store, ["tests/test_money.py"])
-        change = FileLineChanges("src/shop/money.py", "src/shop/money.py", {3}, {3})
-        selection = select_by_coverage(store, [change])
-    assert selection.fallback == {"src/shop/money.py": "coverage of this file is out of date"}
+        store.stamp(project)
+        manifest = store.manifest()
+        assert "src/shop/money.py" in manifest
+        assert not any(path.startswith(".impacta") for path in manifest)
+        blobs = store.connection.execute("SELECT COUNT(*) FROM blob").fetchone()[0]
+        assert blobs == len({state.sha for state in manifest.values()})
+        assert (
+            store.baseline_text("src/shop/money.py") == (project / "src/shop/money.py").read_text()
+        )
+        assert store.baseline_text("nope.py") is None
 
 
 def test_replace_all_records_whether_the_whole_suite_ran(tmp_path: Path) -> None:
