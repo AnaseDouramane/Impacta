@@ -27,6 +27,7 @@ def changed_tests(
         return None
     old_source, old_lines = before
     current = set(_inside_tests(source, file, _all_lines(source), partial=True) or [])
+    current |= _test_classes(source, file)
     # Code in a test class outside its tests (a helper method, setUp, a class
     # attribute) can reach any test of that class: the whole class runs.
     classes_now, lines = _whole_classes(source, file, set(lines))
@@ -51,7 +52,11 @@ def changed_tests(
 
 
 def _whole_classes(source: str, file: str, lines: set[int]) -> tuple[list[str], set[int]]:
-    """Tests of the test classes ``lines`` touch outside their tests, and the other lines."""
+    """Test classes ``lines`` touch outside their tests, and the other lines.
+
+    The class is selected as a whole (``file::Class``), so that pytest also runs
+    the tests it inherits, which its body does not list.
+    """
     try:
         tree = ast.parse(source)
     except SyntaxError:
@@ -63,18 +68,22 @@ def _whole_classes(source: str, file: str, lines: set[int]) -> tuple[list[str], 
             continue
         start = min([node.lineno, *(d.lineno for d in node.decorator_list)])
         span = set(range(start, (node.end_lineno or node.lineno) + 1))
-        tests = {
-            f"{file}::{node.name}::{item.name}": set(
-                range(_start(item), (item.end_lineno or item.lineno) + 1)
-            )
-            for item in node.body
-            if _is_test_function(item)
-        }
-        inside_tests = set().union(*tests.values()) if tests else set()
+        inside_tests: set[int] = set()
+        for item in node.body:
+            if _is_test_function(item):
+                inside_tests.update(range(_start(item), (item.end_lineno or item.lineno) + 1))
         if (span - inside_tests) & rest:
-            selected.extend(tests)
+            selected.append(f"{file}::{node.name}")
             rest -= span
     return selected, rest
+
+
+def _test_classes(source: str, file: str) -> set[str]:
+    try:
+        tree = ast.parse(source)
+    except SyntaxError:
+        return set()
+    return {f"{file}::{node.name}" for node in module_statements(tree.body) if is_test_class(node)}
 
 
 def tests_containing(source: str, file: str, lines: set[int]) -> list[str]:

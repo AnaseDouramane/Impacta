@@ -50,7 +50,7 @@ def test_a_line_deleted_from_a_helper_method_reaches_its_class() -> None:
     # Only a deletion: no new line at all, and the deleted line sits in a helper method.
     old = SOURCE.replace("            return 2\n", "            two = 2\n            return two\n")
     reached = changed_tests(SOURCE, "t.py", set(), (old, {18}))
-    assert reached is None or "t.py::TestGroup::test_two" in reached
+    assert reached == ["t.py::TestGroup"]
 
 
 def test_a_line_deleted_from_a_helper_selects_its_tests() -> None:
@@ -123,7 +123,8 @@ def test_hooks_and_module_setup_reach_every_test() -> None:
 
 def test_an_edit_to_a_helper_method_runs_its_class() -> None:
     new = SOURCE.replace("            return 2\n", "            return 3\n")
-    assert changed_tests(new, "t.py", {18}, (SOURCE, {18})) == ["t.py::TestGroup::test_two"]
+    # The class as a whole, with any tests it inherits.
+    assert changed_tests(new, "t.py", {18}, (SOURCE, {18})) == ["t.py::TestGroup"]
 
 
 def test_relative_imports_reach_test_helpers() -> None:
@@ -146,9 +147,17 @@ def test_relative_imports_reach_test_helpers() -> None:
 
 def test_tests_under_an_if_are_tests() -> None:
     source = (
-        "import sys\n\n"
-        "if sys.platform == 'win32':\n\n"
-        "    def test_console():\n"
-        "        assert 1\n"
+        "import sys\n\nif sys.platform == 'win32':\n\n    def test_console():\n        assert 1\n"
     )
     assert changed_tests(source, "t.py", {6}, (source, {6})) == ["t.py::test_console"]
+
+
+def test_a_class_attribute_runs_the_class_with_its_inherited_tests() -> None:
+    old = (
+        "from base import TestBase\n\n\n"
+        "class TestChild(TestBase):\n"
+        "    test_inherited = None\n\n"
+        "    def test_own(self):\n        assert True\n"
+    )
+    new = old.replace("    test_inherited = None\n", "")
+    assert changed_tests(new, "t.py", set(), (old, {5})) == ["t.py::TestChild"]
