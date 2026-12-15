@@ -86,7 +86,10 @@ def build_parent_map(env: RepoEnv, commit: SampledCommit, age: int = 0) -> MapBu
     )
     with CoverageMap.open(config) as store:
         stats = store.replace_all(
-            read_coverage_data(run.data_file, env.root), env.root, run.results, complete=True
+            read_coverage_data(run.data_file, env.root, run.results),
+            env.root,
+            run.results,
+            complete=True,
         )
         store.stamp(env.root)
     return MapBuild(
@@ -206,6 +209,11 @@ def test_side_mutants(env: RepoEnv, commit: SampledCommit, count: int, seed: int
     return choose(candidates, count, seed)
 
 
+def _base(nodeid: str) -> str:
+    """A test id without its parameter id."""
+    return nodeid.split("[", 1)[0]
+
+
 @dataclass
 class GroundTruth:
     """What the full suite says about one mutant."""
@@ -214,6 +222,11 @@ class GroundTruth:
     killers: set[str]
     suite: SuiteRun
     baseline: SuiteRun | None = None  # the suite without the change, when known
+
+    def broken_files(self) -> set[str]:
+        """Files with a killer that no longer collect: none of their tests ran."""
+        ran = {nodeid.split("::", 1)[0] for nodeid in self.suite.results}
+        return {k.split("::", 1)[0] for k in self.killers} - ran
 
     def durations(self) -> dict[str, float]:
         """Every test of the suite and how long it takes.
@@ -248,8 +261,12 @@ def ground_truth(
         return GroundTruth("timeout", set(), suite, baseline)
     failing = set(suite.failing)
     if baseline is not None:
+        # A test that passed and no longer runs, because its file no longer
+        # imports. One whose name merely changed (a parameter id with the time
+        # in it) still runs under its base name, and does not count.
+        ran = {_base(n) for n in suite.results}
         passed = {n for n, r in baseline.results.items() if r.outcome == "passed"}
-        failing |= passed - set(suite.results)
+        failing |= {n for n in passed - set(suite.results) if _base(n) not in ran}
     killers = failing - baseline_failures
     return GroundTruth("killed" if killers else "survived", killers, suite, baseline)
 
@@ -297,6 +314,10 @@ def evaluate(
     else:
         chosen = [n for n in all_tests if any(covers(s, n) for s in selected)]
     caught = full_suite or any(any(covers(s, k) for s in selected) for k in truth.killers)
+    if not caught:
+        # Running any test of a file that no longer imports shows the error.
+        broken = truth.broken_files()
+        caught = any(s.split("::", 1)[0] in broken for s in selected)
     return SelectionOutcome(
         strategy=name,
         caught=caught,
