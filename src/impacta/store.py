@@ -34,7 +34,7 @@ from impacta.results import TestResult
 
 logger = get_logger("store")
 
-SCHEMA_VERSION = 8
+SCHEMA_VERSION = 9
 MAP_FILENAME = "map.sqlite"
 COMPLETE = "complete"  # meta key: the map was built from the whole suite
 HISTORY_RUNS = 200
@@ -86,13 +86,26 @@ CREATE TABLE IF NOT EXISTS test (
     outcome  TEXT
 );
 
--- Lines a test executes in a file, packed as coverage.py "numbits".
-CREATE TABLE IF NOT EXISTS coverage (
-    test_id INTEGER NOT NULL REFERENCES test (id) ON DELETE CASCADE,
+-- A set of lines executed in a file, packed as coverage.py "numbits". Tests
+-- mostly run the same lines of a file (its imports, a shared fixture), so each
+-- distinct set is stored once: on large suites a hundred times less data.
+CREATE TABLE IF NOT EXISTS lines (
+    id      INTEGER PRIMARY KEY AUTOINCREMENT,  -- never reused: renumbering relies on it
     file_id INTEGER NOT NULL REFERENCES file (id) ON DELETE CASCADE,
-    numbits BLOB NOT NULL,
-    PRIMARY KEY (test_id, file_id)
+    digest  INTEGER NOT NULL,  -- 64-bit hash of numbits, to find a set without indexing it
+    numbits BLOB NOT NULL
 );
+CREATE INDEX IF NOT EXISTS lines_by_digest ON lines (file_id, digest);
+
+-- The lines each test executes in each file. Keyed for selection, which goes
+-- from a file to its line sets to their tests; the one index keeps the
+-- table small (millions of rows on large suites).
+CREATE TABLE IF NOT EXISTS coverage (
+    file_id  INTEGER NOT NULL REFERENCES file (id) ON DELETE CASCADE,
+    lines_id INTEGER NOT NULL,
+    test_id  INTEGER NOT NULL REFERENCES test (id) ON DELETE CASCADE,
+    PRIMARY KEY (file_id, lines_id, test_id)
+) WITHOUT ROWID;
 
 -- Every test run Impacta records, and the outcome of each test in it.
 -- state identifies the exact code that ran: the commit plus any local changes.
@@ -146,8 +159,7 @@ CREATE TABLE IF NOT EXISTS savings (
     full_seconds REAL NOT NULL
 );
 
--- Selection looks coverage up by file, so index that direction too.
-CREATE INDEX IF NOT EXISTS coverage_by_file ON coverage (file_id);
+
 
 -- Lines executed outside any test, mostly module-level code run at import.
 CREATE TABLE IF NOT EXISTS import_time (
@@ -167,6 +179,7 @@ _TABLES = (
     "run",
     "import_time",
     "coverage",
+    "lines",
     "test",
     "file",
     "meta",
@@ -208,6 +221,11 @@ class CoverageSnapshot:
         for per_file in self.by_test.values():
             files.update(per_file)
         return files
+
+
+def _digest(numbits: bytes) -> int:
+    """A signed 64-bit hash of a line set, as SQLite stores integers."""
+    return int.from_bytes(hashlib.blake2b(numbits, digest_size=8).digest(), "big", signed=True)
 
 
 def packed(lines: Lines) -> bytes:
@@ -301,7 +319,7 @@ class CoverageMap:
         self.set_meta(COMPLETE, "1" if complete else "0")
         results = results or {}
         with self.connection:
-            for table in ("pending", "import_time", "coverage", "test", "file"):
+            for table in ("pending", "import_time", "coverage", "lines", "test", "file"):
                 self.connection.execute(f"DELETE FROM {table}")
             self.connection.executemany(
                 "INSERT INTO file (path, sha) VALUES (?, ?)",
@@ -316,14 +334,7 @@ class CoverageMap:
                 ),
             )
             test_ids = self._ids("test", "nodeid")
-            self.connection.executemany(
-                "INSERT INTO coverage (test_id, file_id, numbits) VALUES (?, ?, ?)",
-                (
-                    (test_ids[nodeid], file_ids[path], packed(lines))
-                    for nodeid, per_file in snapshot.by_test.items()
-                    for path, lines in per_file.items()
-                ),
-            )
+            self._insert_coverage(snapshot, test_ids, file_ids)
             self.connection.executemany(
                 "INSERT INTO import_time (file_id, numbits) VALUES (?, ?)",
                 ((file_ids[path], packed(lines)) for path, lines in snapshot.import_time.items()),
@@ -436,18 +447,13 @@ class CoverageMap:
                 )
                 self._renumber(path, file_id, new_sha, mapping, ran_ids, set(snapshot.import_time))
             test_ids = {nodeid: self._upsert_test(nodeid, results.get(nodeid)) for nodeid in ran}
-            self.connection.executemany(
-                "DELETE FROM coverage WHERE test_id = ?", ((i,) for i in test_ids.values())
+            # One pass over the table: coverage is not indexed by test.
+            self.connection.execute(
+                "DELETE FROM coverage WHERE test_id IN (SELECT value FROM json_each(?))",
+                (json.dumps(sorted(test_ids.values())),),
             )
             file_ids = {path: self._file_id(path, root, manifest) for path in snapshot.files}
-            self.connection.executemany(
-                "INSERT INTO coverage (test_id, file_id, numbits) VALUES (?, ?, ?)",
-                (
-                    (test_ids[nodeid], file_ids[path], packed(lines))
-                    for nodeid, per_file in snapshot.by_test.items()
-                    for path, lines in per_file.items()
-                ),
-            )
+            self._insert_coverage(snapshot, test_ids, file_ids)
             self.connection.executemany(
                 "INSERT INTO import_time (file_id, numbits) VALUES (?, ?) "
                 "ON CONFLICT (file_id) DO UPDATE SET numbits = excluded.numbits",
@@ -456,6 +462,11 @@ class CoverageMap:
             self.connection.executemany(
                 "DELETE FROM test WHERE nodeid = ?",
                 ((nodeid,) for nodeid in removed_tests if nodeid not in ran),
+            )
+            # Line sets no test runs any more.
+            self.connection.execute(
+                "DELETE FROM lines WHERE NOT EXISTS (SELECT 1 FROM coverage "
+                "WHERE coverage.file_id = lines.file_id AND coverage.lines_id = lines.id)"
             )
         self.set_manifest(manifest, root)
         return self.stats()
@@ -499,13 +510,33 @@ class CoverageMap:
         keep_import_time: set[str],
     ) -> None:
         """Carry a changed file's coverage over to its new version, through ``mapping``."""
-        rows = self.connection.execute(
-            "SELECT test_id, numbits FROM coverage WHERE file_id = ?", (file_id,)
+        # Tests in keep_tests are renumbered too; the caller then replaces
+        # their coverage with what they ran now.
+        old = self.connection.execute(
+            "SELECT id, numbits FROM lines WHERE file_id = ?", (file_id,)
         ).fetchall()
-        for test_id, numbits in rows:
-            if int(test_id) in keep_tests:
-                continue  # replaced below by what the test ran now
-            self._store_lines("coverage", "test_id", int(test_id), file_id, numbits, mapping)
+        self.connection.execute("DELETE FROM lines WHERE file_id = ?", (file_id,))
+        renumbered: dict[bytes, int] = {}
+        moves: list[tuple[int, int, int]] = []
+        gone: list[tuple[int]] = []
+        for old_id, numbits in old:
+            lines = {mapping[n] for n in numbits_to_nums(numbits) if n in mapping}
+            if not lines:
+                gone.append((int(old_id),))
+                continue
+            new = nums_to_numbits(lines)
+            if new not in renumbered:
+                # Ids are never reused, so a new id is no old one: no move applies twice.
+                renumbered[new] = self._lines_id(file_id, new)
+            moves.append((renumbered[new], file_id, int(old_id)))
+        self.connection.executemany(
+            "DELETE FROM coverage WHERE file_id = ? AND lines_id = ?",
+            ((file_id, old_id) for (old_id,) in gone),
+        )
+        # Two old sets can renumber to the same new one; a test has one set per file.
+        self.connection.executemany(
+            "UPDATE OR IGNORE coverage SET lines_id = ? WHERE file_id = ? AND lines_id = ?", moves
+        )
         if path not in keep_import_time:
             row = self.connection.execute(
                 "SELECT numbits FROM import_time WHERE file_id = ?", (file_id,)
@@ -513,6 +544,45 @@ class CoverageMap:
             if row is not None:
                 self._store_lines("import_time", None, None, file_id, row[0], mapping)
         self.connection.execute("UPDATE file SET sha = ? WHERE id = ?", (new_sha, file_id))
+
+    def _insert_coverage(
+        self,
+        snapshot: CoverageSnapshot,
+        test_ids: Mapping[str, int],
+        file_ids: Mapping[str, int],
+    ) -> None:
+        """Insert what each test in ``snapshot`` ran, storing each line set once."""
+        known: dict[tuple[int, bytes], int] = {}
+
+        def lines_id(file_id: int, numbits: bytes) -> int:
+            key = (file_id, numbits)
+            found = known.get(key)
+            if found is None:
+                found = known[key] = self._lines_id(file_id, numbits)
+            return found
+
+        self.connection.executemany(
+            "INSERT OR IGNORE INTO coverage (file_id, lines_id, test_id) VALUES (?, ?, ?)",
+            (
+                (file_ids[path], lines_id(file_ids[path], packed(lines)), test_ids[nodeid])
+                for nodeid, per_file in snapshot.by_test.items()
+                for path, lines in per_file.items()
+            ),
+        )
+
+    def _lines_id(self, file_id: int, numbits: bytes) -> int:
+        """The id of this line set of a file, stored now if it is new."""
+        digest = _digest(numbits)
+        for found, stored in self.connection.execute(
+            "SELECT id, numbits FROM lines WHERE file_id = ? AND digest = ?", (file_id, digest)
+        ):
+            if stored == numbits:
+                return int(found)
+        cursor = self.connection.execute(
+            "INSERT INTO lines (file_id, digest, numbits) VALUES (?, ?, ?)",
+            (file_id, digest, numbits),
+        )
+        return int(cursor.lastrowid or 0)
 
     def _store_lines(
         self,
@@ -696,14 +766,25 @@ class CoverageMap:
         """Tests that execute any of ``lines`` in ``path``, with the lines each one runs."""
         if not lines:
             return {}
+        sets = {
+            int(lines_id): set(numbits_to_nums(numbits)) & lines
+            for lines_id, numbits in self.connection.execute(
+                "SELECT lines.id, lines.numbits FROM lines "
+                "JOIN file ON file.id = lines.file_id "
+                "WHERE file.path = ? AND numbits_any_intersection(lines.numbits, ?)",
+                (path, nums_to_numbits(lines)),
+            )
+        }
+        if not sets:
+            return {}
         rows = self.connection.execute(
-            "SELECT test.nodeid, coverage.numbits FROM coverage "
+            "SELECT test.nodeid, coverage.lines_id FROM coverage "
             "JOIN test ON test.id = coverage.test_id "
-            "JOIN file ON file.id = coverage.file_id "
-            "WHERE file.path = ? AND numbits_any_intersection(coverage.numbits, ?)",
-            (path, nums_to_numbits(lines)),
+            "WHERE coverage.file_id = (SELECT id FROM file WHERE path = ?) "
+            "AND coverage.lines_id IN (SELECT value FROM json_each(?))",
+            (path, json.dumps(sorted(sets))),
         )
-        return {str(nodeid): set(numbits_to_nums(numbits)) & lines for nodeid, numbits in rows}
+        return {str(nodeid): set(sets[int(lines_id)]) for nodeid, lines_id in rows}
 
     def import_time_lines(self, path: str) -> set[int]:
         """Lines of ``path`` that run when it is imported, outside any test."""
@@ -717,7 +798,16 @@ class CoverageMap:
     def clear(self) -> None:
         """Remove all recorded coverage, keeping the schema."""
         with self.connection:
-            for table in ("pending", "manifest", "blob", "import_time", "coverage", "test", "file"):
+            for table in (
+                "pending",
+                "manifest",
+                "blob",
+                "import_time",
+                "coverage",
+                "lines",
+                "test",
+                "file",
+            ):
                 self.connection.execute(f"DELETE FROM {table}")
 
     def _ensure_schema(self) -> None:

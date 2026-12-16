@@ -17,8 +17,10 @@ that Impacta knows which tests a run left out on purpose.
 
 from __future__ import annotations
 
+import contextlib
 import json
 import os
+from collections.abc import Sequence
 from pathlib import Path
 
 import coverage
@@ -83,7 +85,33 @@ def start() -> None:
     _coverage.set_option("run:core", "ctrace")
     # With pytest-xdist the main process runs no test, and has nothing to report.
     _coverage.set_option("run:disable_warnings", ["no-data-collected"])
+    global _owner
+    _owner = os.getpid()
+    if hasattr(os, "register_at_fork") and not _fork_hook:
+        os.register_at_fork(after_in_child=_stop_in_child)
+        _fork_hook.append(True)
     _coverage.start()
+
+
+_owner = 0  # the process that started measuring
+_fork_hook: list[bool] = []
+
+
+def _stop_in_child() -> None:
+    """Stop measuring in a process forked by a test (multiprocessing, os.fork).
+
+    The child inherits the tracer and coverage.py's open SQLite connection to
+    the parent's data file. Writing through it corrupts that file, and the
+    tracer can change what the child does (SQLAlchemy's tests that fork fail
+    under it). The child's lines are not attributed to the test, as for any
+    other subprocess.
+    """
+    global _coverage
+    if _coverage is None or os.getpid() == _owner:
+        return
+    measuring, _coverage = _coverage, None
+    with contextlib.suppress(Exception):
+        measuring.stop()
 
 
 @pytest.hookimpl(tryfirst=True)
@@ -110,8 +138,15 @@ def _arg_nodeid(config: pytest.Config, arg: str) -> str:
     return project_nodeid(f"{relative}{sep}{rest}")
 
 
-def pytest_itemcollected(item: pytest.Item) -> None:
-    _items.add(project_nodeid(item.nodeid))
+def pytest_deselected(items: Sequence[pytest.Item]) -> None:
+    _items.update(project_nodeid(item.nodeid) for item in items)
+
+
+def pytest_collection_finish(session: pytest.Session) -> None:
+    # The final list, not each item as collected: plugins replace items while
+    # collecting (SQLAlchemy turns each test class into one per database).
+    # Deselected tests still exist, so they were added above.
+    _items.update(project_nodeid(item.nodeid) for item in session.items)
 
 
 def selected(nodeid: str, wanted: set[str]) -> bool:

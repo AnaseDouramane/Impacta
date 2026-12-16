@@ -38,9 +38,22 @@ def test_large_map_ingest_and_query(tmp_path: Path) -> None:
     assert query < 5
 
 
-def test_lookup_by_file_uses_the_index(tmp_path: Path) -> None:
+def test_lookups_use_the_indexes(tmp_path: Path) -> None:
     with CoverageMap(tmp_path / "map.sqlite") as store:
-        plan = store.connection.execute(
-            "EXPLAIN QUERY PLAN SELECT test_id FROM coverage WHERE file_id = 1"
+        by_lines = store.connection.execute(
+            "EXPLAIN QUERY PLAN SELECT test_id FROM coverage WHERE file_id = 1 AND lines_id = 2"
         ).fetchall()
-    assert any("coverage_by_file" in str(row) for row in plan)
+        by_digest = store.connection.execute(
+            "EXPLAIN QUERY PLAN SELECT id FROM lines WHERE file_id = 1 AND digest = 2"
+        ).fetchall()
+    assert any("PRIMARY KEY" in str(row) for row in by_lines)
+    assert any("lines_by_digest" in str(row) for row in by_digest)
+
+
+def test_identical_line_sets_are_stored_once(tmp_path: Path) -> None:
+    snapshot = _synthetic_snapshot()
+    with CoverageMap(tmp_path / "map.sqlite") as store:
+        store.replace_all(snapshot, tmp_path)
+        (sets,) = store.connection.execute("SELECT COUNT(*) FROM lines").fetchone()
+    # Each file sees 7 different line sets across the 3000 tests.
+    assert sets == FILES * 7
