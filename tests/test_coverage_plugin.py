@@ -1,5 +1,3 @@
-
-
 def test_selected_tests_that_no_longer_exist_are_named() -> None:
     from impacta.coverage_plugin import missing
 
