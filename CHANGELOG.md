@@ -7,7 +7,36 @@ version can change behaviour or configuration.
 
 ## [Unreleased]
 
+### Added
+
+- `pytest --impacta` needs no setup: the first run records the coverage map, and
+  every later run selects from it and updates it, in the same process. It works
+  with `-k`, `-m`, paths, `-x`, `--lf` and pytest-xdist, runs failing tests first,
+  and exits with 0 when nothing is affected. `--impacta-all` runs every test and
+  rebuilds the map.
+- `impacta watch` reruns the affected tests whenever a file changes.
+- The map records the interpreter and installed packages its tests ran with; when
+  they change, the next run runs the full suite (`check-environment = false` turns
+  it off). `--impacta-env NAME` / `IMPACTA_ENV` keep a separate map per environment.
+- Benchmark: `replay` scores the current code on changes an earlier run measured,
+  and `chain` follows real history with a map that is updated by every run and
+  never rebuilt.
+
 ### Changed
+
+- Changes are found by comparing the files on disk with the copy of the project the
+  map keeps, so git is optional, uncommitted work counts, and the map stays usable
+  on any branch or after a rebase. `--base` still narrows the changes to those since
+  a git ref. The default for `select`, `run` and the MCP tools is every change since
+  the map was last updated.
+- Runs keep the map exact instead of marking changed files stale: tests that did not
+  run are renumbered through the diff. Tests a change affected that did not run (left
+  out with `-k`, never reached after `-x`, dropped by a budget, failing, or in a file
+  that could not be imported) stay selected until they run and pass.
+- Changed lines come from git's diff algorithm (`git diff --no-index`), and renamed
+  files are followed.
+- Without a `src` or `tests` directory, the project root is used, so flat layouts
+  need no configuration.
 
 - Code that runs at import time (imports, constants, class attributes, decorators)
   is followed by the names a change rebinds, to the functions and tests that read
@@ -34,6 +63,13 @@ version can change behaviour or configuration.
 - A test the change deleted is never asked for, so the run does not fail on it.
 
 ### Fixed
+
+- A test method inherited from a mixin, or from a test class with subclasses, is
+  selected in every class pytest runs it in; the mixin's own id named nothing.
+- `impacta run` asked pytest for tests by id, so a test deleted since the map was
+  recorded failed the whole run; it now selects nothing.
+- With pytest-xdist, a test's wider fixtures could be lost when the main process and
+  the worker both reported it.
 
 - Edits to test files could miss tests. Lines deleted outside the tests (from a
   fixture or a helper) were not looked at, so a deletion alone selected nothing; a

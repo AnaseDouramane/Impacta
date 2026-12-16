@@ -36,9 +36,14 @@ locally, before the code is pushed.
 - **Import graph.** Where neither can answer (new files, code run for its effect at
   import), Impacta falls back to the import graph and selects every test that
   imports the changed module, directly or not.
+- **Nothing to set up.** `pytest --impacta` records the map on its first run and
+  keeps it up to date on every run after, in the same process. Changes are found by
+  comparing file contents, so git is optional and uncommitted work counts.
 - **Safety first.** Changes that can affect everything (dependencies, the Python
-  version or pytest settings in `pyproject.toml`, lock files) run the full suite; a
-  changed `conftest.py` runs every test below it.
+  version or pytest settings in `pyproject.toml`, lock files, an upgraded package in
+  the environment) run the full suite; a changed `conftest.py` runs every test below
+  it. A test a change affected keeps being selected until it has run and passed, even
+  if you narrowed a run with `-k` or stopped it with `-x`.
   Every selected test comes with the reason it was selected.
 - **Fast feedback.** Tests that failed last time run first, then new tests, then the
   rest from fastest to slowest. An optional time budget keeps the riskiest tests that fit.
@@ -102,30 +107,40 @@ yamllint. The [method](bench/README.md) and the raw results are in [`bench/`](be
 
 ```bash
 pip install impacta
+pytest --impacta
 ```
 
-Record the coverage map once (and again after large changes):
+That is all. The first run runs your tests as usual and records which lines each one
+executes. Every run after that runs only the tests that the changes since the
+previous run can affect, and folds what they executed back into the map, so it never
+goes stale and never needs rebuilding. It works the way pytest does:
+
+- `-k`, `-m`, paths and `-x` narrow a run as usual; affected tests left out are owed a
+  run and are selected next time;
+- `pytest-xdist` (`-n 4`) works, and so does `--lf`;
+- failing tests run first, and keep running until they pass;
+- with nothing affected, pytest exits with 0.
 
 ```bash
-impacta map build          # run the suite, record which lines each test runs
-impacta map status         # how fresh the map is
+impacta watch                        # rerun the affected tests on every save
+pytest --impacta-all                 # run everything and rebuild the map
+pytest --impacta --impacta-base=main # only the changes since a branch point
+pytest --impacta --impacta-env py312 # a separate map per environment (tox, CI matrix)
 ```
 
-Then, while you work:
+To make it the default, add `--impacta` to `addopts` in your pytest configuration.
+When the Python version or an installed package changes, the next run runs every
+test once (`check-environment = false` turns that off).
+
+From the command line, with the reasons behind each choice:
 
 ```bash
-impacta select             # the tests affected by your changes since HEAD, and why
-impacta select --base main # since a branch point instead
+impacta select             # the tests affected by your changes, and why
+impacta select --base main # only the changes since a branch point
 impacta run                # run them and keep the map up to date
 impacta run --budget 60    # only the riskiest tests that fit in 60 seconds
+impacta map status         # what the map knows, and how much changed since
 impacta graph shop.money   # what a module imports, what depends on it, which tests reach it
-```
-
-Or straight from pytest:
-
-```bash
-pytest --impacta                    # deselect the tests your changes cannot affect
-pytest --impacta --impacta-base=main
 ```
 
 `impacta select --json` and `--paths-only` give output for scripts.
@@ -145,12 +160,15 @@ Ready-to-copy workflows, a pre-push hook and a sample configuration are in
 
 Settings live in `pyproject.toml`:
 
+None of it is needed: without `src` or `tests`, the project root is used.
+
 ```toml
 [tool.impacta]
 source-paths = ["src"]                # where your package lives
 test-paths = ["tests"]
 ignore = ["docs/*"]                   # changes that never need tests
 always-run = ["tests/test_smoke.py"]  # run whenever anything changes
+check-environment = true              # a new package version runs every test once
 language = "python"                   # or "go" (preview)
 
 [tool.impacta.llm]                    # optional, see docs/llm.md
@@ -159,13 +177,13 @@ enabled = false
 
 ## How it works
 
-1. `map build` runs the suite with a small pytest plugin that switches the
-   coverage.py *context* to each test's node id, so every executed line is
-   attributed to the test that ran it. Lines run at import time are kept apart.
-   The map is a SQLite file in `.impacta/`, stamped with the commit it was built on.
-2. `select` diffs the working tree against the map's commit, so changed line
-   numbers match what the map recorded, and limits the result to files changed
-   since `--base`.
+1. A small pytest plugin switches the coverage.py *context* to each test's node id,
+   so every executed line is attributed to the test that ran it. Lines run at import
+   time are kept apart. The map is a SQLite file in `.impacta/` that also keeps the
+   project's files as it recorded them.
+2. `select` diffs the files on disk against that copy, with git's diff algorithm, so
+   changed line numbers match what the map recorded, with or without git. `--base`
+   limits the result to files changed since a git ref.
 3. Changed lines inside function bodies select the tests that ran them. A changed
    function signature selects the tests that run the function. Other code that
    runs at import time is followed by the names it rebinds to the functions and
@@ -173,6 +191,9 @@ enabled = false
    import graph, built with `ast` and cached by file content hash.
 4. Rules widen the selection for changes neither method can trace, and the
    result is ordered by recent failures, novelty and duration.
+5. After the run, the tests that ran replace their coverage, and every other test's
+   lines are renumbered through the diff, so the map moves forward with the code.
+   Tests the change affected but that did not run stay pending until they do.
 
 ## Limits
 
@@ -181,7 +202,8 @@ enabled = false
   are not traced.
 - Non-Python files are traced when code names them; the rest are reported as
   untraced unless the optional model layer is enabled.
-- The map reflects the code it was built on. After many changes, rebuild it.
+- With `pytest-cov` measuring the same run, Impacta still selects but cannot update
+  its map (one coverage tracer at a time).
 
 The full list of known false negatives, and what to do about each, is in
 [the docs](https://anasedouramane.github.io/Impacta/limitations/).

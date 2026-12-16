@@ -1,12 +1,13 @@
 # How it works
 
-Impacta answers one question: given the changes since a git ref, which tests can
-notice them? It combines two sources of evidence and a set of rules, and it always
-errs towards running more.
+Impacta answers one question: given the changes since the tests last ran, which
+tests can notice them? It combines two sources of evidence and a set of rules, and it
+always errs towards running more. Then it keeps its map up to date with what the
+selected tests ran.
 
 ```mermaid
 flowchart LR
-    diff["git diff<br/>since the map's commit"] --> lines["changed lines"]
+    diff["diff with the files<br/>the map recorded"] --> lines["changed lines"]
     diff --> files["changed files"]
     lines --> cov["coverage map<br/>(which test ran which line)"]
     cov -->|"body lines"| tests["selected tests"]
@@ -23,26 +24,42 @@ flowchart LR
     files --> rules["rules<br/>(dependencies, conftest)"]
     rules --> tests
     tests --> order["order: failures, new, fastest"]
+    order --> run["run, then fold<br/>the coverage back in"]
+    run -.-> cov
 ```
 
 ## The coverage map
 
-`impacta map build` runs the suite with a small pytest plugin. Before each test it
-switches coverage.py's *dynamic context* to the test's node id, so every executed line
-is recorded against the test that ran it. Lines that run outside any test, which is
-mostly module-level code executed at import, are kept apart.
+The first `pytest --impacta` (or `impacta map build`) runs the suite with a small
+pytest plugin. Before each test it switches coverage.py's *dynamic context* to the
+test's node id, so every executed line is recorded against the test that ran it.
+Lines that run outside any test, which is mostly module-level code executed at
+import, are kept apart, and so is the setup of session and module fixtures, which
+then counts for every test that uses them.
 
 The map lives in `.impacta/map.sqlite`. Lines are stored per test and per file as
 coverage.py *numbits*, a compact bit set, so finding the tests that run any of a set
-of lines is one indexed query. The map is stamped with the commit it was built on and
-the hash of every file it measured.
+of lines is one indexed query. Next to them the map keeps the project as it recorded
+it: every file's path, content hash, size and modification time, and the text of each
+(compressed, once per distinct content). That copy is what changes are measured
+against, so neither git nor a commit is needed.
+
+## Finding the changes
+
+Comparing the files on disk with that copy gives the changed files; a file whose size
+and modification time are unchanged is not even read, the way git's index works. A
+deleted file and an added one with at least half their lines in common are a rename.
+For each changed file, the stored text and the current one are diffed with git's
+diff algorithm (`git diff --no-index`, which needs no repository; Python's difflib
+when git is not installed). With `--base REF`, only the files changed since that git
+ref are kept, which is how CI asks about a pull request alone.
 
 ## From a diff to tests
 
-1. **Line numbers.** The diff is taken from the map's commit, not from `--base`, so
-   changed line numbers match what the map recorded. Only files that changed since
-   `--base` are kept. A pure insertion has no old line, so the lines around it count:
-   code inserted into a function body runs whenever its neighbours run.
+1. **Line numbers.** The diff is taken from the map's copy of each file, so changed
+   line numbers match what the map recorded. A pure insertion has no old line, so the
+   lines around it count: code inserted into a function body runs whenever its
+   neighbours run.
 2. **Lines inside function bodies** select exactly the tests that ran them.
 3. **A changed function signature** selects the tests that run the function's body:
    every call runs the body, and calls are what a signature change affects.
@@ -91,15 +108,40 @@ When a change does something bindings cannot describe (a function called for its
 effect, `os.environ` set at import, a star import), the file falls back to the import
 graph, and the reason says so.
 
-## Staying correct over time
+## Keeping the map up to date
 
-- After a partial run, files whose content changed are marked **stale**: their line
-  numbers no longer match the map's commit, so they are handled at file level until
-  the next full build.
-- A map whose commit is not an ancestor of `HEAD` (after a rebase onto other history)
-  is not used at all.
-- In CI, every full run first asks what a selected run would have picked, then reports
-  any failing test it would have skipped.
+Every run moves the map forward to the project as it was when the run started:
+
+- the tests that ran replace their coverage with what they ran now;
+- every other test keeps its lines, renumbered through the same diff selection used:
+  an unchanged line keeps its tests wherever it moved, and a renamed file keeps its
+  coverage under the new name;
+- a changed line keeps only the tests that ran it again. The others cannot simply be
+  dropped, so every test the change affected that did not run is **pending**: it is
+  selected run after run, with the reason it was owed, until it runs and passes.
+
+That last rule is what makes updating safe. A test is owed a run when a change
+selected it but `-k`, `-m`, a path or `--deselect` left it out, a `-x` stop never
+reached it, a time budget dropped it, it failed, or its file could not be imported.
+Impacta knows which, because the plugin records everything pytest collected before
+anything was deselected: a selected test counts as run only if every collected test
+it names ran. A test that was deleted settles nothing and is dropped from the map.
+
+A few more checks keep the map honest:
+
+- if a measured file changes while the tests run, the map is not updated from that
+  run (which version did the tests import?);
+- the map records the interpreter and the installed packages the tests ran with; a
+  different Python or an upgraded, added or removed package runs the full suite once.
+  Reading package metadata is skipped while the interpreter and its `site-packages`
+  directories are untouched, so the check costs microseconds;
+- `--impacta-env NAME` (or `IMPACTA_ENV`) keeps a separate map per environment, for
+  tox environments or a CI matrix;
+- in CI, every full run first asks what a selected run would have picked, then
+  reports any failing test it would have skipped.
+
+The [chain benchmark](validation.md) follows real history this way, never rebuilding
+the map, and compares it at the end with one recorded from scratch.
 
 ## Ordering and budgets
 
