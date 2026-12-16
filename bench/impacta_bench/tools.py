@@ -8,22 +8,31 @@ them. The ground truth then says whether those tests catch the mutant.
   selects the tests whose recorded code changed. Its database is built at the
   commit's parent, the same point where Impacta's map is built.
 - pytest-picked runs the test files that git reports as changed.
+- pytest-impacted follows imports from the changed files to the test files
+  that reach them, through an AST dependency graph. It is given every change
+  since the parent, committed or not.
+- pytest-incremental also follows imports, from the files modified since its
+  last successful run, recorded at the commit's parent like testmon's data.
 """
 
 from __future__ import annotations
 
 import os
+import shutil
 import subprocess
 import time
 from collections.abc import Iterable, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 
-from impacta_bench.env import RepoEnv
+from impacta_bench.env import RepoEnv, git
 from impacta_bench.runner import GroundTruth, SelectionOutcome, evaluate
 from impacta_bench.sampling import SampledCommit
 
 TESTMON_DATAFILE = "testmondata"
+# pytest-incremental keeps its state in the project root, where a checkout's
+# clean would remove it: it is kept aside between runs.
+INCREMENTAL_FILES = (".pytest-incremental", "deps.json")
 
 
 @dataclass
@@ -64,9 +73,154 @@ def select_with_testmon(env: RepoEnv, build: ToolBuild, truth: GroundTruth) -> S
     return _collected("testmon", env, ["--testmon-nocollect"], truth)
 
 
-def select_with_picked(env: RepoEnv, commit: SampledCommit, truth: GroundTruth) -> SelectionOutcome:
-    """The test files pytest-picked would run for everything changed since the parent."""
-    args = ["--picked", "--mode=branch", f"--parent-branch={commit.parent}"]
+@dataclass
+class ToolBuilds:
+    """What the tools that keep state recorded at the map's commit."""
+
+    testmon: ToolBuild
+    incremental: ToolBuild
+
+    def to_record(self) -> dict[str, dict[str, object]]:
+        return {
+            name: {"ok": build.ok, "seconds": round(build.seconds, 3)}
+            for name, build in (("testmon", self.testmon), ("incremental", self.incremental))
+        }
+
+
+def build_tools(env: RepoEnv) -> ToolBuilds:
+    """Record testmon's and pytest-incremental's data at the current checkout."""
+    return ToolBuilds(build_testmon(env), build_incremental(env))
+
+
+def incremental_paths(env: RepoEnv) -> list[str]:
+    """pytest-incremental watches packages; the tests must be watched too, or it fails."""
+    paths = dict.fromkeys([*env.spec.source_paths, *env.spec.test_paths])
+    return [f"--inc-path={path}" for path in paths]
+
+
+def _incremental_store(env: RepoEnv) -> Path:
+    return (env.root / env.store_dir / "incremental").resolve()
+
+
+def build_incremental(env: RepoEnv) -> ToolBuild:
+    """Run the suite under pytest-incremental at the current checkout, and keep its state."""
+    store = _incremental_store(env)
+    store.mkdir(parents=True, exist_ok=True)
+    for name in INCREMENTAL_FILES:
+        (env.root / name).unlink(missing_ok=True)
+        (store / name).unlink(missing_ok=True)
+    started = time.perf_counter()
+    result = _pytest(env, ["--inc", *incremental_paths(env)], timeout=env.spec.timeout * 3)
+    seconds = time.perf_counter() - started
+    if result is None:
+        return ToolBuild(False, seconds, "timed out")
+    if not (env.root / INCREMENTAL_FILES[0]).exists() or result.returncode not in (0, 1):
+        return ToolBuild(False, seconds, _tail(result))
+    for name in INCREMENTAL_FILES:
+        if (env.root / name).exists():
+            (env.root / name).replace(store / name)
+    return ToolBuild(True, seconds)
+
+
+def select_with_incremental(
+    env: RepoEnv, build: ToolBuild, truth: GroundTruth, *, keep: bool = False
+) -> SelectionOutcome:
+    """The tests pytest-incremental would run, from the state its last run left.
+
+    ``keep`` leaves the state where a later run updates it (the chain); otherwise
+    every mutant is compared with the same recorded state.
+    """
+    if not build.ok:
+        return _failed("incremental", truth, build.error)
+    store = _incremental_store(env)
+    for name in INCREMENTAL_FILES:
+        if (store / name).exists():
+            shutil.copy2(store / name, env.root / name)
+    try:
+        return _collected("incremental", env, ["--inc", *incremental_paths(env)], truth)
+    finally:
+        if not keep:
+            for name in INCREMENTAL_FILES:
+                (env.root / name).unlink(missing_ok=True)
+
+
+def update_incremental(env: RepoEnv) -> ToolBuild:
+    """One run of ``pytest --inc``: the tests it finds outdated run, and its state moves on."""
+    store = _incremental_store(env)
+    for name in INCREMENTAL_FILES:
+        if (store / name).exists():
+            shutil.copy2(store / name, env.root / name)
+    started = time.perf_counter()
+    result = _pytest(env, ["--inc", *incremental_paths(env)], timeout=env.spec.timeout * 3)
+    seconds = time.perf_counter() - started
+    for name in INCREMENTAL_FILES:
+        if (env.root / name).exists():
+            (env.root / name).replace(store / name)
+    if result is None:
+        return ToolBuild(False, seconds, "timed out")
+    return ToolBuild(
+        result.returncode in (0, 1, 5),
+        seconds,
+        "" if result.returncode in (0, 1, 5) else _tail(result),
+    )
+
+
+def impacted_module(env: RepoEnv) -> str | None:
+    """The package pytest-impacted analyses: a source path, or the package inside it."""
+    for path in env.spec.source_paths:
+        folder = env.root / path
+        if (folder / "__init__.py").is_file():
+            return path
+        packages = (
+            sorted(child.name for child in folder.iterdir() if (child / "__init__.py").is_file())
+            if folder.is_dir()
+            else []
+        )
+        if packages:
+            return f"{path.rstrip('/')}/{packages[0]}"
+    return None
+
+
+def select_with_impacted(
+    env: RepoEnv, commit: SampledCommit | None, truth: GroundTruth
+) -> SelectionOutcome:
+    """The tests pytest-impacted would run for every change since ``commit``'s parent.
+
+    Its branch mode leaves out uncommitted work, so the checkout is moved to the
+    parent with ``git reset --soft``: the commit's changes and the mutant are
+    then all uncommitted, which its unstaged mode sees. With no commit (the chain),
+    only the uncommitted changes count.
+    """
+    module = impacted_module(env)
+    if module is None:
+        return _failed("impacted", truth, "no package found to analyse")
+    args = [
+        "--impacted",
+        f"--impacted-module={module}",
+        "--impacted-git-mode=unstaged",
+        *[f"--impacted-tests-dir={path}" for path in env.spec.test_paths[:1]],
+    ]
+    moved = commit is not None and commit.parent != commit.sha
+    if moved:
+        git(env.root, "reset", "--quiet", "--soft", commit.parent)  # type: ignore[union-attr]
+    try:
+        return _collected("impacted", env, args, truth)
+    finally:
+        if moved:
+            git(env.root, "reset", "--quiet", "--soft", commit.sha)  # type: ignore[union-attr]
+
+
+def select_with_picked(
+    env: RepoEnv, commit: SampledCommit | None, truth: GroundTruth
+) -> SelectionOutcome:
+    """The test files pytest-picked would run for everything changed since the parent.
+
+    With no commit (the chain), only the uncommitted changes count.
+    """
+    if commit is None:
+        args = ["--picked", "--mode=unstaged"]
+    else:
+        args = ["--picked", "--mode=branch", f"--parent-branch={commit.parent}"]
     # picked warns about its default branch even when given one; projects that turn
     # warnings into errors would stop there. Filters given last take precedence.
     last = ["-W", "ignore:Now:UserWarning"]
@@ -121,6 +275,31 @@ def _failed(name: str, truth: GroundTruth, error: str) -> SelectionOutcome:
     return outcome
 
 
+# Each tool's pytest plugin, so that the others can be kept out of its runs.
+PLUGINS = {
+    "testmon": "testmon",
+    "picked": "picked",
+    "impacted": "impacted",
+    "incremental": "pytest_incremental",
+}
+
+
+def _only(args: Sequence[str]) -> list[str]:
+    """``-p no:`` for every other tool's plugin than the one ``args`` turn on."""
+    flags = {
+        "testmon": "--testmon",
+        "picked": "--picked",
+        "impacted": "--impacted",
+        "incremental": "--inc",
+    }
+    active = {name for name, flag in flags.items() if any(a.split("=")[0] == flag for a in args)}
+    off: list[str] = []
+    for name, plugin in PLUGINS.items():
+        if name not in active:
+            off += ["-p", f"no:{plugin}"]
+    return off
+
+
 def _pytest(
     env: RepoEnv, args: list[str], timeout: float, last: Sequence[str] = ()
 ) -> subprocess.CompletedProcess[str] | None:
@@ -133,6 +312,7 @@ def _pytest(
         "-p",
         "no:cacheprovider",
         f"--rootdir={env.root}",
+        *_only(args),
         *args,
         *env.spec.pytest_args,
         *last,

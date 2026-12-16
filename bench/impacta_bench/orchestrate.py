@@ -26,8 +26,10 @@ from impacta_bench.runner import (
 )
 from impacta_bench.sampling import candidate_commits, spread
 from impacta_bench.tools import (
-    ToolBuild,
-    build_testmon,
+    ToolBuilds,
+    build_tools,
+    select_with_impacted,
+    select_with_incremental,
     select_with_picked,
     select_with_testmon,
 )
@@ -114,15 +116,18 @@ def run_repo(
             _append(path, {"type": "commit-skipped", "commit": commit.sha, "reason": reason})
             log(f"[{spec.name}] skipped {commit.sha[:10]}: {reason}")
             continue
-        testmon = build_testmon(env)  # where the map was recorded
-        if not testmon.ok:
-            log(f"[{spec.name}] testmon could not record {commit.sha[:10]}: {testmon.error[-200:]}")
+        tools = build_tools(env)  # where the map was recorded
+        for name, built in (("testmon", tools.testmon), ("incremental", tools.incremental)):
+            if not built.ok:
+                log(
+                    f"[{spec.name}] {name} could not record {commit.sha[:10]}: {built.error[-200:]}"
+                )
         checkout(env.root, commit.sha)
         baseline = run_suite(env)
         for mutant in chosen:
             if (commit.sha, mutant.id) in done_mutants:
                 continue
-            record = _mutant_record(env, commit, mutant, build, baseline, client, testmon)
+            record = _mutant_record(env, commit, mutant, build, baseline, client, tools)
             record["scope"] = scope
             _append(path, record)
         _append(path, {"type": "commit-done", "commit": commit.sha})
@@ -164,10 +169,10 @@ def _replay_fixes(
                 {"type": "commit-skipped", "origin": FIX, "commit": commit.sha, "reason": reason},
             )
             continue
-        testmon = build_testmon(env)
+        tools = build_tools(env)
         checkout(env.root, commit.sha)
         baseline = run_suite(env)
-        record = _mutant_record(env, commit, fix.reversion(), build, baseline, client, testmon)
+        record = _mutant_record(env, commit, fix.reversion(), build, baseline, client, tools)
         record["origin"] = FIX
         record["fix"] = {"parent": fix.commit.parent, "tests": list(fix.test_files)}
         _append(path, record)
@@ -182,7 +187,7 @@ def _mutant_record(
     build: Any,
     baseline: SuiteRun,
     llm: LLMClient | None = None,
-    testmon: ToolBuild | None = None,
+    tools: ToolBuilds | None = None,
 ) -> dict[str, Any]:
     truth = ground_truth(env, commit, mutant, baseline.failing, baseline=baseline)
     selections = []
@@ -195,10 +200,12 @@ def _mutant_record(
             random_same_size(impacta.selected_tests, truth, mutant.id),
             run_all(truth),
         ]
-        if testmon is not None:
+        if tools is not None:
             selections += [
-                select_with_testmon(env, testmon, truth),
+                select_with_testmon(env, tools.testmon, truth),
                 select_with_picked(env, commit, truth),
+                select_with_impacted(env, commit, truth),
+                select_with_incremental(env, tools.incremental, truth),
             ]
         if llm is not None:
             selections.insert(1, impacta_selection(env, commit, truth, llm=llm))
@@ -228,7 +235,10 @@ def _mutant_record(
             "commit": build.commit,
             "age": build.age,
         },
-        "testmon": ({"ok": testmon.ok, "seconds": round(testmon.seconds, 3)} if testmon else None),
+        "testmon": (
+            {"ok": tools.testmon.ok, "seconds": round(tools.testmon.seconds, 3)} if tools else None
+        ),
+        "tools": tools.to_record() if tools else None,
         "selections": [],
     }
     for outcome in selections:
