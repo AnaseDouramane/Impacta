@@ -78,6 +78,21 @@ median 0.13 seconds. The [validation page](docs/validation.md) has the method, t
 first round and what it found, and the
 [held-out reports](bench/results-heldout-2/REPORT.md) every number.
 
+**Against the most used plugins.** On the same held-out changes, the share of the test
+suite each tool runs, and the bugs it lets through:
+
+| | Source bugs and fixes (152) | Test-code edits (154) | Data 10 commits old (107) | Day to day, 20 commits (58) |
+| --- | --- | --- | --- | --- |
+| **Impacta** | **26.9%**, 0 missed | **29.3%**, 0 missed | **34.7%**, 0 missed | **5.5%**, 0 missed |
+| pytest-testmon | 30.9%, 0 missed¹ | 40.9%, 3 missed¹ | 72.3%, 0 missed¹ | 12.3%, 0 missed¹ |
+| pytest-picked | 4.6%, 86 missed | 8.2%, 25 missed | 7.0%, 39 missed | 0.0%, 58 missed |
+| pytest-impacted | 67.2%, 2 missed | 86.4%, 1 missed | 66.2%, 0 missed | 48.4%, 0 missed |
+| pytest-incremental | 75.6%, 0 missed | 89.9%, 8 missed | 83.0%, 0 missed | 48.2%, 0 missed |
+
+¹ testmon could not run on jinja (an internal error while saving its data), which
+leaves 9, 23, 3 and 4 changes out of its counts. Details in the
+[fourth round](docs/validation.md#fourth-round-against-the-most-used-plugins).
+
 **Day to day, with a map that keeps itself up to date.** Following the last 20
 commits of each held-out project the way a developer works, with the map updated by
 every run and never rebuilt, and two bugs put on each commit that changed source

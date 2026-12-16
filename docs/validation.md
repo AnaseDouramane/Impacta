@@ -244,6 +244,79 @@ counts for Impacta only.
 Reports: [replay](https://github.com/AnaseDouramane/Impacta/blob/main/bench/results-replay-2/REPORT.md),
 [chain](https://github.com/AnaseDouramane/Impacta/blob/main/bench/results-chain/REPORT.md).
 
+## Fourth round: against the most used plugins
+
+The three pytest plugins for test selection that people download most are
+pytest-testmon (about 8.8 million downloads a month), pytest-picked (1.3 million) and
+pytest-incremental (226 thousand, last released four years ago); just behind it,
+pytest-impacted (150 thousand, actively developed) follows imports the same way with
+a newer graph, so it is here too. All five ran on the same changes of the held-out
+projects: the second round's source bugs, real fixes undone, test-code edits and
+older data, scored against the ground truth already measured, and a new day-to-day
+chain with each tool keeping its own data up to date.
+
+#### Bugs in source code and real fixes undone
+
+152 changes on 7 projects.
+
+
+| Tool | Caught | Miss rate (95%) | Tests run (mean) | Tests run (median) | Test time (mean) | Could not run |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| Impacta | 152/152 | 0.0% to 2.5% | 26.9% | 11.8% | 29.4% | 0 |
+| pytest-testmon | 143/143 | 0.0% to 2.6% | 30.9% | 16.8% | 34.2% | 9 |
+| pytest-picked | 66/152 | 48.6% to 64.2% | 4.6% | 0.0% | 3.6% | 0 |
+| pytest-impacted | 150/152 | 0.4% to 4.7% | 67.2% | 97.6% | 63.0% | 0 |
+| pytest-incremental | 152/152 | 0.0% to 2.5% | 75.6% | 98.8% | 84.6% | 0 |
+
+#### Edits to test code (fixtures, helpers, conftest)
+
+154 changes on 7 projects.
+
+
+| Tool | Caught | Miss rate (95%) | Tests run (mean) | Tests run (median) | Test time (mean) | Could not run |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| Impacta | 154/154 | 0.0% to 2.4% | 29.3% | 12.2% | 33.6% | 0 |
+| pytest-testmon | 128/131 | 0.8% to 6.5% | 40.9% | 26.1% | 45.7% | 23 |
+| pytest-picked | 129/154 | 11.2% to 22.9% | 8.2% | 5.6% | 6.3% | 0 |
+| pytest-impacted | 153/154 | 0.1% to 3.6% | 86.4% | 98.0% | 86.3% | 0 |
+| pytest-incremental | 146/154 | 2.7% to 9.9% | 89.9% | 97.8% | 94.2% | 0 |
+
+#### Map or tool data 10 commits old
+
+107 changes on 7 projects.
+
+
+| Tool | Caught | Miss rate (95%) | Tests run (mean) | Tests run (median) | Test time (mean) | Could not run |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| Impacta | 107/107 | 0.0% to 3.5% | 34.7% | 19.8% | 36.2% | 0 |
+| pytest-testmon | 104/104 | 0.0% to 3.6% | 72.3% | 94.2% | 70.5% | 3 |
+| pytest-picked | 68/107 | 27.9% to 45.9% | 7.0% | 2.5% | 5.6% | 0 |
+| pytest-impacted | 107/107 | 0.0% to 3.5% | 66.2% | 97.6% | 61.8% | 0 |
+| pytest-incremental | 107/107 | 0.0% to 3.5% | 83.0% | 98.8% | 86.3% | 0 |
+
+#### Day to day: 20 real commits, data updated by every run
+
+58 changes on 6 projects.
+
+
+| Tool | Caught | Miss rate (95%) | Tests run (mean) | Tests run (median) | Test time (mean) | Could not run |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| Impacta | 58/58 | 0.0% to 6.2% | 5.5% | 0.6% | 7.1% | 0 |
+| pytest-testmon | 54/54 | 0.0% to 6.6% | 12.3% | 1.4% | 15.7% | 4 |
+| pytest-picked | 0/58 | 93.8% to 100.0% | 0.0% | 0.0% | 0.0% | 0 |
+| pytest-impacted | 58/58 | 0.0% to 6.2% | 48.4% | 16.8% | 47.5% | 0 |
+| pytest-incremental | 58/58 | 0.0% to 6.2% | 48.2% | 19.9% | 59.2% | 0 |
+
+Every tool that catches every bug runs more of the suite than Impacta, in every
+scenario: testmon comes closest on fresh data (31% of the tests against 27%) and
+falls back to most of the suite when its data is older (72%), while the import-graph
+tools run half the suite or more. pytest-picked runs little because it only
+runs test files that changed, and misses most bugs in source code for the same
+reason. testmon could not run on jinja at all.
+
+How each tool was run, and what each miss is:
+[the report](https://github.com/AnaseDouramane/Impacta/blob/main/bench/results-compare/REPORT.md).
+
 ## A correction found on the way
 
 Building the real-fix replay exposed a bug in the ground truth. pytest stops the

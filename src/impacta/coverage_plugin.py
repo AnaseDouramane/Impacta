@@ -143,11 +143,52 @@ def pytest_collection_modifyitems(
         return
     keep: list[pytest.Item] = []
     drop: list[pytest.Item] = []
-    for item in items:
-        (keep if selected(project_nodeid(item.nodeid), wanted) else drop).append(item)
+    ids = [project_nodeid(item.nodeid) for item in items]
+    for item, nodeid in zip(items, ids, strict=True):
+        (keep if selected(nodeid, wanted) else drop).append(item)
+    _missing[:] = missing(wanted, ids)
     if drop:
         config.hook.pytest_deselected(items=drop)
         items[:] = keep
+
+
+_missing: list[str] = []
+
+
+def missing(wanted: set[str], collected: list[str]) -> list[str]:
+    """Selected tests, named by id, that pytest collected no test for.
+
+    Their file was collected, so the test is gone: renamed, deleted, or, if
+    nobody meant it, made to disappear by a change (a generated test whose
+    name the change altered). The full suite would not show that as a
+    failure either, so it is said out loud.
+    """
+    files = {nodeid.split("::", 1)[0] for nodeid in collected}
+    return sorted(
+        nodeid
+        for nodeid in wanted
+        if "::" in nodeid
+        and nodeid.split("::", 1)[0] in files
+        and not any(selected(item, {nodeid}) for item in collected)
+    )
+
+
+def report_missing(terminal: object, gone: list[str]) -> None:
+    """One line about selected tests that no longer exist, and a few of their ids."""
+    if not gone:
+        return
+    shown = ", ".join(gone[:5]) + (f" and {len(gone) - 5} more" if len(gone) > 5 else "")
+    line = (
+        f"impacta: {len(gone)} selected test(s) no longer exist: {shown}. If no one "
+        "renamed or deleted them, a change made them disappear."
+    )
+    writer = getattr(terminal, "write_line", None)
+    if writer is not None:
+        writer(line, yellow=True)
+
+
+def pytest_terminal_summary(terminalreporter: object) -> None:
+    report_missing(terminalreporter, _missing)
 
 
 def pytest_collectreport(report: pytest.CollectReport) -> None:
