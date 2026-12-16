@@ -23,6 +23,7 @@ import contextlib
 import dataclasses
 import json
 import os
+import sys
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import TYPE_CHECKING
@@ -125,9 +126,15 @@ def pytest_load_initial_conftests(
 
 
 def _is_worker() -> bool:
-    return bool(os.environ.get("PYTEST_XDIST_WORKER")) and os.environ.get(ENV_MAIN_PID) == str(
-        os.getppid()
-    )
+    """Whether this process is a pytest-xdist worker of an ``--impacta`` run.
+
+    execnet starts workers with ``python -c`` as children of the main process
+    (on Windows through a launcher, so the parent pid alone is not enough). A
+    test that runs pytest itself inherits the variables but runs ``-m pytest``.
+    """
+    if not os.environ.get("PYTEST_XDIST_WORKER") or not os.environ.get(ENV_MAIN_PID):
+        return False
+    return os.environ[ENV_MAIN_PID] == str(os.getppid()) or sys.argv[:1] == ["-c"]
 
 
 def _begin(early_config: pytest.Config) -> _Session:

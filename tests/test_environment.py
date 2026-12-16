@@ -55,7 +55,7 @@ def test_meta_roundtrip() -> None:
 
 def test_names_and_project(tmp_path: Path) -> None:
     assert canonical_name("Typing_Extensions") == "typing-extensions"
-    (tmp_path / "pyproject.toml").write_text('[project]\nname = "demo"\n')
+    (tmp_path / "pyproject.toml").write_text('[project]\nname = "demo"\n', encoding="utf-8")
     assert project_name(tmp_path) == "demo"
     assert project_name(tmp_path / "missing") is None
 
@@ -75,7 +75,9 @@ def test_selection_runs_everything_when_the_environment_changed(
 def test_the_check_can_be_turned_off(git_repo: GitRepo, monkeypatch: pytest.MonkeyPatch) -> None:
     repo = sample_repo_with_map(git_repo)
     pyproject = repo.root / "pyproject.toml"
-    pyproject.write_text(pyproject.read_text() + "\n[tool.impacta]\ncheck-environment = false\n")
+    pyproject.write_text(
+        pyproject.read_text(encoding="utf-8") + "\n[tool.impacta]\ncheck-environment = false\n"
+    )
     repo.commit("no environment check")
     config = load_config(repo.root)
     with CoverageMap.open(config) as store:
