@@ -18,7 +18,7 @@ from impacta.git import changed_lines
 
 def _write(root: Path, name: str, text: str) -> None:
     (root / name).parent.mkdir(parents=True, exist_ok=True)
-    (root / name).write_text(text)
+    (root / name).write_text(text, encoding="utf-8")
 
 
 def test_scan_without_git_skips_tool_and_environment_directories(tmp_path: Path) -> None:

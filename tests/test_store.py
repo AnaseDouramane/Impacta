@@ -74,7 +74,9 @@ def sample_snapshot(tmp_path_factory: pytest.TempPathFactory) -> tuple[Path, Cov
 
 def test_results_are_stored_for_every_test(tmp_path: Path) -> None:
     project = copy_sample_project(tmp_path / "sample_project")
-    (project / "tests/test_nothing.py").write_text("def test_nothing() -> None:\n    pass\n")
+    (project / "tests/test_nothing.py").write_text(
+        "def test_nothing() -> None:\n    pass\n", encoding="utf-8"
+    )
     run = run_with_coverage(load_config(project))
     with CoverageMap(tmp_path / "map.sqlite") as store:
         stats = store.replace_all(read_coverage_data(run.data_file, project), project, run.results)
@@ -190,7 +192,7 @@ def test_tests_that_did_not_run_are_renumbered_through_the_diff(tmp_path: Path) 
     with CoverageMap(tmp_path / "map.sqlite") as store:
         _build(project, store)
         money = project / "src/shop/money.py"
-        money.write_text("# moved down one line\n" + money.read_text())
+        money.write_text("# moved down one line\n" + money.read_text(encoding="utf-8"))
         _partial(project, store, ["tests/test_money.py"])
         # test_checkout did not run again: its line 6 is line 7 now, like test_money's.
         assert set(store.tests_covering("src/shop/money.py", {7})) == {
@@ -199,7 +201,7 @@ def test_tests_that_did_not_run_are_renumbered_through_the_diff(tmp_path: Path) 
         }
         assert store.tests_covering("src/shop/money.py", {6}) == {}
         assert store.file_hashes()["src/shop/money.py"] == file_sha(money)
-        assert store.baseline_text("src/shop/money.py") == money.read_text()
+        assert store.baseline_text("src/shop/money.py") == money.read_bytes().decode()
 
 
 def test_lines_that_changed_leave_the_tests_that_did_not_run(tmp_path: Path) -> None:
@@ -207,9 +209,9 @@ def test_lines_that_changed_leave_the_tests_that_did_not_run(tmp_path: Path) -> 
     with CoverageMap(tmp_path / "map.sqlite") as store:
         _build(project, store)
         money = project / "src/shop/money.py"
-        lines = money.read_text().splitlines(keepends=True)
+        lines = money.read_text(encoding="utf-8").splitlines(keepends=True)
         lines[5] = '    return f"EUR {cents / 100:.2f}"\n'
-        money.write_text("".join(lines))
+        money.write_text("".join(lines), encoding="utf-8")
         _partial(project, store, ["tests/test_money.py"])
         # The changed line keeps only the test that ran it again; the caller owes
         # test_checkout a run (see impacta.recording).
@@ -224,7 +226,8 @@ def test_new_tests_are_added_by_partial_runs(tmp_path: Path) -> None:
         _build(project, store)
         (project / "tests/test_extra.py").write_text(
             "from shop.money import to_cents\n\n\ndef test_extra() -> None:\n"
-            "    assert to_cents(1) == 100\n"
+            "    assert to_cents(1) == 100\n",
+            encoding="utf-8",
         )
         _partial(project, store, ["tests/test_extra.py"])
         assert "tests/test_extra.py::test_extra" in store.tests_covering("src/shop/money.py", {2})
@@ -262,9 +265,8 @@ def test_manifest_keeps_text_once_per_content(tmp_path: Path) -> None:
         assert not any(path.startswith(".impacta") for path in manifest)
         blobs = store.connection.execute("SELECT COUNT(*) FROM blob").fetchone()[0]
         assert blobs == len({state.sha for state in manifest.values()})
-        assert (
-            store.baseline_text("src/shop/money.py") == (project / "src/shop/money.py").read_text()
-        )
+        money = project / "src/shop/money.py"
+        assert store.baseline_text("src/shop/money.py") == money.read_bytes().decode()
         assert store.baseline_text("nope.py") is None
 
 

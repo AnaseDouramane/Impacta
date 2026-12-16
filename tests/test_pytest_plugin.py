@@ -50,7 +50,7 @@ def test_failing_selected_test_fails_the_run(repo: GitRepo) -> None:
 
 def test_full_suite_when_dependencies_change(repo: GitRepo) -> None:
     pyproject = repo.root / "pyproject.toml"
-    pyproject.write_text(pyproject.read_text().replace(">=3.11", ">=3.11,<4"))
+    pyproject.write_text(pyproject.read_text(encoding="utf-8").replace(">=3.11", ">=3.11,<4"))
     result = _pytest(repo, "--impacta")
     assert "impacta: running the full suite" in result.stdout
     assert "11 passed" in result.stdout
@@ -89,9 +89,9 @@ def _run(root: Path, *args: str) -> subprocess.CompletedProcess[str]:
 
 
 def _edit(path: Path, old: str, new: str) -> None:
-    text = path.read_text()
+    text = path.read_text(encoding="utf-8")
     assert old in text
-    path.write_text(text.replace(old, new))
+    path.write_text(text.replace(old, new), encoding="utf-8")
 
 
 def test_first_run_records_the_map_and_the_next_runs_nothing(plain: Path) -> None:
@@ -146,7 +146,8 @@ def test_new_and_deleted_tests(plain: Path) -> None:
     new.write_text(
         "from shop.money import format_price\n\n\n"
         "def test_zero() -> None:\n    assert format_price(0) == '€0.00'\n\n\n"
-        "def test_one() -> None:\n    assert format_price(100) == '€1.00'\n"
+        "def test_one() -> None:\n    assert format_price(100) == '€1.00'\n",
+        encoding="utf-8",
     )
     assert "2 passed, 11 deselected" in _run(plain, "--impacta").stdout
     _edit(new, "def test_one() -> None:\n    assert format_price(100) == '€1.00'\n", "")

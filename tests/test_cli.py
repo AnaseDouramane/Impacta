@@ -114,7 +114,7 @@ def test_map_status_without_map(sample_project: Path) -> None:
 def test_map_status_human_output(sample_project: Path) -> None:
     runner.invoke(app, ["map", "build", "--project", str(sample_project)])
     money = sample_project / "src/shop/money.py"
-    money.write_text(money.read_text() + "\n")
+    money.write_text(money.read_text(encoding="utf-8") + "\n")
     result = runner.invoke(app, ["map", "status", "--project", str(sample_project)])
     assert "Changed since the map was built (1): src/shop/money.py" in result.output
 
