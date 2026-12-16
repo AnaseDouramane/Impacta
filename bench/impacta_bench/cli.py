@@ -65,6 +65,17 @@ def build_parser() -> argparse.ArgumentParser:
     replay.add_argument("--repo", action="append", help="Only these repositories (repeatable).")
     replay.add_argument("--out", type=Path, required=True, help="Where to write the scores.")
 
+    compare = commands.add_parser(
+        "compare", help="Score every tool on the changes earlier held-out rounds measured."
+    )
+    compare.add_argument(
+        "sources",
+        nargs="+",
+        help="SCENARIO=DIR pairs, e.g. source=bench/results-heldout-2.",
+    )
+    compare.add_argument("--repo", action="append", help="Only these repositories (repeatable).")
+    compare.add_argument("--out", type=Path, required=True, help="Where to write the scores.")
+
     chain = commands.add_parser(
         "chain", help="Follow real history with a map updated by every run, never rebuilt."
     )
@@ -129,6 +140,28 @@ def main(argv: Sequence[str] | None = None) -> int:
             caught = sum(r.caught_now for r in rows)
             same = sum(r.same_selection for r in rows)
             print(f"[{name}] {caught}/{len(rows)} caught, {same} identical selections")
+        return 0
+    if args.command == "compare":
+        from impacta_bench.compare import compare as compare_tools
+        from impacta_bench.env import prepare
+        from impacta_bench.manifest import load_manifest
+        from impacta_bench.replay import records
+
+        named = {spec.name: spec for spec in load_manifest()}
+        args.out.mkdir(parents=True, exist_ok=True)
+        for pair in args.sources:
+            scenario, _, directory = pair.partition("=")
+            for source in sorted(Path(directory).glob("*.jsonl")):
+                name = source.stem
+                if name not in named or (args.repo and name not in args.repo):
+                    continue
+                count = compare_tools(
+                    prepare(named[name], args.work_dir),
+                    list(records(source)),
+                    scenario,
+                    args.out / f"{scenario}-{name}.jsonl",
+                )
+                print(f"[{name}] {scenario}: {count} scored")
         return 0
     if args.command == "chain":
         from impacta_bench.chain import run_chain

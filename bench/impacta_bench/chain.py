@@ -38,7 +38,17 @@ from impacta_bench.runner import (
     run_suite,
 )
 from impacta_bench.sampling import SampledCommit, _in_paths
-from impacta_bench.tools import ToolBuild, _pytest, build_testmon, select_with_testmon
+from impacta_bench.tools import (
+    ToolBuild,
+    _pytest,
+    build_incremental,
+    build_testmon,
+    select_with_impacted,
+    select_with_incremental,
+    select_with_picked,
+    select_with_testmon,
+    update_incremental,
+)
 
 
 def _history(env: RepoEnv, steps: int) -> list[SampledCommit]:
@@ -151,7 +161,7 @@ def _update(env: RepoEnv) -> dict[str, Any]:
 
 def _testmon_update(env: RepoEnv) -> dict[str, Any]:
     started = time.perf_counter()
-    result = _pytest(env, ["--testmon", *DISABLE_TOOLS[2:]], timeout=env.spec.timeout * 3)
+    result = _pytest(env, ["--testmon"], timeout=env.spec.timeout * 3)
     seconds = time.perf_counter() - started
     if result is None:
         return {"ok": False, "seconds": round(seconds, 3)}
@@ -236,11 +246,13 @@ def run_chain(
     checkout(env.root, history[0].parent)
     emit({"type": "start", "commit": history[0].parent, "map": _record_full(env)})
     testmon = build_testmon(env)
+    incremental = build_incremental(env)
     log(f"[{spec.name}] chain of {len(history)} commits from {history[0].parent[:10]}")
     for step, commit in enumerate(history, 1):
         checkout(env.root, commit.sha)
         update = _update(env)
         tm = _testmon_update(env) if testmon.ok else {"ok": False}
+        inc = update_incremental(env) if incremental.ok else ToolBuild(False, 0.0)
         emit(
             {
                 "type": "update",
@@ -249,6 +261,7 @@ def run_chain(
                 "subject": commit.subject,
                 "impacta": update,
                 "testmon": tm,
+                "incremental": {"ok": inc.ok, "seconds": round(inc.seconds, 3)},
             }
         )
         if not commit.source_files or mutants <= 0:
@@ -264,7 +277,12 @@ def run_chain(
                 emit({"type": "mutant", "step": step, "mutant": mutant.id, "status": truth.status})
                 continue
             impacta = _impacta_now(env, truth)
-            tool = select_with_testmon(env, ToolBuild(testmon.ok, 0.0), truth)
+            others = {
+                "testmon": select_with_testmon(env, ToolBuild(testmon.ok, 0.0), truth),
+                "picked": select_with_picked(env, None, truth),
+                "impacted": select_with_impacted(env, None, truth),
+                "incremental": select_with_incremental(env, ToolBuild(incremental.ok, 0.0), truth),
+            }
             emit(
                 {
                     "type": "mutant",
@@ -274,7 +292,7 @@ def run_chain(
                     "status": truth.status,
                     "killers": sorted(truth.killers),
                     "impacta": _brief(impacta),
-                    "testmon": _brief(tool),
+                    **{name: _brief(outcome) for name, outcome in others.items()},
                 }
             )
         checkout(env.root, commit.sha)

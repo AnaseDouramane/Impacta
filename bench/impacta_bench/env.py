@@ -16,9 +16,23 @@ from impacta_bench.manifest import RepoSpec
 IMPACTA_ROOT = Path(__file__).resolve().parents[2]
 # Other selection tools, compared on the same mutants (see tools.py). Pinned so
 # results can be reproduced; installed in every repository's environment.
-TOOL_PACKAGES = ("pytest-testmon==2.4.2", "pytest-picked==0.5.1")
+TOOL_PACKAGES = (
+    "pytest-testmon==2.4.2",
+    "pytest-picked==0.5.1",
+    "pytest-impacted==0.47.3",
+    "pytest-incremental==0.6.0",
+)
 # Keeps those tools out of every other pytest run, so the ground truth does not change.
-DISABLE_TOOLS = ("-p", "no:testmon", "-p", "no:picked")
+DISABLE_TOOLS = (
+    "-p",
+    "no:testmon",
+    "-p",
+    "no:picked",
+    "-p",
+    "no:impacted",
+    "-p",
+    "no:pytest_incremental",
+)
 
 
 class BenchError(RuntimeError):

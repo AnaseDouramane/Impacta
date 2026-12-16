@@ -24,6 +24,8 @@ def test_run_repo_records_and_resumes(tiny_env: RepoEnv, tmp_path: Path) -> None
         "run-all",
         "testmon",
         "picked",
+        "impacted",
+        "incremental",
     }
     assert first["map"]["tests"] == 3
     assert first["testmon"]["ok"]
