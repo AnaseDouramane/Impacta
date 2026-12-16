@@ -198,13 +198,17 @@ def missing(wanted: set[str], collected: list[str]) -> list[str]:
     name the change altered). The full suite would not show that as a
     failure either, so it is said out loud.
     """
-    files = {nodeid.split("::", 1)[0] for nodeid in collected}
+    present = set(collected)
+    by_file: dict[str, list[str]] = {}
+    for item in collected:
+        by_file.setdefault(item.split("::", 1)[0], []).append(item)
     return sorted(
         nodeid
         for nodeid in wanted
         if "::" in nodeid
-        and nodeid.split("::", 1)[0] in files
-        and not any(selected(item, {nodeid}) for item in collected)
+        and nodeid not in present
+        and nodeid.split("::", 1)[0] in by_file
+        and not any(selected(item, {nodeid}) for item in by_file[nodeid.split("::", 1)[0]])
     )
 
 
