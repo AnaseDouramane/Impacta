@@ -40,7 +40,8 @@ def test_fixture_named_by_a_test_file(git_repo: GitRepo) -> None:
     repo.commit("prices fixture")
     repo.write("tests/data/prices.csv", "mug,11\n")
     selection = select(load_config(repo.root), base="HEAD")
-    assert selection.explain("tests/test_prices.py") == ("reads tests/data/prices.csv",)
+    # The test is new to the map too; both reasons go to the file.
+    assert "reads tests/data/prices.csv" in selection.explain("tests/test_prices.py")
 
 
 def test_unreferenced_changes_are_untraced(git_repo: GitRepo) -> None:
@@ -78,3 +79,29 @@ def test_a_test_root_is_found_by_its_name_without_the_test_prefix(tmp_path: Path
     found = find_references(tmp_path, [changed], candidates, ["tests"])
     # index.rst is in every root: the folder decides, not the common file name.
     assert found == {changed: ["tests/test_latex.py"]}
+
+
+def test_a_data_file_selects_the_case_named_after_it() -> None:
+    """pylint: test_functional[match_class_pattern] reads match_class_pattern.txt."""
+    from impacta.engine import _tests_for_data_file
+
+    known = [
+        "tests/test_functional.py::test_functional[match_class_pattern]",
+        "tests/test_functional.py::test_functional[match_pattern]",
+        "tests/test_functional.py::test_functional[other-match_class_pattern_2]",
+        "tests/test_functional.py::test_all_files_have_output",
+        "tests/test_functional.py::test_minimal[1]",
+    ]
+    chosen = _tests_for_data_file(
+        "tests/test_functional.py", "tests/functional/m/match_class_pattern.txt", known
+    )
+    assert chosen == [
+        "tests/test_functional.py::test_functional[match_class_pattern]",
+        # Tests with no case of that name may read every file: they run whole.
+        "tests/test_functional.py::test_all_files_have_output",
+        "tests/test_functional.py::test_minimal",
+    ]
+    # Without the map's tests, the whole file.
+    assert _tests_for_data_file("tests/test_functional.py", "x/match.txt", []) == [
+        "tests/test_functional.py"
+    ]

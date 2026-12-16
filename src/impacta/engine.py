@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import re
 from collections.abc import Callable, Collection
 from dataclasses import dataclass, field
 from fnmatch import fnmatch
@@ -427,10 +428,15 @@ def _trace_references(selection: EngineSelection, analysis: Analysis) -> None:
     )
     selected = {test.path: list(test.reasons) for test in selection.tests}
     test_files = {str(path) for path in language.test_files(config.root, config.test_paths)}
+    known = _known_tests(config)
     for changed, files in selection.references.items():
+        if _under_any(changed, config.test_paths) and any(file in test_files for file in files):
+            # Test data the tests themselves name: they are the ones that read it.
+            files = [file for file in files if file in test_files]
         for file in files:
             if file in test_files:
-                selected.setdefault(file, []).append(f"reads {changed}")
+                for nodeid in _tests_for_data_file(file, changed, known.get(file, [])):
+                    selected.setdefault(nodeid, []).append(f"reads {changed}")
                 continue
             module = language.module_for_path(file, config)
             if module is None:
@@ -444,8 +450,67 @@ def _trace_references(selection: EngineSelection, analysis: Analysis) -> None:
                 selected.setdefault(nodeid, []).append(f"uses {module}, which reads {changed}")
     selection.tests = [
         SelectedTest(path=nodeid, reasons=tuple(dict.fromkeys(why)))
-        for nodeid, why in sorted(selected.items())
+        for nodeid, why in sorted(_fold_into_wider(selected).items())
     ]
+
+
+def _fold_into_wider(selected: dict[str, list[str]]) -> dict[str, list[str]]:
+    """Fold a test into its file, or a case into its test, when that is selected too."""
+    folded: dict[str, list[str]] = {}
+    for nodeid in sorted(selected, key=len):
+        file = nodeid.split("::", 1)[0]
+        function = nodeid.split("[", 1)[0]
+        wider = next((w for w in (file, function) if w != nodeid and w in folded), None)
+        folded.setdefault(wider or nodeid, []).extend(selected[nodeid])
+    return folded
+
+
+def _under_any(path: str, directories: tuple[str, ...]) -> bool:
+    return any(
+        directory not in ("", ".") and PurePosixPath(path).is_relative_to(directory)
+        for directory in directories
+    )
+
+
+def _known_tests(config: Config) -> dict[str, list[str]]:
+    """The tests the map knows, by test file."""
+    if not config.map_path.is_file():
+        return {}
+    by_file: dict[str, list[str]] = {}
+    with CoverageMap.open(config) as store:
+        for nodeid in store.test_ids():
+            by_file.setdefault(nodeid.split("::", 1)[0], []).append(nodeid)
+    return by_file
+
+
+def _tests_for_data_file(test_file: str, changed: str, known: list[str]) -> list[str]:
+    """The tests of ``test_file`` that can read ``changed``.
+
+    A test parametrized over data files usually names each case after its file
+    (pylint's ``test_functional[match_class_pattern]`` reads
+    ``match_class_pattern.py`` and ``.txt``). Of a test with such a case, only
+    that case runs; every other test of the file runs whole, as does the file
+    when the map knows none of its tests.
+    """
+    stem = PurePosixPath(changed).stem
+    if not known or len(stem) < 3:
+        return [test_file]
+    by_function: dict[str, list[str]] = {}
+    for nodeid in known:
+        by_function.setdefault(nodeid.split("[", 1)[0], []).append(nodeid)
+    chosen: list[str] = []
+    for function, ids in by_function.items():
+        cases = [nodeid for nodeid in ids if _names_case(nodeid, stem)]
+        chosen.extend(cases if cases else [function])
+    return chosen
+
+
+def _names_case(nodeid: str, stem: str) -> bool:
+    """Whether a parametrized id names ``stem`` as one of its parameters."""
+    _, bracket, params = nodeid.partition("[")
+    if not bracket:
+        return False
+    return stem in re.split(r"[\[\]\-/\\.]+", params.rstrip("]"))
 
 
 def _ask_model(
