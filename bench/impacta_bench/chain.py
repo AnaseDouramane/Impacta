@@ -193,12 +193,22 @@ def _drift(env: RepoEnv) -> dict[str, Any]:
     missing = [pair for pair in fresh if pair not in updated]  # fresh knows, updated does not
     lines_missing = sum(len(fresh[p] - updated.get(p, frozenset())) for p in fresh)
     lines_total = sum(len(lines) for lines in fresh.values())
+    examples = [
+        {
+            "test": test,
+            "file": file,
+            "lines": sorted(fresh[(test, file)] - updated.get((test, file), frozenset()))[:20],
+        }
+        for (test, file) in sorted(fresh)
+        if fresh[(test, file)] - updated.get((test, file), frozenset())
+    ][:20]
     return {
         "pairs": len(pairs),
         "identical_pairs": same,
         "pairs_only_fresh": len(missing),
         "lines_only_fresh": lines_missing,
         "lines_fresh": lines_total,
+        "examples": examples,
     }
 
 

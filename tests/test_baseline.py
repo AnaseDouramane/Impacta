@@ -156,6 +156,14 @@ def test_form_feeds_do_not_split_lines() -> None:
     assert change.old_lines == {3}  # as Python numbers it, not str.splitlines
 
 
+def test_lines_end_as_python_ends_them() -> None:
+    old = "a\rb\r\nc = 1\n"
+    new = "a\rb\r\nc = 2\n"
+    change = line_changes("f.py", old, new, old_size=len(old), new_size=len(new))
+    assert change.old_lines == {3}
+    assert line_map(old, new) == {1: 1, 2: 2}
+
+
 def test_many_files_are_diffed_in_one_call() -> None:
     from impacta.baseline import diff_many
 

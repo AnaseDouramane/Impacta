@@ -230,16 +230,21 @@ def decode(data: bytes | None) -> str | None:
         return None
 
 
+_NEWLINE = re.compile(r"\r\n|\r|\n")
+
+
 def _lines(text: str) -> list[str]:
-    """Lines as git and Python count them: split on newlines only.
+    """Lines as Python numbers them: ``\r\n``, ``\r`` and ``\n`` end a line.
 
     ``str.splitlines`` also splits on form feeds and other separators that
-    Python source can hold inside a line, which would shift line numbers.
+    Python source can hold inside a line, which would shift line numbers;
+    splitting on ``\n`` alone would miss a lone ``\r``, which Python (and
+    Jinja, for templates the map measures) counts as a line end.
     """
-    lines = text.split("\n")
+    lines = _NEWLINE.split(text)
     if lines and lines[-1] == "":
         lines.pop()
-    return [line[:-1] if line.endswith("\r") else line for line in lines]
+    return lines
 
 
 def line_changes(
