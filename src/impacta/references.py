@@ -69,7 +69,8 @@ def find_references(
         found = mentioning(path, names) if names else []
         # Every folder counts: code that walks a parent folder (pylint's
         # functional tests) reaches the files of all the folders below it.
-        if folders:
+        # Code that names the file itself is enough.
+        if folders and not found:
             every = [name for folder in folders for name in folder]
             found += [f for f in mentioning(path, every) if f not in found]
         references[path] = found
@@ -84,13 +85,9 @@ def _directory_names(part: str) -> list[str]:
 
     Sphinx's tests name ``tests/roots/test-footnotes`` as ``testroot='footnotes'``.
     """
-    if any(ch in part for ch in "-_.") or any(ch.isdigit() for ch in part):
-        names = [part]
-    elif len(part) >= 10:
-        # A long plain word ("functional") also appears in prose: only as a path.
-        names = [f"'{part}'", f'"{part}"', f"/{part}", f"{part}/"]
-    else:
-        names = []
+    # As a string or a piece of a path: "functional" also appears in prose, and
+    # "_primer" in every import of pylint.testutils._primer.
+    names = [f"'{part}'", f'"{part}"', f"/{part}", f"{part}/"] if _distinctive(part) else []
     for prefix in _ROOT_PREFIXES:
         rest = part.removeprefix(prefix)
         if rest != part and len(rest) >= 3:

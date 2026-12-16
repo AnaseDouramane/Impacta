@@ -105,3 +105,19 @@ def test_a_data_file_selects_the_case_named_after_it() -> None:
     assert _tests_for_data_file("tests/test_functional.py", "x/match.txt", []) == [
         "tests/test_functional.py"
     ]
+
+
+def test_test_data_nothing_names_goes_to_the_tests_beside_it() -> None:
+    from impacta.engine import _nearest_tests
+
+    tests = {
+        "tests/primer/test_comparator.py",
+        "tests/primer/test_primer.py",
+        "tests/test_other.py",
+        "tests/deep/sub/test_x.py",
+    }
+    assert _nearest_tests("tests/primer/cases/one/main.json", tests) == [
+        "tests/primer/test_comparator.py",
+        "tests/primer/test_primer.py",
+    ]
+    assert _nearest_tests("tests/data/x.csv", tests) == ["tests/test_other.py"]
