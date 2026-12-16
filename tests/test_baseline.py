@@ -124,8 +124,15 @@ def test_random_edits_keep_unchanged_lines_unchanged() -> None:
                 new[min(position, len(new) - 1)] = rng.choice(words)
         old_text, new_text = "\n".join(old) + "\n", "\n".join(new) + "\n"
         change = line_changes(
+            "f.txt", old_text, new_text, old_size=len(old_text), new_size=len(new_text)
+        )
+        # Python leaves out blank lines (and comments), which never run.
+        python = line_changes(
             "f.py", old_text, new_text, old_size=len(old_text), new_size=len(new_text)
         )
+        # (an inserted blank line no longer stands in for its old neighbours).
+        assert python.old_lines <= change.old_lines
+        assert all(not new[n - 1] for n in change.new_lines - python.new_lines)
         mapping = line_map(old_text, new_text)
         old_lines, new_lines = old_text.splitlines(), new_text.splitlines()
         for number in range(1, len(old_lines) + 1):
@@ -187,3 +194,40 @@ def test_stat_all_notices_an_edit(tmp_path: Path) -> None:
     before = stat_all(tmp_path)
     _write(tmp_path, "a.py", "x = 100\n")
     assert stat_all(tmp_path) != before
+
+
+def test_python_trivia_is_blank_and_comment_lines_outside_strings() -> None:
+    from impacta.baseline import python_trivia
+
+    source = (
+        "# -*- coding: latin-1 -*-\n"
+        "x = 1\n"
+        "\n"
+        "# a comment\n"
+        's = """\n'
+        "# in a string\n"
+        "\n"
+        '"""\n'
+        "def f():\n"
+        "    # indented\n"
+        "    return x  # trailing\n"
+    )
+    assert python_trivia(source) == {3, 4, 10}
+    assert python_trivia("def f(:\n\n  (\n") is None
+
+
+def test_comment_only_edits_change_no_python_line() -> None:
+    old = "def f():\n    return 1\n"
+    new = "# header\ndef f():\n    # why\n    return 1\n\n# end\n"
+    change = line_changes("m.py", old, new, old_size=len(old), new_size=len(new))
+    assert not change.old_lines and not change.new_lines
+    # The same text is not Python elsewhere: every inserted line counts.
+    other = line_changes("m.txt", old, new, old_size=len(old), new_size=len(new))
+    assert other.new_lines
+
+
+def test_code_turned_into_a_comment_is_a_change() -> None:
+    old = "def f():\n    return 1\n"
+    new = "def f():\n    # return 1\n    return 2\n"
+    change = line_changes("m.py", old, new, old_size=len(old), new_size=len(new))
+    assert change.old_lines == {2}

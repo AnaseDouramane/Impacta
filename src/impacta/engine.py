@@ -541,8 +541,18 @@ def _apply_rules(
     if changes or selection.tests:
         for nodeid in config.always_run:
             selected.setdefault(nodeid, []).append("always run (configured)")
-    # Test code the map answered line by line needs no rule widening it to files.
-    unanswered = [change for change in changes if change.path not in precise_test_code]
+    # Test code the map answered line by line needs no rule widening it to files,
+    # and an edit of comments or blank lines only changes nothing.
+    unchanged = {
+        c.old_path
+        for c in line_changes
+        if c.old_path == c.new_path and not c.old_lines and not c.new_lines
+    }
+    unanswered = [
+        change
+        for change in changes
+        if change.path not in precise_test_code and change.path not in unchanged
+    ]
     scopes = language.scopes(unanswered)
 
     importers, helper_scopes = analysis.helper_dependents(unanswered, line_changes, read_before)
