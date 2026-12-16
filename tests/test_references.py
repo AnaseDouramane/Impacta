@@ -60,3 +60,21 @@ def test_a_fixture_is_found_through_the_directory_tests_name(tmp_path: Path) -> 
     found = find_references(tmp_path, ["tests/hooks-pre/hooks/pre_gen.py"], candidates, ["tests"])
     # "hooks" is too plain a word to count; "hooks-pre" is not.
     assert found == {"tests/hooks-pre/hooks/pre_gen.py": ["tests/test_hooks.py"]}
+
+
+def test_a_test_root_is_found_by_its_name_without_the_test_prefix(tmp_path: Path) -> None:
+    """Sphinx: ``tests/roots/test-footnotes`` is ``testroot='footnotes'``."""
+    root = tmp_path / "tests" / "roots" / "test-footnotes"
+    root.mkdir(parents=True)
+    (root / "index.rst").write_text("Title\n=====\n")
+    (tmp_path / "tests" / "test_latex.py").write_text(
+        "@pytest.mark.sphinx('latex', testroot='footnotes')\ndef test_a(app): ...\n"
+    )
+    (tmp_path / "tests" / "test_html.py").write_text(
+        "def test_b(app):\n    assert (app.outdir / 'index.rst').exists()  # footnotes\n"
+    )
+    candidates = [PurePosixPath("tests/test_latex.py"), PurePosixPath("tests/test_html.py")]
+    changed = "tests/roots/test-footnotes/index.rst"
+    found = find_references(tmp_path, [changed], candidates, ["tests"])
+    # index.rst is in every root: the folder decides, not the common file name.
+    assert found == {changed: ["tests/test_latex.py"]}

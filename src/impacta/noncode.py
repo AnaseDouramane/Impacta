@@ -23,13 +23,17 @@ def classify(path: str, test_paths: Iterable[str] = ("tests",)) -> str:
     suffix = file.suffix.lower()
     if file.parts[0] in {".github", ".gitlab", ".circleci"} or file.name.startswith(".pre-commit"):
         return "ci"
-    if suffix in DOCS_SUFFIXES or file.name in DOCS_NAMES or file.parts[0] == "docs":
+    # Under the tests, a document is test data: Sphinx's tests build folders of them.
+    in_tests = any(_under(file, test_path) for test_path in test_paths)
+    if not in_tests and (
+        suffix in DOCS_SUFFIXES or file.name in DOCS_NAMES or file.parts[0] == "docs"
+    ):
         return "docs"
     if parts & {"migrations", "alembic"}:
         return "migration"
     if suffix == ".py":
         return "script"
-    if any(_under(file, test_path) for test_path in test_paths):
+    if in_tests:
         return "fixture"
     if suffix == ".sql":
         return "sql"

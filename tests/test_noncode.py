@@ -18,6 +18,8 @@ from impacta.noncode import classify, runtime_changes
         ("alembic/versions/abc.py", "migration"),
         ("scripts/release.py", "script"),
         ("tests/fixtures/users.json", "fixture"),
+        ("tests/roots/test-footnotes/index.rst", "fixture"),
+        ("tests/README.md", "fixture"),
         ("db/schema.sql", "sql"),
         ("src/app/templates/email.txt", "template"),
         ("src/app/page.html", "template"),

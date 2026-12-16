@@ -67,6 +67,19 @@ version can change behaviour or configuration.
 
 ### Fixed
 
+- Large suites, found on pytest, Sphinx, SQLAlchemy and pylint:
+  - the map stores each distinct set of lines once: 105 MB instead of 1.15 GB for
+    SQLAlchemy's 29,000 tests, and reading their coverage takes 133 MB of memory
+    instead of running out of it;
+  - an edit to comments or blank lines in a Python file selects nothing (appending a
+    comment to a module selected 15,000 SQLAlchemy tests);
+  - tests a plugin replaces while collecting (SQLAlchemy makes one class per
+    database) are no longer owed a run forever, and settling owed tests takes linear
+    time instead of longer than the suite;
+  - without settings, pytest's `testpaths` and a top-level `test` folder are the test
+    paths, so pytest's documentation examples are not owed a run;
+  - a test that forks (multiprocessing) no longer writes into the run's coverage data;
+  - `impacta select` no longer crashes on test ids with brackets such as `[/a/]`.
 - A test method inherited from a mixin, or from a test class with subclasses, is
   selected in every class pytest runs it in; the mixin's own id named nothing.
 - `impacta run` asked pytest for tests by id, so a test deleted since the map was
