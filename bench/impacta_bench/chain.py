@@ -190,8 +190,9 @@ def _drift(env: RepoEnv) -> dict[str, Any]:
 
         with CoverageMap.open(config) as store:
             rows = store.connection.execute(
-                "SELECT test.nodeid, file.path, coverage.numbits FROM coverage "
-                "JOIN test ON test.id = coverage.test_id JOIN file ON file.id = coverage.file_id"
+                "SELECT test.nodeid, file.path, lines.numbits FROM coverage "
+                "JOIN test ON test.id = coverage.test_id JOIN file ON file.id = coverage.file_id "
+                "JOIN lines ON lines.id = coverage.lines_id"
             )
             return {(str(t), str(f)): frozenset(numbits_to_nums(n)) for t, f, n in rows}
 

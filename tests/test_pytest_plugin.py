@@ -196,3 +196,65 @@ def test_selects_only_alongside_pytest_cov(plain: Path) -> None:
     assert "pytest-cov is measuring" in result.stdout
     assert "2 passed" in result.stdout
     assert "2 passed" in _run(plain, "--impacta").stdout  # the map was left as it was
+
+
+@pytest.mark.skipif(not hasattr(os, "fork"), reason="needs os.fork")
+def test_tests_that_fork_do_not_break_the_map(plain: Path) -> None:
+    (plain / "tests/test_fork.py").write_text(
+        "import multiprocessing\n"
+        "import sqlite3\n\n"
+        "from shop.money import format_price\n\n\n"
+        "def child(path):\n"
+        "    with sqlite3.connect(path) as db:\n"
+        "        db.execute('create table if not exists t (x)')\n"
+        "        db.execute('insert into t values (?)', (format_price(100),))\n\n\n"
+        "def test_child_process(tmp_path):\n"
+        "    path = str(tmp_path / 'child.db')\n"
+        "    context = multiprocessing.get_context('fork')\n"
+        "    for _ in range(3):\n"
+        "        process = context.Process(target=child, args=(path,))\n"
+        "        process.start()\n"
+        "        process.join()\n"
+        "        assert process.exitcode == 0\n"
+        "    assert format_price(100) == '€1.00'\n",
+        encoding="utf-8",
+    )
+    first = _run(plain, "--impacta")
+    assert "12 passed" in first.stdout, first.stdout
+    assert "could not update" not in first.stdout
+    assert "0 selected" in _run(plain, "--impacta").stdout
+
+
+def test_tests_a_plugin_replaces_while_collecting_are_not_owed(plain: Path) -> None:
+    """Like SQLAlchemy, which turns each test class into one class per database."""
+    (plain / "tests/conftest.py").write_text(
+        "import pytest\n\n\n"
+        "def pytest_collection_modifyitems(session, config, items):\n"
+        "    kept = []\n"
+        "    for item in items:\n"
+        "        cls = item.getparent(pytest.Class)\n"
+        "        if cls is None or not cls.name.startswith('TestPerDb'):\n"
+        "            kept.append(item)\n"
+        "            continue\n"
+        "        if cls.name.endswith('_sqlite'):\n"
+        "            continue\n"
+        "        sub = type(cls.name + '_sqlite', (cls.cls,), {})\n"
+        "        setattr(item.module, sub.__name__, sub)\n"
+        "        made = pytest.Class.from_parent(cls.parent, name=sub.__name__, obj=sub)\n"
+        "        kept.extend(\n"
+        "            i for i in made.collect() if i.name == item.name\n"
+        "        )\n"
+        "    items[:] = kept\n",
+        encoding="utf-8",
+    )
+    (plain / "tests/test_per_db.py").write_text(
+        "from shop.money import format_price\n\n\n"
+        "class TestPerDb:\n"
+        "    def test_price(self):\n"
+        "        assert format_price(100) == '€1.00'\n",
+        encoding="utf-8",
+    )
+    first = _run(plain, "--impacta")
+    assert "12 passed" in first.stdout, first.stdout
+    assert "will run again" not in first.stdout, first.stdout
+    assert "0 selected" in _run(plain, "--impacta").stdout
