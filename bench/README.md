@@ -89,6 +89,22 @@ Impacta. `run` leaves them out unless asked with `--set held-out`, and they are 
 with Impacta's code frozen, into their own results directory. The summary records
 the commit of Impacta that produced it. See [the validation page](../docs/validation.md).
 
+### Replay and chain
+
+Two more modes check Impacta as it changes and as it is used day to day:
+
+- **`replay`** scores the current code on the changes an earlier run already
+  measured, reusing their ground truth: it rebuilds each map, applies the change,
+  selects, and compares with what the code of that run selected. A change to
+  Impacta can be checked against hundreds of known bugs in minutes, without running
+  any suite again.
+- **`chain`** follows a project's last commits the way a developer works: the map is
+  recorded once, then at each commit the selected tests run and update it, and it is
+  never rebuilt. After each commit that changed source code, a few bugs are put on its
+  changed lines and checked against the full suite, for Impacta and for testmon, which
+  follows the same history. At the end, a map recorded from scratch is compared with
+  the one updated all along, line by line.
+
 ### Why a selection misses
 
 `analyze` rebuilds the parent's coverage map for each miss and puts it in one of
@@ -146,6 +162,14 @@ The held-out validation, with Impacta's code frozen first:
 uv run python bench/run_benchmark.py --results-dir bench/results-heldout run \
     --set held-out --commits 8 --mutants 3 --multi 1 --fixes 8 --jobs 4
 uv run python bench/run_benchmark.py --results-dir bench/results-heldout report
+```
+
+Replay and chain, as in the [third round](../docs/validation.md#third-round-the-map-that-keeps-itself-up-to-date):
+
+```bash
+uv run python bench/run_benchmark.py replay bench/results-heldout-2 --out bench/results-replay-2
+uv run python bench/run_benchmark.py --results-dir bench/results-chain chain \
+    --set held-out --steps 20 --mutants 2 --seed 1
 ```
 
 To add a repository, append an entry to `manifest.toml` with its URL, a full commit
