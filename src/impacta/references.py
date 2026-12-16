@@ -55,19 +55,23 @@ def find_references(
     references: dict[str, list[str]] = {}
     for path in changed:
         file = PurePosixPath(path)
-        directories = [
-            name
+        # The folders it sits in below the test directories.
+        folders = [
+            names
             for test_root in roots
             if file.is_relative_to(test_root)
-            for part in file.relative_to(test_root).parent.parts
-            for name in _directory_names(part)
+            for part in reversed(file.relative_to(test_root).parent.parts)
+            if (names := _directory_names(part))
         ]
         # A common file name (index.rst, conf.py) says little when its folder
         # can be looked for instead.
-        names = [file.name] if _distinctive(file.stem) or not directories else []
+        names = [file.name] if _distinctive(file.stem) or not folders else []
         found = mentioning(path, names) if names else []
-        if directories:
-            found += [f for f in mentioning(path, directories) if f not in found]
+        # Every folder counts: code that walks a parent folder (pylint's
+        # functional tests) reaches the files of all the folders below it.
+        if folders:
+            every = [name for folder in folders for name in folder]
+            found += [f for f in mentioning(path, every) if f not in found]
         references[path] = found
     return references
 
@@ -80,7 +84,13 @@ def _directory_names(part: str) -> list[str]:
 
     Sphinx's tests name ``tests/roots/test-footnotes`` as ``testroot='footnotes'``.
     """
-    names = [part] if _distinctive(part) else []
+    if any(ch in part for ch in "-_.") or any(ch.isdigit() for ch in part):
+        names = [part]
+    elif len(part) >= 10:
+        # A long plain word ("functional") also appears in prose: only as a path.
+        names = [f"'{part}'", f'"{part}"', f"/{part}", f"{part}/"]
+    else:
+        names = []
     for prefix in _ROOT_PREFIXES:
         rest = part.removeprefix(prefix)
         if rest != part and len(rest) >= 3:
