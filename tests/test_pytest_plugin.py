@@ -258,3 +258,16 @@ def test_tests_a_plugin_replaces_while_collecting_are_not_owed(plain: Path) -> N
     assert "12 passed" in first.stdout, first.stdout
     assert "will run again" not in first.stdout, first.stdout
     assert "0 selected" in _run(plain, "--impacta").stdout
+
+
+def test_editing_comments_selects_nothing(plain: Path) -> None:
+    assert "11 passed" in _run(plain, "--impacta").stdout
+    money = plain / "src/shop/money.py"
+    text = money.read_text(encoding="utf-8")
+    money.write_text(
+        "# Prices.\n"
+        + text.replace("    return round", "    # Round half to even.\n    return round")
+        + "\n\n# The end.\n",
+        encoding="utf-8",
+    )
+    assert "0 selected" in _run(plain, "--impacta").stdout

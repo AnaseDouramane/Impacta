@@ -66,6 +66,8 @@ class PythonLanguage(Language):
     """Python modules, tested with pytest and measured with coverage.py."""
 
     name = "python"
+    # Without pytest's testpaths: the usual test folders, or the whole project.
+    default_test_paths = ("tests", "test")
 
     def source_files(self, root: Path, directories: Iterable[str]) -> list[PurePosixPath]:
         return python_files(root, directories)

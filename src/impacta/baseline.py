@@ -279,9 +279,19 @@ def line_changes(
         return change
     if opcodes is None:
         opcodes = diff_many([(old_text, new_text)])[0]
+    old_trivia = new_trivia = None
+    if path.endswith((".py", ".pyi")):
+        old_trivia, new_trivia = python_trivia(old_text), python_trivia(new_text)
     for tag, i1, i2, j1, j2 in opcodes:
         if tag == "equal":
             continue
+        if (
+            old_trivia is not None
+            and new_trivia is not None
+            and all(n in old_trivia for n in range(i1 + 1, i2 + 1))
+            and all(n in new_trivia for n in range(j1 + 1, j2 + 1))
+        ):
+            continue  # only comments and blank lines: nothing runs differently
         if i2 > i1:
             change.old_lines.update(range(i1 + 1, i2 + 1))
         else:  # pure insertion after old line i1
@@ -419,3 +429,37 @@ def unified_diff(path: str, old_text: str | None, new_text: str | None, context:
     old = (old_text or "").splitlines(keepends=True)
     new = (new_text or "").splitlines(keepends=True)
     return "".join(difflib.unified_diff(old, new, f"a/{path}", f"b/{path}", n=context))
+
+
+# PEP 263: how an encoding declaration on the first two lines looks.
+_CODING = re.compile(r"^[ \t\f]*#.*?coding[:=][ \t]*[-\w.]+")
+
+
+def python_trivia(text: str) -> set[int] | None:
+    """Lines of Python source that are blank or only a comment, None if it does not tokenize.
+
+    A line inside a string that spans lines is not trivia, even when blank or
+    starting with "#": it is part of the string's value. Nor is an encoding
+    declaration, which changes how the file reads.
+    """
+    import io
+    import tokenize
+
+    lines = _lines(text)
+    candidates = {
+        number
+        for number, line in enumerate(lines, start=1)
+        if not line.strip()
+        or (line.lstrip().startswith("#") and not (number <= 2 and _CODING.match(line)))
+    }
+    if not candidates:
+        return candidates
+    try:
+        # newline=None reads "\r" and "\r\n" as line ends, as Python does.
+        for token in tokenize.generate_tokens(io.StringIO(text, newline=None).readline):
+            start, end = token.start[0], token.end[0]
+            if end > start:  # a string (or f-string part) over several lines
+                candidates.difference_update(range(start, end + 1))
+    except (tokenize.TokenError, SyntaxError, IndentationError):
+        return None
+    return candidates

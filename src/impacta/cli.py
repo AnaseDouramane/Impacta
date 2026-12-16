@@ -13,6 +13,7 @@ from typing import Annotated
 
 import typer
 from rich.console import Console
+from rich.markup import escape
 
 from impacta import __version__
 from impacta.baseline import stat_all
@@ -137,7 +138,9 @@ def _resolve_target(target: str, config: Config, dependency_graph: DependencyGra
 
 def _print_report(report: Mapping[str, Sequence[str]]) -> None:
     console = Console(highlight=False)
-    console.print(f"[bold]{report['module']}[/bold]  [dim]{report['path']}[/dim]\n")
+    console.print(
+        f"[bold]{escape(str(report['module']))}[/bold]  [dim]{escape(str(report['path']))}[/dim]\n"
+    )
     sections = [
         ("Imports", "imports"),
         ("Imports for type checking only", "type_checking_imports"),
@@ -151,7 +154,7 @@ def _print_report(report: Mapping[str, Sequence[str]]) -> None:
             continue
         console.print(f"[bold]{title}[/bold] ({len(items)})")
         for item in items:
-            console.print(f"  {item}")
+            console.print(f"  {escape(item)}")
         if not items:
             console.print("  [dim]none[/dim]")
         console.print()
@@ -185,7 +188,7 @@ def map_build(
     try:
         run = language.run_with_coverage(config, runner=python, args=ctx.args)
     except CoverageRunError as exc:
-        console.print(f"[red]Could not run the tests.[/red]\n{exc}")
+        console.print(f"[red]Could not run the tests.[/red]\n{escape(str(exc))}")
         raise typer.Exit(1) from exc
     recorded = finish_run(
         config,
@@ -198,7 +201,7 @@ def map_build(
         complete=language.runs_whole_suite(ctx.args),
     )
     if recorded.action == "kept":
-        console.print(f"[red]The map was not rebuilt: {recorded.detail}.[/red]")
+        console.print(f"[red]The map was not rebuilt: {escape(recorded.detail)}.[/red]")
         raise typer.Exit(1)
     with CoverageMap.open(config) as store:
         stats = store.stats()
@@ -243,7 +246,7 @@ def map_status_command(
         ("Deleted since the map was built", status.missing_files),
     ):
         if items:
-            console.print(f"{title} ({len(items)}): {', '.join(items[:10])}")
+            console.print(f"{title} ({len(items)}): {escape(', '.join(items[:10]))}")
     if status.pending:
         console.print(f"Tests owed a run (failing, or skipped after a change): {status.pending}")
     verdict = "[green]usable[/green]" if status.usable else "[red]rebuild recommended[/red]"
@@ -340,7 +343,7 @@ def _print_selection(selection: EngineSelection) -> None:
     if selection.needs_full_suite:
         console.print("[yellow]Run the full suite:[/yellow]")
         for reason in selection.full_suite_reasons:
-            console.print(f"  {reason}")
+            console.print(f"  {escape(reason)}")
         return
     if not selection.tests:
         console.print("No tests affected.")
@@ -349,11 +352,13 @@ def _print_selection(selection: EngineSelection) -> None:
         flaky = set(selection.flaky_tests)
         for test in selection.tests:
             marker = " [yellow](flaky)[/yellow]" if test.path in flaky else ""
-            console.print(f"  {test.path}{marker}  [dim]{'; '.join(test.reasons)}[/dim]")
+            console.print(
+                f"  {escape(test.path)}{marker}  [dim]{escape('; '.join(test.reasons))}[/dim]"
+            )
     if selection.untraced_changes:
         console.print(
             f"[yellow]Not traced (nothing refers to them): "
-            f"{', '.join(selection.untraced_changes)}[/yellow]"
+            f"{escape(', '.join(selection.untraced_changes))}[/yellow]"
         )
     if selection.llm and "skipped" in selection.llm:
         console.print(f"[dim]Model layer skipped: {selection.llm['skipped']}[/dim]")
@@ -364,7 +369,7 @@ def _print_selection(selection: EngineSelection) -> None:
             f"{' (cached)' if selection.llm.get('cached') else ''}.[/dim]"
         )
     if selection.ignored_files:
-        console.print(f"[dim]Ignored by config: {', '.join(selection.ignored_files)}[/dim]")
+        console.print(f"[dim]Ignored by config: {escape(', '.join(selection.ignored_files))}[/dim]")
     if selection.dropped_by_budget:
         console.print(
             f"[yellow]{len(selection.dropped_by_budget)} lower-risk test(s) left out to fit "
@@ -406,7 +411,7 @@ def run(
     try:
         report = run_selection(config, selection, python=python, pytest_args=ctx.args)
     except CoverageRunError as exc:
-        console.print(f"[red]Could not run the tests.[/red]\n{exc}")
+        console.print(f"[red]Could not run the tests.[/red]\n{escape(str(exc))}")
         raise typer.Exit(2) from exc
     typer.echo(report.output.rstrip())
     raise typer.Exit(report.exit_code)

@@ -26,6 +26,11 @@ def test_defaults_without_pyproject(tmp_path: Path) -> None:
     assert config.test_paths == ("tests",)
 
 
+def test_a_test_folder_is_the_default_test_path(tmp_path: Path) -> None:
+    (tmp_path / "test").mkdir()
+    assert load_config(tmp_path).test_paths == ("test",)
+
+
 def test_flat_layout_defaults_to_the_project_root(tmp_path: Path) -> None:
     _write_pyproject(tmp_path, '[project]\nname = "demo"\n')
     config = load_config(tmp_path)
