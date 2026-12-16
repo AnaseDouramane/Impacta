@@ -192,7 +192,9 @@ def test_tests_that_did_not_run_are_renumbered_through_the_diff(tmp_path: Path) 
     with CoverageMap(tmp_path / "map.sqlite") as store:
         _build(project, store)
         money = project / "src/shop/money.py"
-        money.write_text("# moved down one line\n" + money.read_text(encoding="utf-8"))
+        money.write_text(
+            "# moved down one line\n" + money.read_text(encoding="utf-8"), encoding="utf-8"
+        )
         _partial(project, store, ["tests/test_money.py"])
         # test_checkout did not run again: its line 6 is line 7 now, like test_money's.
         assert set(store.tests_covering("src/shop/money.py", {7})) == {

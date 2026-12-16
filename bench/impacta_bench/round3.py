@@ -118,3 +118,81 @@ def chain_report(chain_dir: Path) -> str:
             f"running {_pct(statistics.mean(testmon_shares)) if testmon_shares else '-'}.",
         ]
     return "\n".join(lines)
+
+
+TOOL_NAMES = {
+    "impacta": "Impacta",
+    "testmon": "pytest-testmon",
+    "picked": "pytest-picked",
+    "impacted": "pytest-impacted",
+    "incremental": "pytest-incremental",
+}
+SCENARIOS = {
+    "source": "Bugs in source code and real fixes undone",
+    "tests": "Edits to test code (fixtures, helpers, conftest)",
+    "stale": "Map or tool data 10 commits old",
+    "chain": "Day to day: 20 real commits, data updated by every run",
+}
+
+
+def _tool_rows(rows: list[dict[str, Any]]) -> list[str]:
+    """One table row per tool over ``rows`` (each with a ``tools`` mapping)."""
+    lines = [
+        "| Tool | Caught | Miss rate (95%) | Tests run (mean) | Tests run (median) | "
+        "Test time (mean) | Could not run |",
+        "| --- | ---: | ---: | ---: | ---: | ---: | ---: |",
+    ]
+    for tool, label in TOOL_NAMES.items():
+        scored = [r["tools"][tool] for r in rows if tool in r["tools"]]
+        usable = [s for s in scored if not s.get("error")]
+        if not usable:
+            lines.append(f"| {label} | - | - | - | - | - | {len(scored)} |")
+            continue
+        caught = sum(bool(s["caught"]) for s in usable)
+        low, high = wilson(len(usable) - caught, len(usable))
+        shares = [s["selected_tests"] / s["total_tests"] for s in usable if s["total_tests"]]
+        times = [
+            s["selected_seconds"] / s["total_seconds"] for s in usable if s.get("total_seconds")
+        ]
+        lines.append(
+            f"| {label} | {caught}/{len(usable)} | {low:.1%} to {high:.1%} | "
+            f"{_pct(statistics.mean(shares))} | {_pct(statistics.median(shares))} | "
+            f"{_pct(statistics.mean(times)) if times else '-'} | {len(scored) - len(usable)} |"
+        )
+    return lines
+
+
+def compare_rows(directory: Path) -> dict[str, list[dict[str, Any]]]:
+    """Scored changes by scenario, from ``compare`` output."""
+    by_scenario: dict[str, list[dict[str, Any]]] = {}
+    for rows in _rows(directory).values():
+        for row in rows:
+            by_scenario.setdefault(row["scenario"], []).append(row)
+    return by_scenario
+
+
+def chain_rows(directory: Path) -> list[dict[str, Any]]:
+    """The chain's bugs, shaped like ``compare`` rows."""
+    out = []
+    for repo, rows in _rows(directory).items():
+        for row in rows:
+            if row["type"] != "mutant" or row.get("status") != "killed":
+                continue
+            tools = {name: row[name] for name in TOOL_NAMES if name in row}
+            out.append({"repo": repo, "scenario": "chain", "tools": tools})
+    return out
+
+
+def five_tool_report(compare_dir: Path, chain_dir: Path) -> str:
+    """Every scenario, every tool."""
+    sections = []
+    scenarios = compare_rows(compare_dir)
+    scenarios["chain"] = chain_rows(chain_dir)
+    for key, title in SCENARIOS.items():
+        rows = scenarios.get(key, [])
+        if not rows:
+            continue
+        repos = len({r["repo"] for r in rows})
+        sections.append(f"### {title}\n\n{len(rows)} changes on {repos} projects.\n")
+        sections.append("\n".join(_tool_rows(rows)))
+    return "\n\n".join(sections)

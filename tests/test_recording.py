@@ -109,7 +109,9 @@ def test_build_then_advance_owes_what_did_not_run(tmp_path: Path) -> None:
     )
     assert built.action == "built"
     money = project / "src/shop/money.py"
-    money.write_text(money.read_text(encoding="utf-8").replace('f"€{cents', 'f"EUR {cents'))
+    money.write_text(
+        money.read_text(encoding="utf-8").replace('f"€{cents', 'f"EUR {cents'), encoding="utf-8"
+    )
     selection = select(config)
     assert sorted(selection.nodeids) == [
         "tests/test_checkout.py::test_receipt",
@@ -145,11 +147,12 @@ def test_a_file_edited_during_the_run_keeps_the_map(tmp_path: Path) -> None:
     results, snapshot, collection = _run(project, [])
     finish_run(config, start, results, snapshot, collection=collection, whole_suite=True)  # type: ignore[arg-type]
     money = project / "src/shop/money.py"
-    money.write_text(money.read_text(encoding="utf-8") + "\n# one\n")
+    money.write_text(money.read_text(encoding="utf-8") + "\n# one\n", encoding="utf-8")
     selection = select(config)
     start = start_run(config, selection)
     results, snapshot, collection = _run(project, selection.nodeids or ["tests/test_money.py"])
-    money.write_text(money.read_text(encoding="utf-8") + "# two\n")  # saved while the tests ran
+    # Saved while the tests ran.
+    money.write_text(money.read_text(encoding="utf-8") + "# two\n", encoding="utf-8")
     kept = finish_run(
         config,
         start,
