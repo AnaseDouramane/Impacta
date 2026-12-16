@@ -95,19 +95,33 @@ On fresh maps and source changes the two run a similar share of the suite; Impac
 is clearly ahead on test code and when the map is older, where testmon reruns most
 of the suite.
 
+
+### Day to day, over real history
+
+Both tools keep their data up to date as you work, so the fairest comparison
+follows real history with neither ever rebuilding: the last 20 commits of each
+held-out project, two bugs put on each commit that changed source code
+([chain benchmark](validation.md#third-round-the-map-that-keeps-itself-up-to-date)).
+On the 54 bugs testmon could run on, both caught all of them; Impacta ran 5.3% of
+the tests on average (median 0.6%), testmon 12.3% (median 1.4%). The gap was widest
+on yamllint (21% against 62%). On jinja testmon stopped with an internal error on
+template files, where Impacta caught its 4 bugs too.
+
 ## Closest: pytest-testmon
 
 testmon is the mature open-source tool for this in Python, and also builds on
-coverage.py. If all you want is to rerun affected tests while you edit, it is a solid
-choice. Impacta differs in how it handles code that runs at import time (above), and in
-what it adds around the core idea:
+coverage.py. Impacta now works the way it does day to day (`pytest --impacta`, data
+kept up to date by every run, no git needed, failing tests rerun), and differs in how
+it handles code that runs at import time (above), and in what it adds around the core
+idea:
 
 - **Static analysis where coverage cannot see.** Module-level code is followed by the
   names it rebinds; new files and code run for its effect at import go to a static
   import graph instead of guessing. Every fallback says so in the reason.
-- **Comparisons with a git ref.** Selection is "everything that changed since `main`",
-  which is what a pull request needs, with the coverage map's own commit used for line
-  numbers.
+- **Comparisons with a git ref.** Besides every change since the last run, selection
+  can be "everything that changed since `main`", which is what a pull request needs.
+- **Narrowed runs stay safe.** With `-k`, a path or `-x`, selection keeps working
+  within what you asked for, and the affected tests you left out run next time.
 - **Explanations.** Every selected test says why it was picked; `explain_selection`
   says why one was not.
 - **Rules and non-code files.** Dependencies and `conftest.py` changes widen the
