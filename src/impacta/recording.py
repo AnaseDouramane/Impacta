@@ -236,9 +236,12 @@ def still_owed(
     file is gone is settled too.
     """
     left: dict[str, str] = {}
+    exists: dict[str, bool] = {}
     for selected, reason in owed.items():
         file = selected.split("::", 1)[0]
-        if not (root / file).exists():
+        if file not in exists:
+            exists[file] = (root / file).exists()
+        if not exists[file]:
             continue
         if collection is None:
             if not any(covers(selected, nodeid) for nodeid in results):
@@ -249,7 +252,10 @@ def still_owed(
         if status not in ("passed", "partial") or (status == "partial" and not asked):
             left[selected] = reason  # not collected this time, or not all of it
             continue
-        named = [item for item in collection.items if covers(selected, item)]
+        if selected in collection.items:
+            named = [selected]  # a test: nothing else is part of it
+        else:
+            named = [item for item in collection.by_file.get(file, ()) if covers(selected, item)]
         if any(item not in results for item in named):
             left[selected] = reason
     return left

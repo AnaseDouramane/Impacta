@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass, field
+from functools import cached_property
 from pathlib import Path
 
 
@@ -39,6 +40,14 @@ class Collection:
     @property
     def failed_files(self) -> list[str]:
         return sorted(file for file, outcome in self.files.items() if outcome == "failed")
+
+    @cached_property
+    def by_file(self) -> dict[str, list[str]]:
+        """The collected items of each test file."""
+        grouped: dict[str, list[str]] = {}
+        for item in self.items:
+            grouped.setdefault(item.split("::", 1)[0], []).append(item)
+        return grouped
 
 
 @dataclass(frozen=True)
