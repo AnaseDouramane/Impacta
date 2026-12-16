@@ -43,9 +43,16 @@ def build_parser() -> argparse.ArgumentParser:
     )
     run.add_argument(
         "--scope",
-        choices=("source", "tests"),
+        choices=("source", "tests", "data"),
         default="source",
-        help="Where the mutants go: the source (default), or test code outside the tests.",
+        help="Where the mutants go: the source (default), test code outside the tests, "
+        "or data files the tests read.",
+    )
+    run.add_argument(
+        "--tools",
+        choices=("all", "testmon", "none"),
+        default="all",
+        help="Which other tools to compare (fewer saves a full run each on long suites).",
     )
     run.add_argument(
         "--map-age",
@@ -118,6 +125,7 @@ def main(argv: Sequence[str] | None = None) -> int:
             fixes=args.fixes,
             scope=args.scope,
             map_age=args.map_age,
+            compare=args.tools,
         )
         for path in paths:
             print(f"results: {path}")

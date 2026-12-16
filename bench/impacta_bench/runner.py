@@ -172,6 +172,8 @@ def commit_mutants(
     """
     if scope == "tests":
         return list(test_side_mutants(env, commit, count, seed))
+    if scope == "data":
+        return list(data_mutants(env, commit, count, seed))
     checkout(env.root, commit.sha)
     candidates: list[Mutant] = []
     for change in changed_lines(env.root, commit.parent, commit.sha):
@@ -206,6 +208,67 @@ def test_side_mutants(env: RepoEnv, commit: SampledCommit, count: int, seed: int
             lines = outside_tests(source)
             candidates.extend(find_mutants(source, path, lines))
             candidates.extend(find_deletions(source, path, lines))
+    return choose(candidates, count, seed)
+
+
+# Files tests read as data: documents, expected outputs, fixtures, templates.
+DATA_SUFFIXES = frozenset(
+    {
+        ".rst",
+        ".txt",
+        ".md",
+        ".html",
+        ".xml",
+        ".json",
+        ".yaml",
+        ".yml",
+        ".toml",
+        ".ini",
+        ".cfg",
+        ".csv",
+        ".j2",
+        ".jinja",
+        ".tmpl",
+        ".po",
+        ".css",
+        ".js",
+    }
+)
+
+
+def data_mutants(env: RepoEnv, commit: SampledCommit, count: int, seed: int) -> list[Mutant]:
+    """Blank one line of a data file under the test paths: a document, an expected output.
+
+    Coverage cannot see these files: tests read them, they do not run them.
+    """
+    checkout(env.root, commit.sha)
+    candidates: list[Mutant] = []
+    for directory in env.spec.test_paths:
+        for file in sorted((env.root / directory).rglob("*")):
+            relative = file.relative_to(env.root)
+            if file.suffix.lower() not in DATA_SUFFIXES or not file.is_file():
+                continue
+            if any(part.startswith(".") or part == "__pycache__" for part in relative.parts):
+                continue
+            if file.stat().st_size > 200_000:
+                continue
+            try:
+                text = file.read_text(encoding="utf-8")
+            except (OSError, UnicodeDecodeError):
+                continue
+            for number, line in enumerate(text.splitlines(), 1):
+                if line.strip():
+                    candidates.append(
+                        Mutant(
+                            path=relative.as_posix(),
+                            line=number,
+                            start=0,
+                            end=len(line.encode("utf-8")),
+                            operator="blank-line",
+                            original=line,
+                            replacement="",
+                        )
+                    )
     return choose(candidates, count, seed)
 
 

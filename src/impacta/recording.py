@@ -177,8 +177,14 @@ def _not_run_since_build(
     owed = {item: "has not run since the map was built" for item in collection.items}
     language = language_for(config)
     for file in language.test_files(config.root, config.test_paths):
-        if str(file) not in collection.files:
-            owed[str(file)] = "not collected since the map was built"
+        name = str(file)
+        if name in collection.files:
+            continue
+        # pytest looked where the file is and did not collect it (norecursedirs,
+        # python_files, collect_ignore): it is not one of the suite's tests.
+        if any(_within(arg, name) for arg in collection.args):
+            continue
+        owed[name] = "not collected since the map was built"
     return still_owed(owed, results, collection, config.root)
 
 

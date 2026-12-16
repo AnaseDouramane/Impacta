@@ -31,6 +31,9 @@ class RepoSpec:
     # Held out: never looked at while developing Impacta, only measured on, with the
     # code frozen first. Results on these are the honest estimate for unseen projects.
     held_out: bool = False
+    # Large suites (minutes per run), measured on their own: never part of the
+    # development or held-out sets, nor of "all".
+    large: bool = False
 
 
 def load_manifest(path: Path = MANIFEST_PATH) -> list[RepoSpec]:
@@ -51,6 +54,7 @@ def load_manifest(path: Path = MANIFEST_PATH) -> list[RepoSpec]:
                 kind=str(entry.get("kind", "library")),
                 timeout=int(entry.get("timeout", 900)),
                 held_out=bool(entry.get("held-out", False)),
+                large=bool(entry.get("large", False)),
             )
         except KeyError as exc:
             raise ManifestError(f"{path}: repository entry is missing {exc}") from exc
@@ -67,7 +71,7 @@ def load_manifest(path: Path = MANIFEST_PATH) -> list[RepoSpec]:
     return specs
 
 
-SETS = ("development", "held-out", "all")
+SETS = ("development", "held-out", "all", "large")
 
 
 def select_specs(
@@ -81,9 +85,12 @@ def select_specs(
     if which not in SETS:
         raise ManifestError(f"unknown set {which!r}: expected one of {', '.join(SETS)}")
     if not names:
+        if which == "large":
+            return [spec for spec in specs if spec.large]
+        regular = [spec for spec in specs if not spec.large]
         if which == "all":
-            return specs
-        return [spec for spec in specs if spec.held_out == (which == "held-out")]
+            return regular
+        return [spec for spec in regular if spec.held_out == (which == "held-out")]
     unknown = set(names) - {spec.name for spec in specs}
     if unknown:
         raise ManifestError(f"unknown repositories: {', '.join(sorted(unknown))}")

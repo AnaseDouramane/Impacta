@@ -38,7 +38,7 @@ from impacta.git import ChangedFile, FileLineChanges
 from impacta.graph import DependencyGraph
 from impacta.languages import Analysis, ContentPair, Language
 from impacta.results import CoverageRun, CoverageRunError, TestResult
-from impacta.store import CoverageSnapshot
+from impacta.store import CoverageSnapshot, Lines, unpacked
 
 HELPER_SOURCE = Path(__file__).parent / "go_helper" / "main.go"
 GO_MOD = "go.mod"
@@ -260,10 +260,12 @@ class GoLanguage(Language):
             json.dumps(
                 {
                     "by_test": {
-                        t: {f: sorted(lines) for f, lines in files.items()}
+                        t: {f: sorted(unpacked(lines)) for f, lines in files.items()}
                         for t, files in snapshot.by_test.items()
                     },
-                    "import_time": {f: sorted(lines) for f, lines in snapshot.import_time.items()},
+                    "import_time": {
+                        f: sorted(unpacked(lines)) for f, lines in snapshot.import_time.items()
+                    },
                 }
             ),
             encoding="utf-8",
@@ -618,7 +620,11 @@ class _Run:
             lines = file.load_time_lines()
             if lines:
                 import_time.setdefault(path, set()).update(lines)
-        return CoverageSnapshot(by_test=dict(self.by_test), import_time=import_time)
+        by_test: dict[str, dict[str, Lines]] = {
+            nodeid: dict(files.items()) for nodeid, files in self.by_test.items()
+        }
+        loaded: dict[str, Lines] = dict(import_time.items())
+        return CoverageSnapshot(by_test=by_test, import_time=loaded)
 
 
 def _outcome(

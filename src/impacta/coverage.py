@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import os
+import sqlite3
 import subprocess
 import sys
 import threading
@@ -13,6 +14,7 @@ from collections.abc import Mapping, Sequence
 from pathlib import Path
 
 import coverage
+from coverage.numbits import numbits_union
 
 from impacta.config import Config
 from impacta.coverage_plugin import (
@@ -277,29 +279,54 @@ def read_coverage_data(
 
     The setup of a wider-scoped fixture, recorded on its own, goes to every
     test that ``results`` says uses it.
+
+    coverage.py keeps the lines of each file and context as *numbits*, a packed
+    bit set, which is also how the map stores them. They are read straight
+    from its SQLite file and kept packed: unpacking them, or asking
+    coverage.py which contexts ran each line, takes gigabytes of memory on a
+    suite of tens of thousands of tests.
     """
-    data = coverage.CoverageData(basename=str(data_file))
-    data.read()
-    by_test: dict[str, dict[str, set[int]]] = defaultdict(dict)
-    fixtures: dict[str, dict[str, set[int]]] = defaultdict(dict)
-    import_time: dict[str, set[int]] = {}
+    by_test: dict[str, dict[str, bytes]] = defaultdict(dict)
+    fixtures: dict[str, dict[str, bytes]] = defaultdict(dict)
+    import_time: dict[str, bytes] = {}
     root = root.resolve()
-    for measured in data.measured_files():
-        path = Path(measured).resolve()
-        if not path.is_relative_to(root):
-            continue
-        relative = path.relative_to(root).as_posix()
-        for line, contexts in data.contexts_by_lineno(measured).items():
-            for context in contexts:
-                if context.startswith(FIXTURE_CONTEXT):
-                    name = context.removeprefix(FIXTURE_CONTEXT)
-                    fixtures[name].setdefault(relative, set()).add(line)
-                elif context:
-                    by_test[context].setdefault(relative, set()).add(line)
-                else:
-                    import_time.setdefault(relative, set()).add(line)
+    relative_paths: dict[int, str | None] = {}
+    connection = sqlite3.connect(f"file:{data_file}?mode=ro", uri=True)
+    try:
+        for file_id, measured in connection.execute("SELECT id, path FROM file"):
+            path = Path(measured).resolve()
+            relative_paths[int(file_id)] = (
+                path.relative_to(root).as_posix() if path.is_relative_to(root) else None
+            )
+        contexts = {
+            int(context_id): str(name)
+            for context_id, name in connection.execute("SELECT id, context FROM context")
+        }
+        rows = connection.execute("SELECT file_id, context_id, numbits FROM line_bits")
+        for file_id, context_id, numbits in rows:
+            relative = relative_paths.get(int(file_id))
+            if relative is None:
+                continue
+            context = contexts.get(int(context_id), "")
+            bits = bytes(numbits)
+            if context.startswith(FIXTURE_CONTEXT):
+                target = fixtures[context.removeprefix(FIXTURE_CONTEXT)]
+            elif context:
+                target = by_test[context]
+            else:
+                target = import_time
+            earlier = target.get(relative)
+            target[relative] = numbits_union(earlier, bits) if earlier is not None else bits
+    except sqlite3.DatabaseError as exc:
+        raise CoverageRunError(f"cannot read coverage data {data_file}: {exc}") from exc
+    finally:
+        connection.close()
     for nodeid, result in (results or {}).items():
         for name in result.fixtures:
-            for file, lines in fixtures.get(name, {}).items():
-                by_test[nodeid].setdefault(file, set()).update(lines)
-    return CoverageSnapshot(by_test=dict(by_test), import_time=import_time)
+            for file, bits in fixtures.get(name, {}).items():
+                mine = by_test[nodeid].get(file)
+                by_test[nodeid][file] = numbits_union(mine, bits) if mine is not None else bits
+    return CoverageSnapshot(
+        by_test={nodeid: dict(files) for nodeid, files in by_test.items()},
+        import_time=dict(import_time),
+    )
