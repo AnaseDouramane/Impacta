@@ -7,7 +7,7 @@ from dataclasses import dataclass, field
 from fnmatch import fnmatch
 from pathlib import Path, PurePosixPath
 
-from impacta.baseline import Manifest, decode, find_renames, line_changes
+from impacta.baseline import Manifest, decode, diff_many, find_renames, line_changes
 from impacta.baseline import changed_files as manifest_changes
 from impacta.budget import apply_budget
 from impacta.config import Config
@@ -35,7 +35,6 @@ from impacta.selectors import (
     SelectorResult,
     StaticSelector,
 )
-from impacta.status import map_status
 from impacta.store import CoverageMap
 
 
@@ -288,36 +287,39 @@ def _changes(
         for c in since_map
         if c.path not in moved
     ]
-    every = [
-        _line_changes(store, root, old, current, change.path, change.old_path)
-        for change in since_map
-    ]
+    every = _all_line_changes(store, root, old, current, since_map)
     if base is None:
         return since_map, every
     changes = working_tree_changes(root, base)  # a bad ref is the caller's to report
     return _narrow_to_base(store, root, base, changes, every)
 
 
-def _line_changes(
-    store: CoverageMap,
-    root: Path,
-    old: Manifest,
-    new: Manifest,
-    path: str,
-    old_path: str | None = None,
-) -> FileLineChanges:
-    source = old_path or path
-    before, after = old.get(source), new.get(path)
-    old_text = store.baseline_text(source) if before is not None else None
-    new_text = _read_text(root, path) if after is not None else None
-    return line_changes(
-        path,
-        old_text,
-        new_text,
-        old_size=before.size if before is not None else None,
-        new_size=after.size if after is not None else None,
-        old_path=source,
-    )
+def _all_line_changes(
+    store: CoverageMap, root: Path, old: Manifest, new: Manifest, changes: list[ChangedFile]
+) -> list[FileLineChanges]:
+    """The changed lines of every changed file, from one diff of them all."""
+    sides = []
+    for change in changes:
+        source = change.old_path or change.path
+        before, after = old.get(source), new.get(change.path)
+        old_text = store.baseline_text(source) if before is not None else None
+        new_text = _read_text(root, change.path) if after is not None else None
+        sides.append((change, source, before, after, old_text, new_text))
+    both = [i for i, side in enumerate(sides) if side[4] is not None and side[5] is not None]
+    diffs = diff_many([(sides[i][4] or "", sides[i][5] or "") for i in both])
+    opcodes = dict(zip(both, diffs, strict=True))
+    return [
+        line_changes(
+            change.path,
+            old_text,
+            new_text,
+            old_size=before.size if before is not None else None,
+            new_size=after.size if after is not None else None,
+            old_path=source,
+            opcodes=opcodes.get(index),
+        )
+        for index, (change, source, before, after, old_text, new_text) in enumerate(sides)
+    ]
 
 
 def _read_text(root: Path, path: str) -> str | None:
@@ -562,10 +564,11 @@ def _apply_rules(
 
 
 def _open_usable_map(config: Config) -> CoverageMap | None:
+    """The map, when it has tests and the project as it recorded it (see MapStatus.usable)."""
     if not config.map_path.is_file():
         return None
     store = CoverageMap.open(config)
-    if map_status(store, config.root).usable:
+    if not store.is_empty() and store.has_baseline:
         return store
     store.close()
     return None

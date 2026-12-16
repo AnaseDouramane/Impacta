@@ -141,12 +141,30 @@ def test_random_edits_keep_unchanged_lines_unchanged() -> None:
 def test_without_git_difflib_still_keeps_unchanged_lines(monkeypatch: pytest.MonkeyPatch) -> None:
     from impacta import baseline
 
-    monkeypatch.setattr(baseline, "_git_hunks", lambda old, new: None)
+    monkeypatch.setattr(baseline, "_git_hunks", lambda pairs: None)
     old, new = "a\nb\nc\nd\n", "a\nx\nc\nd\ne\n"
     change = line_changes("f.py", old, new, old_size=len(old), new_size=len(new))
     # The insertion after line 4 counts the lines around it, as git -U0 would.
     assert (change.old_lines, change.new_lines) == ({2, 4, 5}, {2, 5})
     assert line_map(old, new) == {1: 1, 3: 3, 4: 4}
+
+
+def test_form_feeds_do_not_split_lines() -> None:
+    old = "a\n\x0c\nb = 1\n"
+    new = "a\n\x0c\nb = 2\n"
+    change = line_changes("f.py", old, new, old_size=len(old), new_size=len(new))
+    assert change.old_lines == {3}  # as Python numbers it, not str.splitlines
+
+
+def test_many_files_are_diffed_in_one_call() -> None:
+    from impacta.baseline import diff_many
+
+    pairs = [("a\nb\n", "a\nc\n"), ("x\n", "x\n"), ("1\n", "1\n2\n")]
+    assert diff_many(pairs) == [
+        [("equal", 0, 1, 0, 1), ("replace", 1, 2, 1, 2)],
+        [("equal", 0, 1, 0, 1)],
+        [("equal", 0, 1, 0, 1), ("insert", 1, 1, 1, 2)],
+    ]
 
 
 def test_unified_diff_reads_like_git() -> None:

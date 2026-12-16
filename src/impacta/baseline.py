@@ -218,8 +218,7 @@ def similarity(old_text: str, new_text: str) -> float:
     old, new = _lines(old_text), _lines(new_text)
     if not old and not new:
         return 1.0
-    same = sum(i2 - i1 for tag, i1, i2, _, _ in _opcodes(old, new) if tag == "equal")
-    return 2 * same / (len(old) + len(new))
+    return difflib.SequenceMatcher(None, old, new, autojunk=False).ratio()
 
 
 def decode(data: bytes | None) -> str | None:
@@ -232,7 +231,15 @@ def decode(data: bytes | None) -> str | None:
 
 
 def _lines(text: str) -> list[str]:
-    return text.splitlines()
+    """Lines as git and Python count them: split on newlines only.
+
+    ``str.splitlines`` also splits on form feeds and other separators that
+    Python source can hold inside a line, which would shift line numbers.
+    """
+    lines = text.split("\n")
+    if lines and lines[-1] == "":
+        lines.pop()
+    return [line[:-1] if line.endswith("\r") else line for line in lines]
 
 
 def line_changes(
@@ -243,6 +250,7 @@ def line_changes(
     old_size: int | None,
     new_size: int | None,
     old_path: str | None = None,
+    opcodes: list[Opcode] | None = None,
 ) -> FileLineChanges:
     """The lines that changed in one file, encoded as ``git diff -U0`` would give them.
 
@@ -264,7 +272,9 @@ def line_changes(
         change.new_lines = _every_line(new_text, new_size)
     if old_size is None or new_size is None or old_text is None or new_text is None:
         return change
-    for tag, i1, i2, j1, j2 in _opcodes(_lines(old_text), _lines(new_text)):
+    if opcodes is None:
+        opcodes = diff_many([(old_text, new_text)])[0]
+    for tag, i1, i2, j1, j2 in opcodes:
         if tag == "equal":
             continue
         if i2 > i1:
@@ -276,7 +286,7 @@ def line_changes(
 
 
 def _every_line(text: str | None, size: int) -> set[int]:
-    count = max(len(text.splitlines()), 1) if text is not None else min(size, 200_000) + 1
+    count = max(len(_lines(text)), 1) if text is not None else min(size, 200_000) + 1
     return set(range(1, count + 1))
 
 
@@ -284,20 +294,34 @@ Opcode = tuple[str, int, int, int, int]
 _HUNK = re.compile(r"^@@ -(\d+)(?:,(\d+))? \+(\d+)(?:,(\d+))? @@")
 
 
-def _opcodes(old: list[str], new: list[str]) -> list[Opcode]:
-    """How ``old`` turns into ``new``, as difflib opcodes (0-based, end exclusive).
+def diff_many(pairs: list[tuple[str, str]]) -> list[list[Opcode]]:
+    """How each old text turns into its new one, as difflib opcodes.
 
     The same diff git would show, when git is installed: its algorithm keeps
     a change where people expect it, which matters for precision (difflib
     sometimes marks a neighbouring line). Selection and renumbering both use
-    this, so they always agree on which lines changed.
+    this, so they always agree on which lines changed. All the pairs go to
+    one ``git diff --no-index`` call, so many files cost one process.
     """
-    if old == new:
-        return [("equal", 0, len(old), 0, len(new))]
-    hunks = _git_hunks(old, new)
-    if hunks is None:
-        matcher = difflib.SequenceMatcher(None, old, new, autojunk=False)
-        return [(str(tag), i1, i2, j1, j2) for tag, i1, i2, j1, j2 in matcher.get_opcodes()]
+    split = [(_lines(old), _lines(new)) for old, new in pairs]
+    result: list[list[Opcode] | None] = [
+        [("equal", 0, len(old), 0, len(new))] if old == new else None for old, new in split
+    ]
+    pending = [index for index, value in enumerate(result) if value is None]
+    hunks = _git_hunks({index: split[index] for index in pending}) if pending else {}
+    for index in pending:
+        old, new = split[index]
+        found = hunks.get(index) if hunks is not None else None
+        result[index] = _from_hunks(found, len(old), len(new)) if found else _difflib(old, new)
+    return [opcodes or [] for opcodes in result]
+
+
+def _difflib(old: list[str], new: list[str]) -> list[Opcode]:
+    matcher = difflib.SequenceMatcher(None, old, new, autojunk=False)
+    return [(str(tag), i1, i2, j1, j2) for tag, i1, i2, j1, j2 in matcher.get_opcodes()]
+
+
+def _from_hunks(hunks: list[tuple[int, int, int, int]], old: int, new: int) -> list[Opcode]:
     opcodes: list[Opcode] = []
     i = j = 0
     for old_start, old_count, new_start, new_count in hunks:
@@ -309,17 +333,22 @@ def _opcodes(old: list[str], new: list[str]) -> list[Opcode]:
         tag = "replace" if old_count and new_count else ("delete" if old_count else "insert")
         opcodes.append((tag, i1, i1 + old_count, j1, j1 + new_count))
         i, j = i1 + old_count, j1 + new_count
-    if i < len(old):
-        opcodes.append(("equal", i, len(old), j, len(new)))
+    if i < old:
+        opcodes.append(("equal", i, old, j, new))
     return opcodes
 
 
-def _git_hunks(old: list[str], new: list[str]) -> list[tuple[int, int, int, int]] | None:
-    """``git diff --no-index -U0`` of two texts; None when git cannot be run."""
+def _git_hunks(
+    pairs: Mapping[int, tuple[list[str], list[str]]],
+) -> dict[int, list[tuple[int, int, int, int]]] | None:
+    """``git diff --no-index -U0`` of each pair, in one call; None when git cannot run."""
     with tempfile.TemporaryDirectory(prefix="impacta-diff-") as tmp:
         before, after = Path(tmp) / "a", Path(tmp) / "b"
-        before.write_text("".join(f"{line}\n" for line in old), encoding="utf-8")
-        after.write_text("".join(f"{line}\n" for line in new), encoding="utf-8")
+        before.mkdir()
+        after.mkdir()
+        for index, (old, new) in pairs.items():
+            (before / str(index)).write_text("".join(f"{x}\n" for x in old), encoding="utf-8")
+            (after / str(index)).write_text("".join(f"{x}\n" for x in new), encoding="utf-8")
         try:
             result = subprocess.run(
                 [
@@ -328,6 +357,7 @@ def _git_hunks(old: list[str], new: list[str]) -> list[tuple[int, int, int, int]
                     "core.quotePath=false",
                     "diff",
                     "--no-index",
+                    "--no-renames",
                     "--no-color",
                     "--no-ext-diff",
                     "--diff-algorithm=myers",
@@ -345,11 +375,18 @@ def _git_hunks(old: list[str], new: list[str]) -> list[tuple[int, int, int, int]
             return None
     if result.returncode not in (0, 1):
         return None
-    hunks = []
+    hunks: dict[int, list[tuple[int, int, int, int]]] = {}
+    current: int | None = None
     for line in result.stdout.splitlines():
+        if line.startswith("+++ "):
+            name = line.rstrip().rsplit("/", 1)[-1]
+            current = int(name) if name.isdigit() else None
+            if current is not None:
+                hunks.setdefault(current, [])
+            continue
         match = _HUNK.match(line)
-        if match:
-            hunks.append(
+        if match and current is not None:
+            hunks[current].append(
                 (
                     int(match[1]),
                     int(match[2] if match[2] is not None else 1),
@@ -360,10 +397,12 @@ def _git_hunks(old: list[str], new: list[str]) -> list[tuple[int, int, int, int]
     return hunks
 
 
-def line_map(old_text: str, new_text: str) -> dict[int, int]:
+def line_map(old_text: str, new_text: str, opcodes: list[Opcode] | None = None) -> dict[int, int]:
     """Where each unchanged line of the old text is in the new one (1-based)."""
     mapping: dict[int, int] = {}
-    for tag, i1, i2, j1, _ in _opcodes(_lines(old_text), _lines(new_text)):
+    if opcodes is None:
+        opcodes = diff_many([(old_text, new_text)])[0]
+    for tag, i1, i2, j1, _ in opcodes:
         if tag == "equal":
             for offset in range(i2 - i1):
                 mapping[i1 + offset + 1] = j1 + offset + 1

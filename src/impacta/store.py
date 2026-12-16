@@ -21,6 +21,7 @@ from impacta.baseline import (
     Manifest,
     content_sha,
     decode,
+    diff_many,
     find_renames,
     line_map,
     scan,
@@ -387,6 +388,7 @@ class CoverageMap:
                 for row in self.connection.execute("SELECT id, nodeid FROM test")
                 if str(row[1]) in ran
             }
+            changed: list[tuple[str, int, str]] = []
             for path, (file_id, sha) in files.items():
                 state = manifest.get(path)
                 if state is not None and state.sha == sha:
@@ -395,9 +397,28 @@ class CoverageMap:
                     self.connection.execute("DELETE FROM file WHERE id = ?", (file_id,))
                     continue
                 new_sha = state.sha if state is not None else file_sha(root / path)
-                if new_sha == sha:
-                    continue
-                self._renumber(path, file_id, root, new_sha, ran_ids, set(snapshot.import_time))
+                if new_sha != sha:
+                    changed.append((path, file_id, new_sha))
+            texts = [
+                (self.baseline_text(path), _text_with_sha(root / path, sha))
+                for path, _, sha in changed
+            ]
+            both = [i for i, (old, new) in enumerate(texts) if old is not None and new]
+            diffs = dict(
+                zip(
+                    both,
+                    diff_many([(texts[i][0] or "", texts[i][1] or "") for i in both]),
+                    strict=True,
+                )
+            )
+            for index, (path, file_id, new_sha) in enumerate(changed):
+                old_text, new_text = texts[index]
+                mapping = (
+                    line_map(old_text, new_text, diffs[index])
+                    if index in diffs and old_text is not None and new_text
+                    else {}
+                )
+                self._renumber(path, file_id, new_sha, mapping, ran_ids, set(snapshot.import_time))
             test_ids = {nodeid: self._upsert_test(nodeid, results.get(nodeid)) for nodeid in ran}
             self.connection.executemany(
                 "DELETE FROM coverage WHERE test_id = ?", ((i,) for i in test_ids.values())
@@ -459,19 +480,12 @@ class CoverageMap:
         self,
         path: str,
         file_id: int,
-        root: Path,
         new_sha: str,
+        mapping: Mapping[int, int],
         keep_tests: set[int],
         keep_import_time: set[str],
     ) -> None:
-        """Carry a changed file's coverage over to its new version, by diff."""
-        old_text = self.baseline_text(path)
-        try:
-            data = (root / path).read_bytes()
-        except OSError:
-            data = None
-        new_text = decode(data) if data is not None and content_sha(data) == new_sha else None
-        mapping = line_map(old_text, new_text) if old_text is not None and new_text else {}
+        """Carry a changed file's coverage over to its new version, through ``mapping``."""
         rows = self.connection.execute(
             "SELECT test_id, numbits FROM coverage WHERE file_id = ?", (file_id,)
         ).fetchall()
@@ -706,6 +720,15 @@ class CoverageMap:
                     self.connection.execute(f"DROP TABLE IF EXISTS {table}")
                 self.connection.executescript(_SCHEMA)
             self.set_meta("schema_version", str(SCHEMA_VERSION))
+
+
+def _text_with_sha(path: Path, sha: str) -> str | None:
+    """The file's text, if it still has the content ``sha`` names."""
+    try:
+        data = path.read_bytes()
+    except OSError:
+        return None
+    return decode(data) if content_sha(data) == sha else None
 
 
 def _test_row(nodeid: str, result: TestResult | None) -> tuple[str, str, float | None, str | None]:
