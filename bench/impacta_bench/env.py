@@ -7,7 +7,7 @@ import os
 import shutil
 import subprocess
 import sys
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -49,10 +49,17 @@ class RepoEnv:
     store_dir: str  # relative to root, but outside the working tree
 
 
-def run(command: Sequence[str | Path], cwd: Path | None = None) -> str:
+def run(
+    command: Sequence[str | Path], cwd: Path | None = None, env: Mapping[str, str] | None = None
+) -> str:
     """Run a command and return its output, raising ``BenchError`` on failure."""
     result = subprocess.run(
-        [str(part) for part in command], cwd=cwd, capture_output=True, text=True, check=False
+        [str(part) for part in command],
+        cwd=cwd,
+        capture_output=True,
+        text=True,
+        check=False,
+        env={**os.environ, **env} if env else None,
     )
     if result.returncode != 0:
         raise BenchError(
@@ -107,7 +114,11 @@ def prepare(spec: RepoSpec, work_dir: Path) -> RepoEnv:
                 IMPACTA_ROOT,
                 *packages,
                 *TOOL_PACKAGES,
-            ]
+            ],
+            # A partial clone can leave setuptools-scm without the release tags,
+            # and pytest's own repository then installs as version 0.1, which
+            # the plugins refuse.
+            env={"SETUPTOOLS_SCM_PRETEND_VERSION_FOR_PYTEST": "9.1.0"},
         )
         marker.write_text(fingerprint)
     return RepoEnv(spec=spec, root=root, python=python, store_dir="../impacta-store")

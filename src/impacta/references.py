@@ -55,19 +55,37 @@ def find_references(
     references: dict[str, list[str]] = {}
     for path in changed:
         file = PurePosixPath(path)
-        references[path] = mentioning(path, [file.name])
-        if references[path]:
-            continue
         directories = [
-            part
+            name
             for test_root in roots
             if file.is_relative_to(test_root)
             for part in file.relative_to(test_root).parent.parts
-            if _distinctive(part)
+            for name in _directory_names(part)
         ]
+        # A common file name (index.rst, conf.py) says little when its folder
+        # can be looked for instead.
+        names = [file.name] if _distinctive(file.stem) or not directories else []
+        found = mentioning(path, names) if names else []
         if directories:
-            references[path] = mentioning(path, directories)
+            found += [f for f in mentioning(path, directories) if f not in found]
+        references[path] = found
     return references
+
+
+_ROOT_PREFIXES = ("test-", "test_", "tests-", "tests_")
+
+
+def _directory_names(part: str) -> list[str]:
+    """How code may name a fixture folder: in full, or quoted without a "test-" prefix.
+
+    Sphinx's tests name ``tests/roots/test-footnotes`` as ``testroot='footnotes'``.
+    """
+    names = [part] if _distinctive(part) else []
+    for prefix in _ROOT_PREFIXES:
+        rest = part.removeprefix(prefix)
+        if rest != part and len(rest) >= 3:
+            names += [f"'{rest}'", f'"{rest}"']
+    return names
 
 
 def _distinctive(name: str) -> bool:
