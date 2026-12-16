@@ -105,6 +105,10 @@ Two more modes check Impacta as it changes and as it is used day to day:
   follows the same history. At the end, a map recorded from scratch is compared with
   the one updated all along, line by line.
 
+- **`compare`** scores pytest-impacted and pytest-incremental on the changes earlier
+  held-out rounds measured, next to the testmon and picked selections those rounds
+  recorded, with Impacta's current code.
+
 ### Why a selection misses
 
 `analyze` rebuilds the parent's coverage map for each miss and puts it in one of
@@ -169,6 +173,16 @@ Replay and chain, as in the [third round](../docs/validation.md#third-round-the-
 ```bash
 uv run python bench/run_benchmark.py replay bench/results-heldout-2 --out bench/results-replay-2
 uv run python bench/run_benchmark.py --results-dir bench/results-chain chain \
+    --set held-out --steps 20 --mutants 2 --seed 1
+```
+
+Every tool on the held-out changes, as in the [fourth round](../docs/validation.md#fourth-round-against-the-most-used-plugins):
+
+```bash
+uv run python bench/run_benchmark.py compare source=bench/results-heldout-2 \
+    tests=bench/results-heldout-tests-2 stale=bench/results-heldout-stale-2 \
+    --out bench/results-compare
+uv run python bench/run_benchmark.py --results-dir bench/results-chain-5 chain \
     --set held-out --steps 20 --mutants 2 --seed 1
 ```
 

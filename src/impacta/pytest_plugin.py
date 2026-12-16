@@ -57,6 +57,7 @@ class _Session:
     note: str = ""
     exitstatus: int | None = None
     deselected: int = 0
+    missing: list[str] = field(default_factory=list)
     lines: list[str] = field(default_factory=list)
 
 
@@ -231,12 +232,15 @@ def pytest_collection_modifyitems(
     wanted = _wanted()
     if wanted is None:
         return
-    from impacta.coverage_plugin import project_nodeid, selected
+    from impacta.coverage_plugin import missing, project_nodeid, selected
     from impacta.recording import covers
 
     ids = {id(item): project_nodeid(item.nodeid, config.rootpath) for item in items}
     if wanted != _EVERYTHING:
         chosen = set(wanted)
+        state = config.stash.get(_SESSION, None)
+        if state is not None:
+            state.missing = missing(chosen, list(ids.values()))
         keep: list[pytest.Item] = []
         drop: list[pytest.Item] = []
         for item in items:
@@ -297,6 +301,14 @@ def pytest_report_collectionfinish(config: pytest.Config) -> list[str]:
     if selection.dropped_by_budget:
         lines.append(f"impacta: {len(selection.dropped_by_budget)} left out by the time budget")
     return lines
+
+
+def pytest_terminal_summary(terminalreporter: object, config: pytest.Config) -> None:
+    state = config.stash.get(_SESSION, None)
+    if state is not None:
+        from impacta.coverage_plugin import report_missing
+
+        report_missing(terminalreporter, state.missing)
 
 
 def pytest_report_header(config: pytest.Config) -> list[str]:

@@ -19,8 +19,11 @@ version can change behaviour or configuration.
   they change, the next run runs the full suite (`check-environment = false` turns
   it off). `--impacta-env NAME` / `IMPACTA_ENV` keep a separate map per environment.
 - Benchmark: `replay` scores the current code on changes an earlier run measured,
-  and `chain` follows real history with a map that is updated by every run and
-  never rebuilt.
+  `chain` follows real history with a map that is updated by every run and never
+  rebuilt, and `compare` scores pytest-impacted and pytest-incremental too, next to
+  pytest-testmon and pytest-picked.
+- A run says when selected tests no longer exist ("3 selected test(s) no longer
+  exist"): renamed or deleted, or made to disappear by a change.
 
 ### Changed
 

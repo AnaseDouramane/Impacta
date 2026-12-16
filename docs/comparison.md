@@ -96,6 +96,22 @@ is clearly ahead on test code and when the map is older, where testmon reruns mo
 of the suite.
 
 
+### Against the four most used plugins
+
+pytest-testmon, pytest-picked, pytest-incremental and pytest-impacted, on the same
+held-out changes ([fourth round](validation.md#fourth-round-against-the-most-used-plugins)):
+the share of the suite each runs, and the bugs it misses.
+
+| | Source bugs and fixes | Test-code edits | Data 10 commits old | Day to day |
+| --- | --- | --- | --- | --- |
+| Impacta | 26.9%, 0 of 152 | 29.3%, 0 of 154 | 34.7%, 0 of 107 | 5.5%, 0 of 58 |
+| pytest-testmon | 30.9%, 0 of 143 | 40.9%, 3 of 131 | 72.3%, 0 of 104 | 12.3%, 0 of 54 |
+| pytest-picked | 4.6%, 86 of 152 | 8.2%, 25 of 154 | 7.0%, 39 of 107 | 0.0%, 58 of 58 |
+| pytest-impacted | 67.2%, 2 of 152 | 86.4%, 1 of 154 | 66.2%, 0 of 107 | 48.4%, 0 of 58 |
+| pytest-incremental | 75.6%, 0 of 152 | 89.9%, 8 of 154 | 83.0%, 0 of 107 | 48.2%, 0 of 58 |
+
+testmon's counts leave out jinja, where it could not run.
+
 ### Day to day, over real history
 
 Both tools keep their data up to date as you work, so the fairest comparison
