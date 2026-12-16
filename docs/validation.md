@@ -167,6 +167,83 @@ Reports: [source](https://github.com/AnaseDouramane/Impacta/blob/main/bench/resu
 [test code](https://github.com/AnaseDouramane/Impacta/blob/main/bench/results-heldout-tests-2/REPORT.md),
 [older maps](https://github.com/AnaseDouramane/Impacta/blob/main/bench/results-heldout-stale-2/REPORT.md).
 
+## Third round: the map that keeps itself up to date
+
+Impacta's map used to be recorded once and grow stale, its changed files handled
+at file level until the next full build. It now moves forward with every run
+(see [how it works](architecture.md#keeping-the-map-up-to-date)), and finds changes
+by comparing file contents instead of asking git. Two questions follow: did the
+rewrite change what Impacta selects, and does a map that is updated run after run,
+and never rebuilt, stay safe?
+
+**Same changes, new code.** The 152 source bugs and real fixes of the second round
+were replayed with the new code: the same commits, the same bugs, the ground truth
+already measured, and the previous code (the second round's, plus the fix it
+found) selecting on the same machine for comparison.
+
+| Project | Changes | Caught before | Caught now | Same selection | Tests run before | Tests run now | Selection time (median) |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| boltons | 21 | 21 | 21 | 21 | 7.0% | 7.0% | 0.55 s |
+| cachetools | 28 | 28 | 28 | 23 | 20.4% | 19.7% | 0.60 s |
+| cookiecutter | 22 | 22 | 22 | 22 | 25.5% | 25.5% | 0.59 s |
+| csvkit | 28 | 28 | 28 | 24 | 24.5% | 24.5% | 0.39 s |
+| jinja | 9 | 9 | 9 | 9 | 15.7% | 15.7% | 0.40 s |
+| rich | 11 | 11 | 11 | 11 | 42.1% | 42.1% | 1.13 s |
+| yamllint | 33 | 33 | 33 | 33 | 48.8% | 48.8% | 0.67 s |
+| **all** | **152** | **152** | **152** | **143** | **27.5%** | **27.4%** | **0.57 s** |
+
+Every bug is still caught, and 143 of 152 selections are identical. The nine that
+differ all come from one fix found on the way: a test inherited from another
+class now runs in every class pytest runs it in. On cachetools the previous code
+named the tests of a mixin, which pytest never collects, so they ran nothing;
+the new code names the subclass that runs them (fewer ids in four selections,
+40 more real tests in one). On csvkit a new test inherited by a subclass is now
+selected there too, one test more in four selections. Neither had caused a miss
+yet; both could have.
+Selection takes about as long as before (0.57 s against 0.62 s here, measured
+while other benchmarks shared the two cores, so both are slower than the 0.13 s
+measured alone).
+
+**Day to day, over real history.** The chain benchmark follows each project's
+last 20 first-parent commits the way a developer would: the map is recorded once
+at the start, then at each commit the selected tests run and update it, and it is
+never rebuilt. After each commit that changed source code, two bugs are injected
+on its changed lines and checked against the full suite, for Impacta and for
+testmon, which updates its own data along the same history. At the end, a map
+recorded from scratch is compared with the one updated all along.
+
+| Project | Commits | Full runs | Tests run per commit (median) | Bugs | Impacta caught | Impacta tests run | testmon caught | testmon tests run | Lines the fresh map has and the updated one lacks |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| boltons | 20 | 1 | 0.7% | 23 | 23 | 0.8% | 23/23 | 1.3% | 0 of 38,731 |
+| cachetools | 20 | 0 | 0.0% | 5 | 5 | 5.5% | 5/5 | 8.5% | 7 of 40,700 |
+| cookiecutter | 20 | 8 | 0.0% | 0 | 0 | - | - | - | 12 of 34,582 |
+| csvkit | 20 | 0 | 1.8% | 10 | 10 | 4.2% | 10/10 | 7.7% | 0 of 80,117 |
+| jinja | 20 | 6 | 0.0% | 4 | 4 | 8.5% | could not run | - | 3 of 650,452 |
+| rich | 20 | 5 | 4.5% | 9 | 9 | 5.5% | 9/9 | 8.8% | 0 of 282,845 |
+| yamllint | 20 | 5 | 1.7% | 7 | 7 | 21.1% | 7/7 | 62.4% | 0 of 167,910 |
+
+No bug was missed: 58 of 58, a miss rate below 6.2% with 95% confidence (a small
+sample: 20 commits per project, and not every commit changes source code). On the
+54 bugs testmon could run on, both caught every one; Impacta ran 5.3% of the tests
+on average (median 0.6%), testmon 12.3% (median 1.4%), with the widest gap on
+yamllint, 21% against 62%. The map moved forward at every commit (no update was
+skipped), and selecting since the last run took a median 0.06 to 0.2 seconds.
+
+After 20 commits, the updated map and one recorded from scratch agree on every line
+for boltons, csvkit, rich and yamllint. Elsewhere the fresh map has a handful of
+lines the updated one lacks, 3 to 12 of tens of thousands, all explained: tests that
+run different lines from one run to the next (cachetools' random-replacement cache,
+an async test under trio), a file a cookiecutter test creates and deletes as it
+runs, and a module inside a zip archive. The chain also found two bugs, both fixed
+before the numbers above: a test method inherited from a mixin was named by the
+mixin, which pytest never runs, so `impacta run` failed on it; and a lone carriage
+return, which Python counts as a line end, shifted line numbers when the map moved
+forward. testmon stopped with an internal error on jinja's template files, so jinja
+counts for Impacta only.
+
+Reports: [replay](https://github.com/AnaseDouramane/Impacta/blob/main/bench/results-replay-2/REPORT.md),
+[chain](https://github.com/AnaseDouramane/Impacta/blob/main/bench/results-chain/REPORT.md).
+
 ## A correction found on the way
 
 Building the real-fix replay exposed a bug in the ground truth. pytest stops the

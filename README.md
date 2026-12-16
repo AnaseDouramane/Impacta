@@ -78,6 +78,16 @@ median 0.13 seconds. The [validation page](docs/validation.md) has the method, t
 first round and what it found, and the
 [held-out reports](bench/results-heldout-2/REPORT.md) every number.
 
+**Day to day, with a map that keeps itself up to date.** Following the last 20
+commits of each held-out project the way a developer works, with the map updated by
+every run and never rebuilt, and two bugs put on each commit that changed source
+code: 58 of 58 caught. On the 54 bugs testmon could run on, both caught every one;
+Impacta ran 5.3% of the tests on average (median 0.6%), testmon 12.3% (median 1.4%).
+After 20 commits the updated map matches one recorded from scratch to within a dozen
+lines out of tens of thousands, all from tests that run different lines from one run
+to the next. Selecting since the last run takes a median 0.06 to 0.2 seconds. See the
+[third round](docs/validation.md#third-round-the-map-that-keeps-itself-up-to-date).
+
 **On the projects used to develop it.** 56 commits from seven other projects
 ([click](https://github.com/pallets/click),
 [humanize](https://github.com/python-humanize/humanize),

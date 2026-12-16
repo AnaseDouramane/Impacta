@@ -105,7 +105,7 @@ def chain_report(chain_dir: Path) -> str:
             f"| {repo} | {len(updates)} | {full} | "
             f"{_pct(statistics.median(ran)) if ran else '-'} | {len(bugs)} | {got} | "
             f"{_pct(statistics.mean(share)) if share else '-'} | "
-            f"{f'{tm_got}/{len(usable)}' if usable else 'could not run'} | "
+            f"{f'{tm_got}/{len(usable)}' if usable else ('could not run' if bugs else '-')} | "
             f"{_pct(statistics.mean(tm_share)) if tm_share else '-'} | {drift_cell} |"
         )
     if all_bugs:
