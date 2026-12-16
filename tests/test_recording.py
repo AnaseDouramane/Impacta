@@ -163,3 +163,22 @@ def test_a_file_edited_during_the_run_keeps_the_map(tmp_path: Path) -> None:
     )
     assert kept.action == "kept"
     assert "src/shop/money.py" in kept.detail
+
+
+def test_files_pytest_looked_at_and_skipped_are_not_owed(tmp_path: Path) -> None:
+    from impacta.config import Config
+    from impacta.recording import _not_run_since_build
+
+    for name in ("tests/test_a.py", "tests/examples/test_demo.py", "other/test_b.py"):
+        (tmp_path / name).parent.mkdir(parents=True, exist_ok=True)
+        (tmp_path / name).write_text("def test_x():\n    pass\n", encoding="utf-8")
+    config = Config(root=tmp_path, source_paths=(".",), test_paths=(".",))
+    collection = Collection(
+        items=frozenset({"tests/test_a.py::test_x"}),
+        files={"tests/test_a.py": "passed"},
+        args=("tests",),
+    )
+    owed = _not_run_since_build(config, {"tests/test_a.py::test_x": PASSED}, collection)
+    # tests/examples was under what pytest collected, so pytest left it out on purpose;
+    # other/ was never asked for, so its test may be part of the suite.
+    assert owed == {"other/test_b.py": "not collected since the map was built"}

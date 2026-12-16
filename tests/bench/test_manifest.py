@@ -37,7 +37,14 @@ def test_select_specs() -> None:
         "itsdangerous",
         "click",
     ]
-    assert select_specs(specs, None) == specs
+    regular = [s for s in specs if not s.large]
+    assert select_specs(specs, None) == regular  # "all" leaves the large suites out
+    assert [s.name for s in select_specs(specs, None, "large")] == [
+        "pytest",
+        "sphinx",
+        "sqlalchemy",
+        "pylint",
+    ]
     with pytest.raises(ManifestError, match="unknown"):
         select_specs(specs, ["nope"])
 

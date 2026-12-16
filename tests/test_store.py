@@ -13,6 +13,7 @@ from impacta.store import (
     CoverageSnapshot,
     StoreError,
     file_sha,
+    unpacked,
 )
 
 
@@ -90,7 +91,10 @@ def test_results_are_stored_for_every_test(tmp_path: Path) -> None:
 def test_snapshot_groups_lines_by_test(sample_snapshot: tuple[Path, CoverageSnapshot]) -> None:
     _, snapshot = sample_snapshot
     assert len(snapshot.by_test) == 11
-    money_test = snapshot.by_test["tests/test_money.py::test_format_price"]
+    money_test = {
+        path: unpacked(lines)
+        for path, lines in snapshot.by_test["tests/test_money.py::test_format_price"].items()
+    }
     assert set(money_test) == {"src/shop/money.py", "tests/test_money.py"}
     assert money_test["src/shop/money.py"] == {6}
     # Test code is measured too: the test's own body.
@@ -101,8 +105,8 @@ def test_snapshot_separates_import_time_lines(
     sample_snapshot: tuple[Path, CoverageSnapshot],
 ) -> None:
     _, snapshot = sample_snapshot
-    assert {1, 5} <= snapshot.import_time["src/shop/money.py"]
-    assert 2 not in snapshot.import_time["src/shop/money.py"]
+    assert {1, 5} <= unpacked(snapshot.import_time["src/shop/money.py"])
+    assert 2 not in unpacked(snapshot.import_time["src/shop/money.py"])
 
 
 def test_snapshot_contains_source_and_test_files_only(

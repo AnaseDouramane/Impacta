@@ -79,6 +79,7 @@ class ToolBuilds:
 
     testmon: ToolBuild
     incremental: ToolBuild
+    which: str = "all"
 
     def to_record(self) -> dict[str, dict[str, object]]:
         return {
@@ -87,9 +88,18 @@ class ToolBuilds:
         }
 
 
-def build_tools(env: RepoEnv) -> ToolBuilds:
-    """Record testmon's and pytest-incremental's data at the current checkout."""
-    return ToolBuilds(build_testmon(env), build_incremental(env))
+SKIPPED = "not compared in this run"
+
+
+def build_tools(env: RepoEnv, which: str = "all") -> ToolBuilds:
+    """Record the stateful tools' data at the current checkout.
+
+    ``which`` is "all", "testmon" (testmon only) or "none": on suites that take
+    minutes, comparing fewer tools saves a full run per tool and commit.
+    """
+    testmon = build_testmon(env) if which in ("all", "testmon") else ToolBuild(False, 0.0, SKIPPED)
+    incremental = build_incremental(env) if which == "all" else ToolBuild(False, 0.0, SKIPPED)
+    return ToolBuilds(testmon, incremental, which)
 
 
 def incremental_paths(env: RepoEnv) -> list[str]:

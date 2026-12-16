@@ -186,12 +186,21 @@ class MapStats:
     rows: int
 
 
+# Executed lines: line numbers, or coverage.py numbits (a packed bit set).
+Lines = set[int] | bytes
+
+
 @dataclass
 class CoverageSnapshot:
-    """Coverage read from one run, with paths relative to the project root."""
+    """Coverage read from one run, with paths relative to the project root.
 
-    by_test: dict[str, dict[str, set[int]]]
-    import_time: dict[str, set[int]]
+    Lines are a set of line numbers, or already packed as coverage.py numbits
+    (what reading a coverage data file gives, without unpacking millions of
+    line numbers on a suite of tens of thousands of tests).
+    """
+
+    by_test: dict[str, dict[str, Lines]]
+    import_time: dict[str, Lines]
 
     @property
     def files(self) -> set[str]:
@@ -199,6 +208,16 @@ class CoverageSnapshot:
         for per_file in self.by_test.values():
             files.update(per_file)
         return files
+
+
+def packed(lines: Lines) -> bytes:
+    """``lines`` as numbits."""
+    return lines if isinstance(lines, bytes) else nums_to_numbits(lines)
+
+
+def unpacked(lines: Lines) -> set[int]:
+    """``lines`` as a set of line numbers."""
+    return set(numbits_to_nums(lines)) if isinstance(lines, bytes) else set(lines)
 
 
 def file_sha(path: Path) -> str:
@@ -300,17 +319,14 @@ class CoverageMap:
             self.connection.executemany(
                 "INSERT INTO coverage (test_id, file_id, numbits) VALUES (?, ?, ?)",
                 (
-                    (test_ids[nodeid], file_ids[path], nums_to_numbits(lines))
+                    (test_ids[nodeid], file_ids[path], packed(lines))
                     for nodeid, per_file in snapshot.by_test.items()
                     for path, lines in per_file.items()
                 ),
             )
             self.connection.executemany(
                 "INSERT INTO import_time (file_id, numbits) VALUES (?, ?)",
-                (
-                    (file_ids[path], nums_to_numbits(lines))
-                    for path, lines in snapshot.import_time.items()
-                ),
+                ((file_ids[path], packed(lines)) for path, lines in snapshot.import_time.items()),
             )
         return self.stats()
 
@@ -427,7 +443,7 @@ class CoverageMap:
             self.connection.executemany(
                 "INSERT INTO coverage (test_id, file_id, numbits) VALUES (?, ?, ?)",
                 (
-                    (test_ids[nodeid], file_ids[path], nums_to_numbits(lines))
+                    (test_ids[nodeid], file_ids[path], packed(lines))
                     for nodeid, per_file in snapshot.by_test.items()
                     for path, lines in per_file.items()
                 ),
@@ -435,10 +451,7 @@ class CoverageMap:
             self.connection.executemany(
                 "INSERT INTO import_time (file_id, numbits) VALUES (?, ?) "
                 "ON CONFLICT (file_id) DO UPDATE SET numbits = excluded.numbits",
-                (
-                    (file_ids[path], nums_to_numbits(lines))
-                    for path, lines in snapshot.import_time.items()
-                ),
+                ((file_ids[path], packed(lines)) for path, lines in snapshot.import_time.items()),
             )
             self.connection.executemany(
                 "DELETE FROM test WHERE nodeid = ?",

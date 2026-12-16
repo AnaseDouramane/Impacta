@@ -101,3 +101,20 @@ def test_invalid_toml_is_reported(tmp_path: Path) -> None:
     _write_pyproject(tmp_path, "[tool.impacta\n")
     with pytest.raises(ConfigError, match="invalid TOML"):
         load_config(tmp_path)
+
+
+@pytest.mark.parametrize(
+    ("name", "content"),
+    [
+        ("pytest.ini", "[pytest]\ntestpaths = testing\n"),
+        ("tox.ini", "[pytest]\ntestpaths = testing other\n"),
+        ("setup.cfg", "[tool:pytest]\ntestpaths =\n    testing\n"),
+        ("pyproject.toml", '[tool.pytest.ini_options]\ntestpaths = ["testing"]\n'),
+        ("pyproject.toml", '[tool.pytest]\ntestpaths = ["testing"]\n'),
+    ],
+)
+def test_test_paths_default_to_pytests_testpaths(tmp_path: Path, name: str, content: str) -> None:
+    (tmp_path / "testing").mkdir()
+    (tmp_path / "tests").mkdir()  # pytest's setting wins over the conventional name
+    (tmp_path / name).write_text(content, encoding="utf-8")
+    assert load_config(tmp_path).test_paths == ("testing",)

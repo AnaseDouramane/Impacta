@@ -75,6 +75,7 @@ def run_repo(
     fixes: int = 0,
     scope: str = "source",
     map_age: int = 0,
+    compare: str = "all",
 ) -> Path:
     """Benchmark one repository, appending one JSON record per mutant.
 
@@ -116,7 +117,7 @@ def run_repo(
             _append(path, {"type": "commit-skipped", "commit": commit.sha, "reason": reason})
             log(f"[{spec.name}] skipped {commit.sha[:10]}: {reason}")
             continue
-        tools = build_tools(env)  # where the map was recorded
+        tools = build_tools(env, compare)  # where the map was recorded
         for name, built in (("testmon", tools.testmon), ("incremental", tools.incremental)):
             if not built.ok:
                 log(
@@ -133,7 +134,7 @@ def run_repo(
         _append(path, {"type": "commit-done", "commit": commit.sha})
         produced += 1
     if fixes > 0:
-        _replay_fixes(env, path, previous, fixes, client, log)
+        _replay_fixes(env, path, previous, fixes, client, log, compare)
     checkout(env.root, spec.ref)
     return path
 
@@ -145,6 +146,7 @@ def _replay_fixes(
     count: int,
     client: LLMClient | None,
     log: Log,
+    compare: str = "all",
 ) -> None:
     """Undo up to ``count`` real bug fixes, one record each."""
     replayed = [r for r in previous if r.get("origin") == FIX]
@@ -169,7 +171,7 @@ def _replay_fixes(
                 {"type": "commit-skipped", "origin": FIX, "commit": commit.sha, "reason": reason},
             )
             continue
-        tools = build_tools(env)
+        tools = build_tools(env, compare)
         checkout(env.root, commit.sha)
         baseline = run_suite(env)
         record = _mutant_record(env, commit, fix.reversion(), build, baseline, client, tools)
@@ -200,9 +202,10 @@ def _mutant_record(
             random_same_size(impacta.selected_tests, truth, mutant.id),
             run_all(truth),
         ]
-        if tools is not None:
+        if tools is not None and tools.which != "none":
+            selections.append(select_with_testmon(env, tools.testmon, truth))
+        if tools is not None and tools.which == "all":
             selections += [
-                select_with_testmon(env, tools.testmon, truth),
                 select_with_picked(env, commit, truth),
                 select_with_impacted(env, commit, truth),
                 select_with_incremental(env, tools.incremental, truth),
@@ -262,6 +265,7 @@ def run_many(
     fixes: int = 0,
     scope: str = "source",
     map_age: int = 0,
+    compare: str = "all",
 ) -> list[Path]:
     """Benchmark several repositories, ``jobs`` at a time."""
     if jobs <= 1:
@@ -279,6 +283,7 @@ def run_many(
                 fixes=fixes,
                 scope=scope,
                 map_age=map_age,
+                compare=compare,
             )
             for spec in specs
         ]
@@ -300,6 +305,7 @@ def run_many(
                 fixes=fixes,
                 scope=scope,
                 map_age=map_age,
+                compare=compare,
             ): spec
             for spec in specs
         }

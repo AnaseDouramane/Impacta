@@ -105,6 +105,10 @@ def load_config(start: Path | None = None) -> Config:
         values["language"] = "go"
     language = languages.get_language(values.get("language", "python"))
     values.setdefault("source_paths", _existing_or_root(root, language.default_source_paths))
+    if "test_paths" not in values and values.get("language", "python") == "python":
+        testpaths = pytest_testpaths(root)
+        if testpaths:
+            values["test_paths"] = testpaths
     values.setdefault("test_paths", _existing_or_root(root, language.default_test_paths))
     if "environment" not in values and os.environ.get(ENV_ENVIRONMENT):
         values["environment"] = os.environ[ENV_ENVIRONMENT]
@@ -118,6 +122,66 @@ def _existing_or_root(root: Path, defaults: tuple[str, ...]) -> tuple[str, ...]:
     """The default paths that exist; the project root when none does (a flat layout)."""
     existing = tuple(path for path in defaults if (root / path).exists())
     return existing or (".",)
+
+
+def pytest_testpaths(root: Path) -> tuple[str, ...]:
+    """The ``testpaths`` pytest is configured with, when they exist.
+
+    pytest reads the first of these files that configures it: ``pytest.toml``,
+    ``.pytest.toml``, ``pytest.ini``, ``.pytest.ini``, ``pyproject.toml``,
+    ``tox.ini``, ``setup.cfg``. A glob pattern in ``testpaths`` is expanded.
+    """
+    raw: object = None
+    for name in ("pytest.toml", ".pytest.toml"):
+        if (root / name).is_file():
+            raw = _read_toml(root / name).get("pytest", {}).get("testpaths")
+            return _existing_testpaths(root, raw)
+    for name in ("pytest.ini", ".pytest.ini"):
+        if (root / name).is_file():
+            return _existing_testpaths(root, _ini_value(root / name, "pytest", "testpaths"))
+    pyproject = root / PYPROJECT
+    if pyproject.is_file():
+        tool = _read_toml(pyproject).get("tool", {})
+        table = tool.get("pytest", {}) if isinstance(tool, dict) else {}
+        if isinstance(table, dict) and table:
+            options = table.get("ini_options", table)
+            if isinstance(options, dict):
+                return _existing_testpaths(root, options.get("testpaths"))
+    for name, section in (("tox.ini", "pytest"), ("setup.cfg", "tool:pytest")):
+        if (root / name).is_file():
+            value = _ini_value(root / name, section, "testpaths")
+            if value is not None:
+                return _existing_testpaths(root, value)
+    return ()
+
+
+def _ini_value(path: Path, section: str, key: str) -> str | None:
+    import configparser
+
+    parser = configparser.ConfigParser(interpolation=None)
+    try:
+        parser.read(path, encoding="utf-8")
+    except (configparser.Error, UnicodeDecodeError):
+        return None
+    if not parser.has_section(section):
+        return None
+    return parser.get(section, key, fallback=None)
+
+
+def _existing_testpaths(root: Path, raw: object) -> tuple[str, ...]:
+    if isinstance(raw, str):
+        entries = raw.split()
+    elif isinstance(raw, list):
+        entries = [str(entry) for entry in raw]
+    else:
+        return ()
+    found: list[str] = []
+    for entry in entries:
+        if any(char in entry for char in "*?["):
+            found += sorted(p.relative_to(root).as_posix() for p in root.glob(entry) if p.is_dir())
+        elif (root / entry).exists():
+            found.append(entry.rstrip("/"))
+    return tuple(dict.fromkeys(found))
 
 
 def _read_toml(path: Path) -> dict[str, Any]:
