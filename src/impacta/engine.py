@@ -428,6 +428,10 @@ def _trace_references(selection: EngineSelection, analysis: Analysis) -> None:
     )
     selected = {test.path: list(test.reasons) for test in selection.tests}
     test_files = {str(path) for path in language.test_files(config.root, config.test_paths)}
+    for changed, files in selection.references.items():
+        # A Python file is imported, and followed through the imports instead.
+        if not files and not changed.endswith(".py") and _under_any(changed, config.test_paths):
+            files.extend(_nearest_tests(changed, test_files))
     known = _known_tests(config)
     for changed, files in selection.references.items():
         if _under_any(changed, config.test_paths) and any(file in test_files for file in files):
@@ -463,6 +467,22 @@ def _fold_into_wider(selected: dict[str, list[str]]) -> dict[str, list[str]]:
         wider = next((w for w in (file, function) if w != nodeid and w in folded), None)
         folded.setdefault(wider or nodeid, []).extend(selected[nodeid])
     return folded
+
+
+def _nearest_tests(changed: str, test_files: set[str]) -> list[str]:
+    """Test files beside test data nothing names: in its folder, or the nearest one above.
+
+    Tests usually find their data relative to themselves
+    (``Path(__file__).parent / "cases"``), with a name too plain to look for.
+    """
+    folders = [PurePosixPath(file).parent for file in test_files]
+    for folder in PurePosixPath(changed).parents:
+        beside = sorted(
+            f for f, parent in zip(test_files, folders, strict=True) if parent == folder
+        )
+        if beside:
+            return beside
+    return []
 
 
 def _under_any(path: str, directories: tuple[str, ...]) -> bool:

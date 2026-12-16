@@ -29,11 +29,12 @@ def test_cases_are_well_formed() -> None:
     assert all({"name", "setup", "change", "expected"} <= set(case) for case in cases)
 
 
-def test_without_a_model_only_named_files_are_found() -> None:
+def test_without_a_model_named_files_and_test_data_are_found() -> None:
     results = {r.name: r for r in evaluate(None)}
     assert results["data file read by name"].recall == 1.0
     assert results["template loaded by a computed name"].recall == 0.0
-    assert results["fixtures loaded with a glob"].recall == 0.0
+    # Test data no test names goes to the tests beside it.
+    assert results["fixtures loaded with a glob"].recall == 1.0
     assert results["unused asset"].recall == 1.0
 
 
