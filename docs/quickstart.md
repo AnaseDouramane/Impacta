@@ -1,18 +1,62 @@
 # Quickstart
 
-Five minutes from install to a run of only the tests your change affects. You need a
-Python project tested with pytest, in a git repository.
+One minute from install to a run of only the tests your change affects. You need a
+Python project tested with pytest. Git is optional.
 
-## 1. Install
+## 1. Install and run
 
 ```bash
 pip install impacta        # or: uv add --dev impacta
+pytest --impacta
 ```
 
-## 2. Tell Impacta where things are
+The first run runs every test, as usual, and records which lines each one executes
+in `.impacta/` (add it to `.gitignore`: the map is local). It takes a little longer
+than a normal run.
 
-If your package lives in `src/` and your tests in `tests/`, there is nothing to do.
-Otherwise, in `pyproject.toml`:
+## 2. Change something, run again
+
+Edit a function, then run the same command:
+
+```text
+$ pytest --impacta
+impacta: 2 selected, 9 deselected; 1 file(s) changed since the last recorded run
+..                                                                       [100%]
+2 passed, 9 deselected in 0.04s
+```
+
+Each run updates the map with what its tests executed, so the next run counts the
+changes since this one. There is nothing to rebuild. Failing tests run first and keep
+running until they pass; tests a change affected that you left out with `-k` or a
+path run next time.
+
+To always run this way, add `--impacta` to `addopts`, or leave it running:
+
+```bash
+impacta watch               # rerun the affected tests on every save
+```
+
+## 3. See why
+
+```bash
+impacta select
+```
+
+```text
+1 changed file(s) since the last recorded run, strategy: coverage+static
+2 test(s) to run:
+  tests/test_money.py::test_format_price  runs src/shop/money.py:6
+  tests/test_checkout.py::test_receipt  runs src/shop/money.py:6
+```
+
+Every test comes with the reason it was selected. Changes to dependencies, to
+`pyproject.toml` or to the installed packages ask for the full suite instead; a
+changed `conftest.py` selects every test below it.
+
+## 4. Configure, if you need to
+
+Impacta looks for your code in `src/` and your tests in `tests/`, or in the project
+root when they do not exist. Otherwise, in `pyproject.toml`:
 
 ```toml
 [tool.impacta]
@@ -20,50 +64,13 @@ source-paths = ["mypackage"]
 test-paths = ["tests"]
 ```
 
-Add `.impacta/` to `.gitignore`: it holds the coverage map, which is local.
-
-## 3. Record the coverage map
+More ways to run:
 
 ```bash
-impacta map build
-```
-
-This runs your whole suite once, recording which lines each test executes. It takes
-a little longer than a normal run. Rebuild it after large changes, or let CI keep it
-fresh (see [CI](ci.md)).
-
-## 4. Change something, then ask
-
-Edit a function, then:
-
-```bash
-impacta select
-```
-
-```text
-1 changed file(s) since HEAD, strategy: coverage+static
-2 test(s) to run:
-  tests/test_money.py::test_format_price  runs src/shop/money.py:6
-  tests/test_checkout.py::test_receipt  runs src/shop/money.py:6
-```
-
-Every test comes with the reason it was selected. Changes to dependencies or to
-`pyproject.toml` ask for the full suite instead; a changed `conftest.py` selects every
-test below it.
-
-## 5. Run them
-
-```bash
-impacta run                 # runs the selection and keeps the map up to date
-pytest --impacta            # or straight from pytest
-impacta run --base main     # compare with a branch instead of HEAD
+impacta run --base main     # only the changes since a branch point
 impacta run --budget 60     # only the riskiest tests that fit in 60 seconds
-```
-
-## 6. See what it saved
-
-```bash
-impacta stats
+pytest --impacta-all        # every test, and a map rebuilt from scratch
+impacta stats               # what selection has saved so far
 ```
 
 ## Next

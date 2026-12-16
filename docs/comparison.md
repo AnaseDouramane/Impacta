@@ -13,6 +13,35 @@ December 2026.
 | [Codecov Automated Test Selection](https://docs.codecov.com/docs/automated-test-selection) | Per-test coverage labels plus static analysis, in beta for Python | CI, with a Codecov account | Tests |
 | Build systems: Bazel, Pants, Nx (`affected`) | The build graph declared or inferred for each target | CI and locally | Targets or packages |
 
+## Day to day, next to pytest-testmon
+
+pytest-testmon is the closest tool, and the one most Python developers know, so here
+is how the two compare as pytest plugins. The testmon column comes from its
+[documentation](https://testmon.org) and its list of options.
+
+| | Impacta | pytest-testmon |
+| --- | --- | --- |
+| Set up | `pytest --impacta`; the first run records | `pytest --testmon`; the first run records |
+| Data kept up to date by every run | yes | yes |
+| Needs git | no (git's diff algorithm is used when installed) | no |
+| Uncommitted changes | counted | counted |
+| Failing tests | run first, and again until they pass | run again until they pass |
+| With `-k`, a node id or `--lf` | still selects within what you asked for; affected tests left out run next time | selection is turned off (`--testmon-noselect` is forced) |
+| A run stopped by `-x` | tests it never reached run next time | |
+| New Python or package version | runs the full suite once; `--impacta-env` keeps separate maps | separate data per environment with `--testmon-env` |
+| Under a debugger or `coverage run` | selects, without updating the map | selects, without collecting (`--testmon-nocollect` is forced) |
+| Rerun on save | built in: `impacta watch` | with pytest-watch |
+| Why a test was selected | every test comes with its reason | |
+| Code at import time (imports, constants, decorators) | followed by the names it rebinds | the whole module counts as changed |
+| Test code (fixtures, helpers, `conftest.py`) | line by line; a changed `conftest.py` runs its directory | |
+| Data files, templates | traced to the code that names them; optional model layer | |
+| CI | GitHub Action; full runs check what selection would have missed | carry `.testmondata` between jobs, or testmon.net |
+| Coding agents | MCP server | |
+| Languages | Python; Go as a preview | Python |
+
+Blank cells are features the testmon documentation does not describe; tell us if it
+has them.
+
 ## Measured
 
 The [benchmark](https://github.com/AnaseDouramane/Impacta/blob/main/bench/README.md)
