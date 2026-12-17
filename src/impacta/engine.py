@@ -26,7 +26,7 @@ from impacta.llm.client import LLMClient
 from impacta.llm.usage import Prices
 from impacta.noncode import runtime_changes
 from impacta.ordering import order_tests
-from impacta.references import find_references
+from impacta.references import find_references, mentions, reference_names
 from impacta.results import TestResult
 from impacta.rules import is_in_scope
 from impacta.select import SelectedTest
@@ -445,6 +445,13 @@ def _trace_references(selection: EngineSelection, analysis: Analysis) -> None:
             module = language.module_for_path(file, config)
             if module is None:
                 continue
+            reaching = _tests_reaching(file, changed, analysis)
+            if reaching is not None:
+                for nodeid in reaching:
+                    selected.setdefault(nodeid, []).append(
+                        f"runs the lines of {file} that name {changed}"
+                    )
+                continue
             static = StaticSelector().select(
                 SelectionContext(
                     config=config, changes=[ChangedFile(file, "modified")], analysis=analysis
@@ -456,6 +463,35 @@ def _trace_references(selection: EngineSelection, analysis: Analysis) -> None:
         SelectedTest(path=nodeid, reasons=tuple(dict.fromkeys(why)))
         for nodeid, why in sorted(_fold_into_wider(selected).items())
     ]
+
+
+def _tests_reaching(file: str, changed: str, analysis: Analysis) -> list[str] | None:
+    """The tests that ran the lines of ``file`` naming ``changed``, if the map can tell.
+
+    When every such line is inside a function, only a test running one of
+    them can build that name, so only those tests can reach the file through
+    this module. A name at module level (a constant, a default argument) is
+    read on import, and None sends the caller to every test using the module.
+    """
+    config = analysis.config
+    if not config.map_path.is_file():
+        return None
+    names = reference_names(changed, config.test_paths)
+    with CoverageMap.open(config) as store:
+        text = store.baseline_text(file)  # numbered as the map knows the file
+        if text is None:
+            return None
+        lines = {
+            number
+            for number, line in enumerate(text.splitlines(), start=1)
+            if any(mentions(line, name) for name in names)
+        }
+        if not lines:
+            return None  # the file named it only since the map: no lines to ask about
+        bodies = analysis.function_body_lines(text)
+        if bodies is None or lines - bodies:
+            return None
+        return sorted(store.tests_covering(file, lines))
 
 
 def _fold_into_wider(selected: dict[str, list[str]]) -> dict[str, list[str]]:

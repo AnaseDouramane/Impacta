@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import re
 from collections.abc import Iterable
 from pathlib import Path, PurePosixPath
 
@@ -49,7 +50,7 @@ def find_references(
         return [
             str(candidate)
             for candidate, text in texts.items()
-            if str(candidate) != path and any(name in text for name in names)
+            if str(candidate) != path and any(mentions(text, name) for name in names)
         ]
 
     references: dict[str, list[str]] = {}
@@ -75,6 +76,24 @@ def find_references(
             found += [f for f in mentioning(path, every) if f not in found]
         references[path] = found
     return references
+
+
+def mentions(text: str, name: str) -> bool:
+    """Whether ``text`` names ``name`` itself: ``rates.json`` is not in ``tax_rates.json``."""
+    if not name[:1].isalnum():
+        return name in text  # quoted or a path piece: delimited already
+    return re.search(rf"(?<![\w.-]){re.escape(name)}", text) is not None
+
+
+def reference_names(path: str, test_paths: Iterable[str] = ()) -> list[str]:
+    """Every way ``find_references`` looks for ``path``: its name and its folders' names."""
+    file = PurePosixPath(path)
+    names = [file.name]
+    for test_root in (PurePosixPath(t) for t in test_paths if t not in ("", ".")):
+        if file.is_relative_to(test_root):
+            for part in file.relative_to(test_root).parent.parts:
+                names += _directory_names(part)
+    return names
 
 
 _ROOT_PREFIXES = ("test-", "test_", "tests-", "tests_")

@@ -34,6 +34,11 @@ class RepoSpec:
     # Large suites (minutes per run), measured on their own: never part of the
     # development or held-out sets, nor of "all".
     large: bool = False
+    # Projects built on a framework (Django, FastAPI, asyncio): measured on their own.
+    framework: bool = False
+    # Where the project's own package is, in a repository of several (a monorepo).
+    package_dir: str = "."
+    extras: tuple[str, ...] = field(default_factory=tuple)
 
 
 def load_manifest(path: Path = MANIFEST_PATH) -> list[RepoSpec]:
@@ -55,6 +60,9 @@ def load_manifest(path: Path = MANIFEST_PATH) -> list[RepoSpec]:
                 timeout=int(entry.get("timeout", 900)),
                 held_out=bool(entry.get("held-out", False)),
                 large=bool(entry.get("large", False)),
+                framework=bool(entry.get("framework", False)),
+                package_dir=str(entry.get("package-dir", ".")),
+                extras=tuple(entry.get("extras", [])),
             )
         except KeyError as exc:
             raise ManifestError(f"{path}: repository entry is missing {exc}") from exc
@@ -71,7 +79,7 @@ def load_manifest(path: Path = MANIFEST_PATH) -> list[RepoSpec]:
     return specs
 
 
-SETS = ("development", "held-out", "all", "large")
+SETS = ("development", "held-out", "all", "large", "frameworks")
 
 
 def select_specs(
@@ -87,7 +95,9 @@ def select_specs(
     if not names:
         if which == "large":
             return [spec for spec in specs if spec.large]
-        regular = [spec for spec in specs if not spec.large]
+        if which == "frameworks":
+            return [spec for spec in specs if spec.framework]
+        regular = [spec for spec in specs if not spec.large and not spec.framework]
         if which == "all":
             return regular
         return [spec for spec in regular if spec.held_out == (which == "held-out")]

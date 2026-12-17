@@ -243,3 +243,60 @@ install = [
     "gitpython>3", "towncrier>=24.8",
 ]
 timeout = 1800
+
+# Projects built on frameworks whose "magic" could hide what a test runs:
+# Django (pytest-django, a database per test), FastAPI (dependency injection,
+# a server under test) and asyncio (pytest-asyncio, LangChain's core package in
+# its monorepo). Measured on their own with --set frameworks.
+
+[[repo]]
+name = "django-rest-framework"
+kind = "library"
+framework = true
+url = "https://github.com/encode/django-rest-framework.git"
+ref = "657e4afe1083eff831f62c9f6454cfaeccc9255d"
+source-paths = ["rest_framework"]
+test-paths = ["tests"]
+install = [
+    "dj-database-url>=3.1.0", "importlib-metadata<10.0", "pytest==9.*", "pytest-cov==7.*",
+    "pytest-django>=4.5.2,<5", "django>=5.2,<6.0", "django-filter",
+    "django-guardian>=2.4.0,<3.6", "inflection==0.5.1", "legacy-cgi", "markdown>=3.3.7",
+    "pygments==2.21.*", "pyyaml>=5.3.1,<6.1", "requests", "uritemplate",
+]
+
+[[repo]]
+name = "fastapi"
+kind = "library"
+framework = true
+url = "https://github.com/fastapi/fastapi.git"
+ref = "fa942656050bc6f5db4b0191f8edb54cabc8a7af"
+source-paths = ["fastapi"]
+test-paths = ["tests"]
+extras = ["all"]
+install = [
+    "httpx>=0.23.0,<1.0.0", "python-slugify>=8.0.4", "anyio[trio]>=4.1.0,<5.0.0",
+    "dirty-equals>=0.9.0", "flask>=3.0.0,<4.0.0", "inline-snapshot>=0.21.1",
+    "pwdlib[argon2]>=0.2.1", "pyjwt>=2.9.0", "pytest>=9.0.0,<9.2", "pyyaml>=5.3.1,<7.0.0",
+    "sqlmodel>=0.0.31", "strawberry-graphql>=0.200.0,<1.0.0", "typer>=0.26.1",
+    "a2wsgi>=1.9.0,<=2.0.0", "pytest-cov>=4.0.0", "pytest-timeout>=2.4.0",
+    "opentelemetry-instrumentation-fastapi>=0.65b0", "opentelemetry-sdk>=1.44.0",
+    "logfire>=5.1.0", "sentry-sdk>=2.70.0", "httpx2>=2.0.0", "ruff",
+    "pytest-xdist[psutil]>=3.0.2", "pytest-codspeed>=4.3.0",
+]
+timeout = 1200
+
+[[repo]]
+name = "langchain-core"
+kind = "library"
+framework = true
+url = "https://github.com/langchain-ai/langchain.git"
+ref = "aec2da59d76f20c20f295cbef4340d095f370dd2"
+package-dir = "libs/core"
+source-paths = ["libs/core/langchain_core"]
+test-paths = ["libs/core/tests/unit_tests"]
+install = [
+    "pytest>=9.0.3,<10.0.0", "freezegun>=1.2.2,<2.0.0", "pytest-mock>=3.10.0,<4.0.0",
+    "syrupy>=5.0.0,<6.0.0", "pytest-asyncio>=1.3.0,<2.0.0", "grandalf>=0.8.0,<1.0.0",
+    "responses>=0.25.0,<1.0.0", "pytest-socket>=0.7.0,<0.9.0", "blockbuster>=1.5.18,<1.6.0",
+    "numpy>=2.1.0", "langchain-tests>=1.1.9,<2.0.0",
+]
