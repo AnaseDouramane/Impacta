@@ -92,7 +92,7 @@ def _scan(config: Config) -> Manifest:
         with CoverageMap.open(config) as store:
             return store.scan(config.root)
     skip = (config.store_dir,)
-    return scan(config.root, skip=skip)
+    return scan(config.root, skip=skip, outside=config.outside_paths)
 
 
 def code_state(manifest: Manifest) -> str:

@@ -70,6 +70,7 @@ def scan(
     previous: Mapping[str, FileState] | None = None,
     *,
     skip: Iterable[str] = (),
+    outside: Iterable[str] = (),
 ) -> Manifest:
     """Hash every project file under ``root``.
 
@@ -78,11 +79,13 @@ def scan(
     ignores are left out when ``root`` is a repository; otherwise the usual
     tool and environment directories are. ``skip`` names more directories
     (relative to ``root``) to leave out, such as Impacta's own store.
+    ``outside`` names folders beyond ``root`` to include too (``../core/src``:
+    another package of the same monorepo); their files keep the ``../`` path.
     """
     previous = previous or {}
     skipped = {s.strip("/") for s in skip}
     manifest: Manifest = {}
-    for relative in _project_files(root, skipped):
+    for relative in _all_files(root, skipped, outside):
         path = root / relative
         try:
             stat = path.stat()
@@ -98,6 +101,16 @@ def scan(
             continue
         manifest[relative] = FileState(content_sha(data), stat.st_size, stat.st_mtime_ns)
     return manifest
+
+
+def _all_files(root: Path, skipped: set[str], outside: Iterable[str]) -> Iterator[str]:
+    yield from _project_files(root, skipped)
+    for folder in outside:
+        base = root / folder
+        if not base.is_dir():
+            continue
+        for relative in _project_files(base, set()):
+            yield f"{folder.rstrip('/')}/{relative}"
 
 
 def _project_files(root: Path, skipped: set[str]) -> Iterator[str]:
@@ -134,11 +147,13 @@ def _walk(root: Path, directory: Path, skipped: set[str]) -> Iterator[str]:
             yield relative
 
 
-def stat_all(root: Path, *, skip: Iterable[str] = ()) -> dict[str, tuple[int, int]]:
+def stat_all(
+    root: Path, *, skip: Iterable[str] = (), outside: Iterable[str] = ()
+) -> dict[str, tuple[int, int]]:
     """Size and modification time of every project file: a cheap way to notice edits."""
     skipped = {s.strip("/") for s in skip}
     stats: dict[str, tuple[int, int]] = {}
-    for relative in _project_files(root, skipped):
+    for relative in _all_files(root, skipped, outside):
         try:
             stat = (root / relative).stat()
         except OSError:

@@ -292,7 +292,11 @@ class GoLanguage(Language):
         return PurePosixPath(path).name in RULE_FILES
 
     def full_suite_reasons(
-        self, changes: Iterable[ChangedFile], contents: ContentPair | None = None
+        self,
+        changes: Iterable[ChangedFile],
+        contents: ContentPair | None = None,
+        *,
+        installs_checked: bool = False,
     ) -> list[str]:
         reasons = []
         for change in changes:

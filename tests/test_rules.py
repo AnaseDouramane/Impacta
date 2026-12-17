@@ -135,3 +135,18 @@ def test_a_changed_test_helper_selects_the_tests_that_import_it(git_repo: GitRep
     assert selection.explain("tests/test_money.py") == (
         "imports tests/helpers_shop.py, which changed",
     )
+
+
+def test_declared_dependencies_count_once_installed_when_installs_are_compared() -> None:
+    from impacta.rules import full_suite_reasons, pyproject_affects_tests
+
+    before = '[project]\nname = "x"\ndependencies = ["a>=1"]\n[tool.pytest.ini_options]\nx = 1\n'
+    after = before.replace("a>=1", "a>=2")
+    assert pyproject_affects_tests(before, after)
+    assert not pyproject_affects_tests(before, after, installs_checked=True)
+    # pytest's settings still count.
+    assert pyproject_affects_tests(before, after.replace("x = 1", "x = 2"), installs_checked=True)
+    lock = [ChangedFile("uv.lock", "modified"), ChangedFile("requirements-dev.txt", "modified")]
+    assert len(full_suite_reasons(lock)) == 2
+    assert full_suite_reasons(lock, installs_checked=True) == []
+    assert full_suite_reasons([ChangedFile("tox.ini", "modified")], installs_checked=True)

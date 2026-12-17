@@ -23,7 +23,7 @@ def test_data_file_change_selects_tests_through_the_reading_module(git_repo: Git
     (repo.root / "src/shop/data/tax_rates.json").write_text('{"IT": 22, "FR": 20, "DE": 21}\n')
     selection = select(load_config(repo.root))
     # The two tests that run the line of shop/config.py naming the file.
-    assert selection.nodeids == [
+    assert sorted(selection.nodeids) == [  # in the order of their durations
         "tests/test_checkout.py::test_receipt",
         "tests/test_checkout.py::test_total_with_tax",
     ]

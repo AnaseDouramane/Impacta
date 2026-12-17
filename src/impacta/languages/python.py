@@ -132,7 +132,7 @@ class PythonLanguage(Language):
         )
 
     def read_coverage(self, run: CoverageRun, config: Config) -> CoverageSnapshot:
-        return read_coverage_data(run.data_file, config.root, run.results)
+        return read_coverage_data(run.data_file, config.root, run.results, config.outside_paths)
 
     def runs_whole_suite(self, args: Sequence[str]) -> bool:
         return pytest_runs_whole_suite(args)
@@ -141,9 +141,13 @@ class PythonLanguage(Language):
         return rules.is_rule_file(path)
 
     def full_suite_reasons(
-        self, changes: Iterable[ChangedFile], contents: ContentPair | None = None
+        self,
+        changes: Iterable[ChangedFile],
+        contents: ContentPair | None = None,
+        *,
+        installs_checked: bool = False,
     ) -> list[str]:
-        return rules.full_suite_reasons(changes, contents)
+        return rules.full_suite_reasons(changes, contents, installs_checked=installs_checked)
 
     def scopes(self, changes: Iterable[ChangedFile]) -> dict[PurePosixPath, str]:
         return rules.conftest_scopes(changes)
