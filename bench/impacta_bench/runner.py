@@ -119,7 +119,12 @@ def run_suite(env: RepoEnv, tests: list[str] | None = None) -> SuiteRun:
     """Run every test, or only ``tests``, and record each one's outcome and duration."""
     with tempfile.TemporaryDirectory(prefix="impacta-bench-") as tmp:
         report = Path(tmp) / "results.json"
-        environment = os.environ.copy()
+        # Nothing from an Impacta run this one may be nested in (its own tests).
+        environment = {
+            key: value
+            for key, value in os.environ.items()
+            if not key.startswith("IMPACTA_") and key != "COVERAGE_PROCESS_START"
+        }
         environment[ENV_REPORT] = str(report)
         command = [
             str(env.python),

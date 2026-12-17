@@ -36,7 +36,7 @@ classifiers = [
     "Typing :: Typed",
 ]
 dependencies = [
-    "coverage>=7.6",
+    "coverage>=7.13",  # 7.13 installs the start-up hook that measures child processes
     "rich>=15.0.0",
     "typer>=0.29.3",
 ]

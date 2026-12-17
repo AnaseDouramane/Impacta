@@ -271,3 +271,143 @@ def test_editing_comments_selects_nothing(plain: Path) -> None:
         encoding="utf-8",
     )
     assert "0 selected" in _run(plain, "--impacta").stdout
+
+
+_CLI = """import sys
+
+
+def shout(text):
+    return text.upper() + "!"
+
+
+def main():
+    print(shout(sys.argv[1]))
+
+
+if __name__ == "__main__":
+    main()
+"""
+
+
+def _subprocess_project(plain: Path) -> None:
+    (plain / "src/shop/cli.py").write_text(_CLI, encoding="utf-8")
+    (plain / "tests/test_cli.py").write_text(
+        "import os\n"
+        "import subprocess\n"
+        "import sys\n\n\n"
+        "def run_cli(*args):\n"
+        "    env = dict(os.environ, PYTHONPATH='src')\n"
+        "    return subprocess.run(\n"
+        "        [sys.executable, '-m', 'shop.cli', *args],\n"
+        "        capture_output=True, text=True, env=env, check=True,\n"
+        "    ).stdout\n\n\n"
+        "def test_cli_shouts():\n"
+        "    assert run_cli('hi') == 'HI!\\n'\n",
+        encoding="utf-8",
+    )
+
+
+def test_code_run_in_a_subprocess_selects_the_test_that_started_it(plain: Path) -> None:
+    _subprocess_project(plain)
+    assert "12 passed" in _run(plain, "--impacta").stdout
+    assert "0 selected" in _run(plain, "--impacta").stdout
+    # shout() only ever runs in the child process.
+    _edit(plain / "src/shop/cli.py", 'return text.upper() + "!"', 'return text.upper() + "?"')
+    second = _run(plain, "--impacta")
+    assert "1 failed" in second.stdout, second.stdout
+    assert "test_cli_shouts" in second.stdout
+
+
+@pytest.mark.skipif(not hasattr(os, "fork"), reason="needs fork")
+def test_code_run_in_a_forked_worker_selects_the_test_that_started_it(plain: Path) -> None:
+    (plain / "src/shop/workers.py").write_text(
+        "def double(n):\n    return n * 2\n", encoding="utf-8"
+    )
+    (plain / "tests/test_workers.py").write_text(
+        "import multiprocessing\n\n"
+        "from shop import workers\n\n\n"
+        "def work(n, queue):\n"
+        "    queue.put(workers.double(n))\n\n\n"
+        "def test_worker_doubles():\n"
+        "    context = multiprocessing.get_context('fork')\n"
+        "    queue = context.Queue()\n"
+        "    process = context.Process(target=work, args=(21, queue))\n"
+        "    process.start()\n"
+        "    process.join()\n"
+        "    assert queue.get(timeout=5) == 42\n",
+        encoding="utf-8",
+    )
+    assert "12 passed" in _run(plain, "--impacta").stdout
+    # A different length: an edit within the same second and of the same size
+    # would leave Python running the old cached bytecode.
+    _edit(plain / "src/shop/workers.py", "return n * 2", "return n * 2 + 1")
+    second = _run(plain, "--impacta")
+    assert "1 failed" in second.stdout, second.stdout
+    assert "test_worker_doubles" in second.stdout
+
+
+def test_a_server_started_by_a_fixture_selects_the_tests_using_it(plain: Path) -> None:
+    (plain / "src/shop/server.py").write_text(
+        "import sys\n\n\n"
+        "def answer(line):\n"
+        "    return line.strip()[::-1]\n\n\n"
+        "def main():\n"
+        "    for line in sys.stdin:\n"
+        "        print(answer(line), flush=True)\n\n\n"
+        "if __name__ == '__main__':\n"
+        "    main()\n",
+        encoding="utf-8",
+    )
+    (plain / "tests/test_server.py").write_text(
+        "import os\n"
+        "import subprocess\n"
+        "import sys\n\n"
+        "import pytest\n\n\n"
+        "@pytest.fixture(scope='module')\n"
+        "def server():\n"
+        "    env = dict(os.environ, PYTHONPATH='src')\n"
+        "    process = subprocess.Popen(\n"
+        "        [sys.executable, '-m', 'shop.server'], env=env, text=True,\n"
+        "        stdin=subprocess.PIPE, stdout=subprocess.PIPE,\n"
+        "    )\n"
+        "    yield process\n"
+        "    process.terminate()\n"
+        "    process.wait()\n\n\n"
+        "def test_server_reverses(server):\n"
+        "    server.stdin.write('abc\\n')\n"
+        "    server.stdin.flush()\n"
+        "    assert server.stdout.readline() == 'cba\\n'\n",
+        encoding="utf-8",
+    )
+    assert "12 passed" in _run(plain, "--impacta").stdout
+    _edit(plain / "src/shop/server.py", "[::-1]", "[::-1] + '?'")
+    second = _run(plain, "--impacta")
+    assert "1 failed" in second.stdout, second.stdout
+    assert "test_server_reverses" in second.stdout
+
+
+def test_code_run_in_a_subprocess_is_measured_under_xdist(plain: Path) -> None:
+    pytest.importorskip("xdist")
+    _subprocess_project(plain)
+    assert "12 passed" in _run(plain, "--impacta", "-n", "2").stdout
+    _edit(plain / "src/shop/cli.py", 'return text.upper() + "!"', 'return text.upper() + "!?"')
+    second = _run(plain, "--impacta", "-n", "2")
+    assert "1 failed" in second.stdout, second.stdout
+
+
+def test_code_run_in_a_spawned_worker_selects_the_test_that_started_it(plain: Path) -> None:
+    (plain / "src/shop/workers.py").write_text(
+        "def double(n):\n    return n * 2\n", encoding="utf-8"
+    )
+    (plain / "tests/test_workers.py").write_text(
+        "import multiprocessing\n\n"
+        "from shop import workers\n\n\n"
+        "def test_worker_doubles():\n"
+        "    with multiprocessing.get_context('spawn').Pool(1) as pool:\n"
+        "        assert pool.apply(workers.double, (21,)) == 42\n",
+        encoding="utf-8",
+    )
+    assert "12 passed" in _run(plain, "--impacta").stdout
+    _edit(plain / "src/shop/workers.py", "return n * 2", "return n * 2 + 1")
+    second = _run(plain, "--impacta")
+    assert "1 failed" in second.stdout, second.stdout
