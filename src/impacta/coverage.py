@@ -9,11 +9,13 @@ import subprocess
 import sys
 import threading
 import time
+import warnings
 from collections import defaultdict
 from collections.abc import Mapping, Sequence
 from pathlib import Path
 
 import coverage
+from coverage.exceptions import CoverageWarning
 from coverage.numbits import numbits_union
 
 from impacta.config import Config
@@ -99,8 +101,14 @@ def combine_data(work_dir: Path, data_file: Path) -> None:
     if not parts:
         return
     combined = coverage.Coverage(data_file=str(data_file), config_file=False)
-    combined.combine(parts, keep=False)
+    with warnings.catch_warnings():
+        # A child process killed while saving (a test that kills it on purpose)
+        # leaves a file that is not coverage data: its lines are lost, nothing more.
+        warnings.simplefilter("ignore", CoverageWarning)
+        combined.combine(parts, keep=False)
     combined.save()
+    for leftover in work_dir.glob(f"{data_file.name}.*"):
+        leftover.unlink(missing_ok=True)  # the unreadable ones combine() kept
 
 
 def run_with_coverage(
