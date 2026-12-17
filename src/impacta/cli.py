@@ -452,27 +452,27 @@ def watch(
         subprocess.run(command, cwd=config.root, check=False)
         console.print("[dim]impacta: watching for changes (Ctrl+C to stop)[/dim]")
 
-    seen = stat_all(config.root, skip=skip)
+    seen = stat_all(config.root, skip=skip, outside=config.outside_paths)
     run()
-    after = stat_all(config.root, skip=skip)
+    after = stat_all(config.root, skip=skip, outside=config.outside_paths)
     try:
         while True:
             if not _edited_during_run(seen, after):
                 seen = after
                 time.sleep(interval)
-            now = stat_all(config.root, skip=skip)
+            now = stat_all(config.root, skip=skip, outside=config.outside_paths)
             if now == seen:
                 continue
             # Let a burst of saves (an editor, a formatter, a git checkout) settle.
             while True:
                 time.sleep(min(interval, 0.2))
-                settled = stat_all(config.root, skip=skip)
+                settled = stat_all(config.root, skip=skip, outside=config.outside_paths)
                 if settled == now:
                     break
                 now = settled
             seen = now
             run()
-            after = stat_all(config.root, skip=skip)
+            after = stat_all(config.root, skip=skip, outside=config.outside_paths)
     except KeyboardInterrupt:
         console.print()
 

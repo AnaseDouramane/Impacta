@@ -273,7 +273,10 @@ def runs_whole_suite(pytest_args: Sequence[str]) -> bool:
 
 
 def read_coverage_data(
-    data_file: Path, root: Path, results: Mapping[str, TestResult] | None = None
+    data_file: Path,
+    root: Path,
+    results: Mapping[str, TestResult] | None = None,
+    outside: Sequence[str] = (),
 ) -> CoverageSnapshot:
     """Read a coverage.py data file and group executed lines by test and file.
 
@@ -290,14 +293,19 @@ def read_coverage_data(
     fixtures: dict[str, dict[str, bytes]] = defaultdict(dict)
     import_time: dict[str, bytes] = {}
     root = root.resolve()
+    # Packages of the same monorepo, beyond root: kept as ../ paths.
+    beyond = [(root / folder).resolve() for folder in outside]
     relative_paths: dict[int, str | None] = {}
     connection = sqlite3.connect(f"file:{data_file}?mode=ro", uri=True)
     try:
         for file_id, measured in connection.execute("SELECT id, path FROM file"):
             path = Path(measured).resolve()
-            relative_paths[int(file_id)] = (
-                path.relative_to(root).as_posix() if path.is_relative_to(root) else None
-            )
+            if path.is_relative_to(root):
+                relative_paths[int(file_id)] = path.relative_to(root).as_posix()
+            elif any(path.is_relative_to(folder) for folder in beyond):
+                relative_paths[int(file_id)] = Path(os.path.relpath(path, root)).as_posix()
+            else:
+                relative_paths[int(file_id)] = None
         contexts = {
             int(context_id): str(name)
             for context_id, name in connection.execute("SELECT id, context FROM context")

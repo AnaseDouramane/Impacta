@@ -63,6 +63,13 @@ class Config:
         return self.root / self.store_dir
 
     @property
+    def outside_paths(self) -> tuple[str, ...]:
+        """Folders beyond the project root it tracks: other packages of a monorepo."""
+        return tuple(
+            path for path in (*self.source_paths, *self.test_paths) if path.startswith("../")
+        )
+
+    @property
     def map_path(self) -> Path:
         """The coverage map's file: one per named environment."""
         name = f"map-{self.environment}.sqlite" if self.environment else "map.sqlite"
@@ -104,7 +111,13 @@ def load_config(start: Path | None = None) -> Config:
     if "language" not in values and (root / GO_MOD).is_file() and not pyproject.is_file():
         values["language"] = "go"
     language = languages.get_language(values.get("language", "python"))
-    values.setdefault("source_paths", _existing_or_root(root, language.default_source_paths))
+    if "source_paths" not in values:
+        defaults = _existing_or_root(root, language.default_source_paths)
+        if values.get("language", "python") == "python":
+            # Packages of the same monorepo (a uv workspace, a sibling installed
+            # with pip install -e): a change there reaches this project's tests.
+            defaults += tuple(p for p in local_packages(root) if p not in defaults)
+        values["source_paths"] = defaults
     if "test_paths" not in values and values.get("language", "python") == "python":
         testpaths = pytest_testpaths(root)
         if testpaths:
@@ -116,6 +129,55 @@ def load_config(start: Path | None = None) -> Config:
 
 
 ENV_ENVIRONMENT = "IMPACTA_ENV"
+
+
+def local_packages(root: Path) -> list[str]:
+    """Code of other projects installed in editable mode in this interpreter.
+
+    Relative to ``root`` (``../core/src``): their changes reach this
+    project's tests as surely as its own. The project itself, and anything
+    inside it, is left out.
+    """
+    import importlib.metadata
+    import json
+    from urllib.parse import unquote, urlparse
+
+    found: list[str] = []
+    resolved_root = root.resolve()
+    for dist in importlib.metadata.distributions():
+        try:
+            text = dist.read_text("direct_url.json")
+        except (OSError, ValueError):
+            continue
+        if not text:
+            continue
+        try:
+            info = json.loads(text)
+        except ValueError:
+            continue
+        if not info.get("dir_info", {}).get("editable"):
+            continue
+        if dist.metadata["Name"] == "impacta":
+            continue  # the tool, not the project (when Impacta itself is developed)
+        url = urlparse(str(info.get("url", "")))
+        if url.scheme != "file":
+            continue
+        path = Path(unquote(url.path)).resolve()
+        if path == resolved_root or path.is_relative_to(resolved_root):
+            continue
+        if resolved_root.is_relative_to(path):
+            continue  # a project containing this one: its code is not a package of it
+        if (path / "src").is_dir():
+            path = path / "src"
+        if not path.is_dir():
+            continue
+        try:
+            relative = Path(os.path.relpath(path, resolved_root)).as_posix()
+        except ValueError:  # another drive on Windows
+            continue
+        if relative not in found:
+            found.append(relative)
+    return sorted(found)
 
 
 def _existing_or_root(root: Path, defaults: tuple[str, ...]) -> tuple[str, ...]:

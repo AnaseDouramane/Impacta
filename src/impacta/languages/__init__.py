@@ -126,9 +126,18 @@ class Language(ABC):
 
     @abstractmethod
     def full_suite_reasons(
-        self, changes: Iterable[ChangedFile], contents: ContentPair | None = None
+        self,
+        changes: Iterable[ChangedFile],
+        contents: ContentPair | None = None,
+        *,
+        installs_checked: bool = False,
     ) -> list[str]:
-        """Reasons to run every test: dependency files, runner settings, the language version."""
+        """Reasons to run every test: dependency files, runner settings, the language version.
+
+        ``installs_checked`` says each run compares the installed packages
+        with the map's: then a change to the declared dependencies matters
+        only once installed, and that comparison catches it.
+        """
 
     def scopes(self, changes: Iterable[ChangedFile]) -> dict[PurePosixPath, str]:
         """Directories whose every test a change affects (a changed ``conftest.py``), with why."""

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import inspect
 import re
 from collections.abc import Callable, Collection
 from dataclasses import dataclass, field
@@ -215,8 +216,19 @@ def select(
         )
         _trace_references(selection, analysis)
         read_base = read_before if store is None or base is None else _git_reader(root, base)
+        # Declared dependencies count once installed, if each run compares installs.
+        installs_checked = (
+            config.check_environment and store is not None and store.environment() is not None
+        )
         _apply_rules(
-            selection, changes, line_changes, analysis, read_base, read_before, precise_test_code
+            selection,
+            changes,
+            line_changes,
+            analysis,
+            read_base,
+            read_before,
+            precise_test_code,
+            installs_checked=installs_checked,
         )
         if store is not None:
             _add_pending(selection, store.pending())
@@ -669,6 +681,8 @@ def _apply_rules(
     read_base: Reader,
     read_before: Reader,
     precise_test_code: Collection[str] = (),
+    *,
+    installs_checked: bool = False,
 ) -> None:
     """Widen the selection for changes the strategies cannot trace, and add always-run tests.
 
@@ -686,7 +700,11 @@ def _apply_rules(
             after = None
         return before, after
 
-    selection.full_suite_reasons.extend(language.full_suite_reasons(changes, contents))
+    if "installs_checked" in inspect.signature(language.full_suite_reasons).parameters:
+        reasons = language.full_suite_reasons(changes, contents, installs_checked=installs_checked)
+    else:  # a language written before the keyword existed
+        reasons = language.full_suite_reasons(changes, contents)
+    selection.full_suite_reasons.extend(reasons)
     selected = {test.path: list(test.reasons) for test in selection.tests}
     if changes or selection.tests:
         for nodeid in config.always_run:

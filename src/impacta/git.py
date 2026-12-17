@@ -3,8 +3,10 @@
 from __future__ import annotations
 
 import hashlib
+import posixpath
 import re
 import subprocess
+from collections.abc import Callable, Iterable
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Literal
@@ -58,7 +60,7 @@ def run_git(root: Path, *args: str) -> str:
 def changed_files(root: Path, base: str, head: str = "HEAD") -> list[ChangedFile]:
     """List the files that differ between two refs, sorted by path."""
     output = run_git(root, "diff", "--name-status", "-z", "--find-renames", base, head)
-    return sorted(parse_name_status(output), key=lambda change: change.path)
+    return sorted(_in_project(root, parse_name_status(output)), key=lambda change: change.path)
 
 
 def working_tree_changes(root: Path, base: str = "HEAD") -> list[ChangedFile]:
@@ -70,11 +72,46 @@ def working_tree_changes(root: Path, base: str = "HEAD") -> list[ChangedFile]:
     tracked = parse_name_status(
         run_git(root, "diff", "--name-status", "-z", "--find-renames", base)
     )
-    untracked = run_git(root, "ls-files", "--others", "--exclude-standard", "-z")
+    # Untracked files of the whole repository, like the diff: a monorepo's
+    # other packages count too.
+    untracked = run_git(
+        root, "ls-files", "--others", "--exclude-standard", "-z", "--full-name", ":/"
+    )
     changes = {change.path: change for change in tracked}
     for path in filter(None, untracked.split("\0")):
         changes.setdefault(path, ChangedFile(path=path, status="added"))
-    return sorted(changes.values(), key=lambda change: change.path)
+    return sorted(_in_project(root, changes.values()), key=lambda change: change.path)
+
+
+def _in_project(root: Path, changes: Iterable[ChangedFile]) -> list[ChangedFile]:
+    """Re-root paths git gives relative to the repository on the project in ``root``.
+
+    The same when the project is the repository; in a monorepo package,
+    ``packages/app/src/x.py`` becomes ``src/x.py`` and a sibling's
+    ``packages/core/src/y.py`` becomes ``../core/src/y.py``.
+    """
+    rebase = _rebaser(root)
+    return [
+        ChangedFile(
+            path=rebase(change.path),
+            status=change.status,
+            old_path=rebase(change.old_path) if change.old_path else None,
+        )
+        for change in changes
+    ]
+
+
+def _rebaser(root: Path) -> Callable[[str], str]:
+    prefix = run_git(root, "rev-parse", "--show-prefix").strip()
+    if not prefix:
+        return lambda path: path
+
+    def rebase(path: str) -> str:
+        if path.startswith(prefix):
+            return path[len(prefix) :]
+        return posixpath.relpath(path, prefix.rstrip("/"))
+
+    return rebase
 
 
 def parse_name_status(output: str) -> list[ChangedFile]:
@@ -123,7 +160,12 @@ def changed_lines(root: Path, base: str, head: str | None = None) -> list[FileLi
     args += ["--find-renames", base]
     if head is not None:
         args.append(head)
-    return parse_unified_diff(run_git(root, *args))
+    rebase = _rebaser(root)
+    changes = parse_unified_diff(run_git(root, *args))
+    for change in changes:
+        change.old_path = rebase(change.old_path) if change.old_path else None
+        change.new_path = rebase(change.new_path) if change.new_path else None
+    return changes
 
 
 def parse_unified_diff(diff: str) -> list[FileLineChanges]:

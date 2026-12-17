@@ -140,12 +140,15 @@ def _write_child_config(data_file: Path, sources: Sequence[str]) -> str:
         "parallel = true",
         "branch = false",
         "core = ctrace",
-        "sigterm = true",  # servers stopped with terminate() still save
         f"context = ${{{ENV_CONTEXT}}}",
         f"patch = {', '.join(patches)}",
+        # Makes the save at exit safe from a SIGTERM arriving during it.
+        "plugins = impacta.coverage_child",
         "disable_warnings = no-data-collected, module-not-measured, "
         "module-not-imported, no-ctracer",
     ]
+    if os.name != "nt":
+        lines.append("sigterm = true")  # servers stopped with terminate() still save
     if sources:
         lines.append("source =")
         lines.extend(f"    {source}" for source in sources)

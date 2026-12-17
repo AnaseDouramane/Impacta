@@ -71,17 +71,41 @@ _OTHER_TOOLS = {
     "impacta",
 }
 
+# What only says which packages to install: with the installed packages
+# compared on every run, these change nothing until installed.
+DEPENDENCY_PATTERNS = (
+    ".python-version",
+    "uv.lock",
+    "poetry.lock",
+    "pdm.lock",
+    "Pipfile",
+    "Pipfile.lock",
+    "requirements*.txt",
+    "constraints*.txt",
+)
+_PROJECT_DEPENDENCIES = {"dependencies", "optional-dependencies", "requires-python"}
+_DEPENDENCY_TOOLS = {"uv", "pdm"}
+
 ContentPair = Callable[[str], tuple[str | None, str | None]]
 
 
 def full_suite_reasons(
-    changes: Iterable[ChangedFile], contents: ContentPair | None = None
+    changes: Iterable[ChangedFile],
+    contents: ContentPair | None = None,
+    *,
+    installs_checked: bool = False,
 ) -> list[str]:
     """Reasons to run every test, one per triggering file.
 
     With ``contents``, which returns a file before and after the change, a
     ``pyproject.toml`` whose changes are all in metadata or in other tools'
     settings (a version bump, a new linter rule) does not count.
+
+    With ``installs_checked`` (each run compares the installed packages with
+    the map's), declared dependencies do not count either: lock and
+    requirements files, ``.python-version``, and the dependency parts of
+    ``pyproject.toml``. Until installed they change nothing a test sees, and
+    once installed the comparison runs every test.
     """
     reasons = []
     for change in changes:
@@ -89,10 +113,12 @@ def full_suite_reasons(
             name = PurePosixPath(path).name
             if not any(fnmatch(name, pattern) for pattern in FULL_SUITE_PATTERNS):
                 continue
+            if installs_checked and any(fnmatch(name, p) for p in DEPENDENCY_PATTERNS):
+                break
             if (
                 name == "pyproject.toml"
                 and contents is not None
-                and not pyproject_affects_tests(*contents(path))
+                and not pyproject_affects_tests(*contents(path), installs_checked=installs_checked)
             ):
                 break
             reasons.append(f"{path} changed and can affect every test")
@@ -100,7 +126,9 @@ def full_suite_reasons(
     return reasons
 
 
-def pyproject_affects_tests(before: str | None, after: str | None) -> bool:
+def pyproject_affects_tests(
+    before: str | None, after: str | None, *, installs_checked: bool = False
+) -> bool:
     """Whether a pyproject.toml change touches what tests can see.
 
     Dependencies, the Python version, entry points, the build, packaging and
@@ -110,19 +138,22 @@ def pyproject_affects_tests(before: str | None, after: str | None) -> bool:
     if before is None or after is None:
         return True
     try:
-        return _relevant(tomllib.loads(before)) != _relevant(tomllib.loads(after))
+        old, new = tomllib.loads(before), tomllib.loads(after)
     except tomllib.TOMLDecodeError:
         return True
+    return _relevant(old, installs_checked) != _relevant(new, installs_checked)
 
 
-def _relevant(data: dict[str, Any]) -> dict[str, Any]:
+def _relevant(data: dict[str, Any], installs_checked: bool = False) -> dict[str, Any]:
     relevant = dict(data)
+    left_out = _PROJECT_METADATA | (_PROJECT_DEPENDENCIES if installs_checked else set())
     if isinstance(relevant.get("project"), dict):
-        relevant["project"] = {
-            k: v for k, v in relevant["project"].items() if k not in _PROJECT_METADATA
-        }
+        relevant["project"] = {k: v for k, v in relevant["project"].items() if k not in left_out}
+    if installs_checked:
+        relevant.pop("dependency-groups", None)
     if isinstance(relevant.get("tool"), dict):
-        relevant["tool"] = {k: v for k, v in relevant["tool"].items() if k not in _OTHER_TOOLS}
+        other = _OTHER_TOOLS | (_DEPENDENCY_TOOLS if installs_checked else set())
+        relevant["tool"] = {k: v for k, v in relevant["tool"].items() if k not in other}
     return relevant
 
 

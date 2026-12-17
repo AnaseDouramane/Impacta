@@ -452,7 +452,9 @@ def _record(state: _Session) -> Recorded:
     results = read_results(state.work_dir / "results.json")
     collection = read_collection(state.work_dir / "collection.json")
     if data_file.is_file():
-        snapshot = read_coverage_data(data_file, state.project.root, results)
+        snapshot = read_coverage_data(
+            data_file, state.project.root, results, state.project.outside_paths
+        )
     else:
         from impacta.store import CoverageSnapshot
 

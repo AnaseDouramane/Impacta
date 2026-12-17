@@ -260,6 +260,7 @@ class CoverageMap:
 
     def __init__(self, path: Path) -> None:
         self.path = path
+        self.outside: tuple[str, ...] = ()  # folders beyond the root it tracks (monorepos)
         path.parent.mkdir(parents=True, exist_ok=True)
         try:
             self.connection = sqlite3.connect(path)
@@ -273,7 +274,9 @@ class CoverageMap:
 
     @classmethod
     def open(cls, config: Config) -> CoverageMap:
-        return cls(config.map_path)
+        store = cls(config.map_path)
+        store.outside = config.outside_paths
+        return store
 
     def close(self) -> None:
         self.connection.close()
@@ -357,7 +360,7 @@ class CoverageMap:
         it, the project is scanned now.
         """
         if manifest is None:
-            manifest = scan(root, skip=self.skip_dirs(root))
+            manifest = scan(root, skip=self.skip_dirs(root), outside=self.outside)
         self.set_manifest(manifest, root)
         self.stamp_commit(root)
 
@@ -383,7 +386,7 @@ class CoverageMap:
     def scan(self, root: Path, previous: Manifest | None = None) -> Manifest:
         """The project's files now, reusing the hashes of files that look untouched."""
         known = self.manifest() if previous is None else previous
-        return scan(root, known, skip=self.skip_dirs(root))
+        return scan(root, known, skip=self.skip_dirs(root), outside=self.outside)
 
     @property
     def commit(self) -> str | None:
