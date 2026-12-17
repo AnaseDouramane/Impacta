@@ -396,6 +396,104 @@ The data mutants found the last holes:
 
 A file of test data that no code names goes to the test files beside it.
 
+## Sixth round: child processes, frameworks, order and monorepos
+
+The fifth round left four cases unmeasured. Each is now handled, and checked on
+real projects.
+
+### Child processes
+
+A test that runs the project in a child process now records the lines the child
+runs, under that test:
+- `subprocess`;
+- `multiprocessing` with spawn or forkserver, pools included;
+- a server started by a fixture, recorded for the tests using the fixture.
+
+coverage.py's start-up hook measures each Python child under the context of the
+test that started it.
+
+Three problems came up along the way:
+- **Hang**: the first version also measured children made with fork, and pytest's
+  own suite hung on a pool of forked workers. A pool stops its workers with SIGTERM,
+  and the handler needed to save their data could leave one of them alive.
+  Forked children are no longer measured: a test that forks counts as running every
+  line of the project modules it had loaded. That selects more for that test, and
+  never less.
+- **Lost lines**: a pool worker stopped with SIGTERM while saving its data at exit
+  left an empty file, about once in seven runs under load. A SIGTERM during the
+  save now waits for it to finish: 0 lost in 45 runs.
+- **Cost**: measuring children has a price. pytest's first run, which starts about a
+  thousand Python children, goes from 329 s to 435 s. `measure-children = false`
+  turns it off.
+
+### Frameworks
+
+Three projects built on frameworks whose "magic" could hide what a test runs:
+
+| Project | Tests | What it exercises | Mutants caught | Tests run (median) |
+| --- | --- | --- | --- | --- |
+| Django REST framework | 1,700 | pytest-django, a database per test, templates | 5/5 | 50% |
+| FastAPI | 5,300 | dependency injection, servers under test, anyio | 6/6 | 97% |
+| LangChain core | 3,100 | pytest-asyncio, syrupy snapshots, a monorepo package | 9/9 | 11% |
+
+The two high shares come from the commits themselves, not from the mutants:
+- in FastAPI, both commits change code that runs at import time in the router,
+  which every test loads;
+- in Django REST framework, one commit adds templates named in a class-level table
+  of the renderer.
+
+What these projects showed, now fixed:
+- a change to declared dependencies (`pyproject.toml`, lock and requirements files)
+  ran every test, even before anything was installed. Every run now compares the
+  installed packages with the map's, and runs everything only once they change;
+- a run with nothing affected exited with "no tests collected" when syrupy put the
+  status back;
+- tests outside what pytest was asked to run (`pytest tests/unit_tests`) were
+  counted as selected, and announced as owed on every run;
+- a data file named inside a function selected every test importing the module.
+  It now selects the tests that ran that line, and `rates.json` no longer matches
+  `tax_rates.json`.
+
+### Tests that depend on another test
+
+Coverage cannot see state that one test leaves behind for another. The new
+`impacta check-order TEST` finds the pair:
+1. it runs the test alone, then after the tests before it;
+2. when the outcome differs, it halves those tests until the one responsible is
+   left (about 12 runs for 1,000 tests);
+3. it records the pair: from then on, selecting either test runs both, in their
+   usual order.
+
+A run also points out failures that nothing in the change explains. On a project
+where one test leaves a setting changed, a change to that test makes the other one
+fail only in a full run. Impacta names it, and after `check-order` both run together.
+
+### Monorepos
+
+In a package of a monorepo, git gives paths relative to the repository, and
+Impacta compared them with paths relative to the package. As a result, `--base`
+and CI mode selected nothing at all there.
+
+Paths are now rooted on the package. Sibling packages installed in editable mode
+(a uv workspace, `pip install -e ../core`) are tracked too: a change in
+`packages/core` selects the tests of `packages/app` that run it.
+
+### Every earlier mutant, again
+
+With the final code, every mutant of the fifth round and of this one was scored again:
+
+| Set | Caught |
+| --- | --- |
+| pytest, Sphinx, pylint: source | 11/11 |
+| Sphinx, pylint: data files | 8/8 |
+| Django REST framework, FastAPI, LangChain core | 20/20 |
+| The 152 mutants of the earlier rounds (seven projects) | 152/152 |
+
+On those 152, the share of tests run is unchanged on four projects. It drops on
+cookiecutter, from 25.5% to 18.3%, with the narrower data-file tracing. It rises
+by one or two points on cachetools, csvkit and yamllint, whose tests run the
+command line in subprocesses that are now measured.
+
 ## A correction found on the way
 
 Building the real-fix replay exposed a bug in the ground truth. pytest stops the
