@@ -56,6 +56,9 @@ how to run it on your own repositories, which is the measurement that matters.
 - **Python and pytest only.** Other test runners and languages are out of scope.
 - **Child processes run by another interpreter** (a separate virtual environment
   without Impacta) are not measured.
+- **On Windows**, a process ended with `terminate()` cannot save what it ran: a
+  multiprocessing child counts as running every line of the project modules the test
+  had loaded, and a server a fixture stops that way is not attributed.
 - **One coverage tracer at a time.** With `pytest-cov` (or `coverage run`) measuring
   the same run, Impacta still selects but cannot update its map for that run.
 - **Overhead.** Building the map runs the suite with per-test coverage, which is slower

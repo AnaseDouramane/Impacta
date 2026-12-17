@@ -23,6 +23,7 @@ import os
 import sys
 from collections.abc import Sequence
 from pathlib import Path
+from typing import Any
 
 import coverage
 import pytest
@@ -103,6 +104,8 @@ def start() -> None:
     _owner = os.getpid()
     if os.environ.get(ENV_CHILDREN) != "0":
         _child_config = _write_child_config(Path(data_file), sources)
+    if os.name == "nt" and not _fork_hook:
+        _note_multiprocessing_children()
     if hasattr(os, "register_at_fork") and not _fork_hook:
         os.register_at_fork(after_in_child=_measure_forked_child, after_in_parent=_note_fork)
         _fork_hook.append(True)
@@ -205,6 +208,25 @@ def _note_fork() -> None:
         if any(path.is_relative_to(root) for root in roots):
             files.add(str(path))
     entry["forked"] = sorted(files)
+
+
+def _note_multiprocessing_children() -> None:
+    """On Windows, treat a test that starts a multiprocessing child like one that forks.
+
+    Windows stops a pool's workers with TerminateProcess, which leaves them no
+    moment to save what they measured: the test counts as running every line
+    of the project modules it had loaded instead.
+    """
+    import multiprocessing.process
+
+    original = multiprocessing.process.BaseProcess.start
+
+    def start(self: Any) -> None:
+        _note_fork()
+        original(self)
+
+    multiprocessing.process.BaseProcess.start = start  # type: ignore[method-assign]
+    _fork_hook.append(True)
 
 
 def _measure_forked_child() -> None:

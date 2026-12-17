@@ -347,6 +347,9 @@ def test_code_run_in_a_forked_worker_selects_the_test_that_started_it(plain: Pat
     assert "test_worker_doubles" in second.stdout
 
 
+@pytest.mark.skipif(
+    os.name == "nt", reason="Windows ends a process with terminate() before it can save"
+)
 def test_a_server_started_by_a_fixture_selects_the_tests_using_it(plain: Path) -> None:
     (plain / "src/shop/server.py").write_text(
         "import sys\n\n\n"
