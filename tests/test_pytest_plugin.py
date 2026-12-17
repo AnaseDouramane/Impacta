@@ -312,7 +312,8 @@ def test_code_run_in_a_subprocess_selects_the_test_that_started_it(plain: Path) 
     assert "12 passed" in _run(plain, "--impacta").stdout
     assert "0 selected" in _run(plain, "--impacta").stdout
     # shout() only ever runs in the child process.
-    _edit(plain / "src/shop/cli.py", 'return text.upper() + "!"', 'return text.upper() + "?"')
+    # A different length: the same size within one second reuses stale bytecode.
+    _edit(plain / "src/shop/cli.py", 'return text.upper() + "!"', 'return text.upper() + "?!"')
     second = _run(plain, "--impacta")
     assert "1 failed" in second.stdout, second.stdout
     assert "test_cli_shouts" in second.stdout
