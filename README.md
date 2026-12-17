@@ -166,6 +166,7 @@ impacta run                # run them and keep the map up to date
 impacta run --budget 60    # only the riskiest tests that fit in 60 seconds
 impacta map status         # what the map knows, and how much changed since
 impacta graph shop.money   # what a module imports, what depends on it, which tests reach it
+impacta check-order TEST    # find the test TEST depends on, and run them together
 ```
 
 `impacta select --json` and `--paths-only` give output for scripts.
@@ -227,6 +228,9 @@ enabled = false
   are not traced.
 - Non-Python files are traced when code names them; the rest are reported as
   untraced unless the optional model layer is enabled.
+- A test whose outcome depends on another test running first (state left behind)
+  cannot be seen in coverage. Impacta points out failures nothing in the change
+  explains, and `impacta check-order` finds the pair so they always run together.
 - With `pytest-cov` measuring the same run, Impacta still selects but cannot update
   its map (one coverage tracer at a time).
 

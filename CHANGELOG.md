@@ -9,6 +9,15 @@ version can change behaviour or configuration.
 
 ### Added
 
+- Code a test runs in a child process (`subprocess`, `multiprocessing` with fork
+  or spawn, a server started by a fixture) is measured and attributed to that test.
+- `impacta check-order TEST` finds the test another one depends on (state left
+  behind) by halving the tests before it; selecting either then runs both. A run
+  points out failures that nothing in the change explains.
+- Monorepos: a package tracks its sibling packages installed in editable mode, and
+  git paths are rooted on the package, so `--base` and CI mode work in a
+  subdirectory of the repository.
+- Benchmark: Django REST framework, FastAPI and LangChain core (`--set frameworks`).
 - `pytest --impacta` needs no setup: the first run records the coverage map, and
   every later run selects from it and updates it, in the same process. It works
   with `-k`, `-m`, paths, `-x`, `--lf` and pytest-xdist, runs failing tests first,
