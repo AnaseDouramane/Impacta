@@ -18,6 +18,7 @@ from coverage.numbits import numbits_union
 
 from impacta.config import Config
 from impacta.coverage_plugin import (
+    ENV_CHILDREN,
     ENV_COLLECTION,
     ENV_DATA_FILE,
     ENV_REPORT,
@@ -132,6 +133,7 @@ def run_with_coverage(
     # the tests that ran it.
     measured = dict.fromkeys([*config.source_paths, *config.test_paths])
     env[ENV_SOURCES] = os.pathsep.join(str(config.root / path) for path in measured)
+    env[ENV_CHILDREN] = "1" if config.measure_children else "0"
     env[ENV_REPORT] = str(report_file)
     env[ENV_COLLECTION] = str(collection_file)
     env.pop(ENV_RUN_ONLY, None)

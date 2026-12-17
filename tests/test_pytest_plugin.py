@@ -429,3 +429,16 @@ def test_tests_outside_the_run_stay_owed_quietly(plain: Path) -> None:
     assert "0 selected" in second.stdout, second.stdout
     # The integration test never ran: a run that includes it runs it.
     assert "1 passed" in _run(plain, "--impacta").stdout
+
+
+def test_child_processes_can_be_left_unmeasured(plain: Path) -> None:
+    _subprocess_project(plain)
+    pyproject = plain / "pyproject.toml"
+    pyproject.write_text(
+        pyproject.read_text(encoding="utf-8") + "\n[tool.impacta]\nmeasure-children = false\n",
+        encoding="utf-8",
+    )
+    assert "12 passed" in _run(plain, "--impacta").stdout
+    _edit(plain / "src/shop/cli.py", 'return text.upper() + "!"', 'return text.upper() + "!?"')
+    # Not measured: only the import graph, which the test does not show, would know.
+    assert "0 selected" in _run(plain, "--impacta").stdout

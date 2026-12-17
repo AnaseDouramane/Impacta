@@ -41,6 +41,8 @@ FIXTURE_CONTEXT = "@fixture:"
 # The context a Python child process records under: the test (or fixture) that
 # started it. Read by the child's coverage configuration.
 ENV_CONTEXT = "IMPACTA_CONTEXT"
+# Set to "0" to leave child processes unmeasured (measure-children = false).
+ENV_CHILDREN = "IMPACTA_MEASURE_CHILDREN"
 # coverage.py's own start-up hook (a .pth file it installs) measures any Python
 # process started while this names a configuration file.
 COVERAGE_PROCESS_START = "COVERAGE_PROCESS_START"
@@ -96,7 +98,8 @@ def start() -> None:
     _coverage.set_option("run:disable_warnings", ["no-data-collected"])
     global _owner, _child_config
     _owner = os.getpid()
-    _child_config = _write_child_config(Path(data_file), sources)
+    if os.environ.get(ENV_CHILDREN) != "0":
+        _child_config = _write_child_config(Path(data_file), sources)
     if hasattr(os, "register_at_fork") and not _fork_hook:
         os.register_at_fork(after_in_child=_measure_forked_child)
         _fork_hook.append(True)

@@ -193,6 +193,7 @@ def _begin(early_config: pytest.Config) -> _Session:
         measured = dict.fromkeys([*project.source_paths, *project.test_paths])
         env |= {
             coverage_plugin.ENV_DATA_FILE: str(work_dir / ".coverage"),
+            coverage_plugin.ENV_CHILDREN: "1" if project.measure_children else "0",
             coverage_plugin.ENV_SOURCES: os.pathsep.join(
                 str(project.root / path) for path in measured
             ),

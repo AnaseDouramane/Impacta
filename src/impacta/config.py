@@ -53,6 +53,10 @@ class Config:
     language: str = "python"  # see impacta.languages
     # Run the whole suite when the interpreter or an installed package changed.
     check_environment: bool = True
+    # Measure the Python child processes tests start (subprocess, multiprocessing):
+    # slower first runs on suites that start many, but changes reached only
+    # through a child select the test that started it.
+    measure_children: bool = True
     # Name of a separate map, for suites run in several environments (tox, CI matrix).
     environment: str = ""
     llm: LLMSettings = field(default_factory=LLMSettings)
@@ -78,7 +82,7 @@ class Config:
 
 _LIST_KEYS = {"source_paths", "test_paths", "ignore", "always_run"}
 _STRING_KEYS = {"store_dir", "language", "environment"}
-_BOOL_KEYS = {"check_environment"}
+_BOOL_KEYS = {"check_environment", "measure_children"}
 _ALLOWED_KEYS = {f.name.replace("_", "-") for f in fields(Config) if f.name != "root"}
 _LLM_KEYS = {f.name.replace("_", "-"): f.name for f in fields(LLMSettings)}
 

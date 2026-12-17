@@ -195,6 +195,7 @@ test-paths = ["tests"]
 ignore = ["docs/*"]                   # changes that never need tests
 always-run = ["tests/test_smoke.py"]  # run whenever anything changes
 check-environment = true              # a new package version runs every test once
+measure-children = true               # code tests run in subprocesses counts too
 language = "python"                   # or "go" (preview)
 
 [tool.impacta.llm]                    # optional, see docs/llm.md
