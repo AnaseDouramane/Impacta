@@ -256,6 +256,13 @@ def _finish(
             selection.llm = {"skipped": llm_note}
     if not selection.needs_full_suite:
         _add_coupled(selection, config)
+    # A test whose file is selected whole runs anyway: one entry, every reason.
+    selection.tests = [
+        SelectedTest(path=nodeid, reasons=tuple(dict.fromkeys(why)))
+        for nodeid, why in sorted(
+            _fold_into_wider({t.path: list(t.reasons) for t in selection.tests}).items()
+        )
+    ]
     results, flaky = _history(config)
     selection.tests = order_tests(selection.tests, results)
     if budget_seconds is not None and not selection.needs_full_suite:

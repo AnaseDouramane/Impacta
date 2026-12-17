@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import contextlib
 import os
 import subprocess
 import tempfile
@@ -12,6 +13,7 @@ from pathlib import Path
 from impacta.config import Config
 from impacta.coverage import read_coverage_data, read_results, run_with_coverage
 from impacta.coverage_plugin import ENV_REPORT
+from impacta.environment import ProbeError, probe, project_name
 from impacta.git import changed_lines
 from impacta.llm.client import LLMClient
 from impacta.results import TestResult
@@ -92,6 +94,9 @@ def build_parent_map(env: RepoEnv, commit: SampledCommit, age: int = 0) -> MapBu
             complete=True,
         )
         store.stamp(env.root)
+        # As a run of pytest --impacta does: later selections compare installs with it.
+        with contextlib.suppress(ProbeError):
+            store.set_environment(probe(str(env.python), project_name(env.root)))
     return MapBuild(
         tests=stats.tests,
         files=stats.files,
