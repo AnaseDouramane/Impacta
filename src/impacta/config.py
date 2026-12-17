@@ -145,6 +145,7 @@ def local_packages(root: Path) -> list[str]:
     import importlib.metadata
     import json
     from urllib.parse import unquote, urlparse
+    from urllib.request import url2pathname
 
     found: list[str] = []
     resolved_root = root.resolve()
@@ -166,7 +167,7 @@ def local_packages(root: Path) -> list[str]:
         url = urlparse(str(info.get("url", "")))
         if url.scheme != "file":
             continue
-        path = Path(unquote(url.path)).resolve()
+        path = Path(url2pathname(unquote(url.path))).resolve()  # C:\\... on Windows
         if path == resolved_root or path.is_relative_to(resolved_root):
             continue
         if resolved_root.is_relative_to(path):
