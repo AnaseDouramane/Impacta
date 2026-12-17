@@ -37,7 +37,7 @@ def test_select_specs() -> None:
         "itsdangerous",
         "click",
     ]
-    regular = [s for s in specs if not s.large]
+    regular = [s for s in specs if not s.large and not s.framework]
     assert select_specs(specs, None) == regular  # "all" leaves the large suites out
     assert [s.name for s in select_specs(specs, None, "large")] == [
         "pytest",
@@ -45,6 +45,12 @@ def test_select_specs() -> None:
         "sqlalchemy",
         "pylint",
     ]
+    assert [s.name for s in select_specs(specs, None, "frameworks")] == [
+        "django-rest-framework",
+        "fastapi",
+        "langchain-core",
+    ]
+    assert all(s.package_dir == "libs/core" for s in specs if s.name == "langchain-core")
     with pytest.raises(ManifestError, match="unknown"):
         select_specs(specs, ["nope"])
 

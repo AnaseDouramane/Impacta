@@ -57,6 +57,7 @@ class _Session:
     note: str = ""
     exitstatus: int | None = None
     deselected: int = 0
+    kept: int | None = None  # tests collected and selected, when this process collected
     missing: list[str] = field(default_factory=list)
     lines: list[str] = field(default_factory=list)
 
@@ -260,6 +261,8 @@ def pytest_collection_modifyitems(
         drop: list[pytest.Item] = []
         for item in items:
             (keep if selected(ids[id(item)], chosen) else drop).append(item)
+        if state is not None:
+            state.kept = len(keep)
         if drop:
             config.hook.pytest_deselected(items=drop)
             items[:] = keep
@@ -309,8 +312,10 @@ def pytest_report_collectionfinish(config: pytest.Config) -> list[str]:
         lines += [f"  {reason}" for reason in selection.full_suite_reasons]
         return lines
     changed = len(selection.changed_files)
+    # Selected tests outside what pytest was asked to run do not count here.
+    count = len(selection.tests) if state.kept is None else state.kept
     lines.append(
-        f"impacta: {len(selection.tests)} selected, {state.deselected} deselected; "
+        f"impacta: {count} selected, {state.deselected} deselected; "
         f"{changed} file(s) changed since {selection.since}"
     )
     if selection.dropped_by_budget:
@@ -345,10 +350,17 @@ def pytest_sessionfinish(session: pytest.Session, exitstatus: int) -> object:
     state = session.config.stash.get(_SESSION, None)
     if state is not None:
         state.exitstatus = int(exitstatus)
-        # Nothing affected by the changes is a success, not "no tests collected".
-        if exitstatus == pytest.ExitCode.NO_TESTS_COLLECTED and not state.run_all:
-            session.exitstatus = pytest.ExitCode.OK
-    return (yield)
+    result = yield
+    # Nothing affected by the changes is a success, not "no tests collected".
+    # Checked after the other plugins, some of which put the status back
+    # (syrupy ORs it into its own).
+    if (
+        state is not None
+        and not state.run_all
+        and session.exitstatus == pytest.ExitCode.NO_TESTS_COLLECTED
+    ):
+        session.exitstatus = pytest.ExitCode.OK
+    return result
 
 
 @pytest.hookimpl(trylast=True)
@@ -369,10 +381,10 @@ def pytest_unconfigure(config: pytest.Config) -> None:
         return
     if recorded.action == "kept":
         _say(config, f"impacta: the map was not updated ({recorded.detail})")
-    elif recorded.pending:
+    elif recorded.pending_here:
         _say(
             config,
-            f"impacta: {recorded.pending} test(s) will run again next time "
+            f"impacta: {recorded.pending_here} test(s) will run again next time "
             "(failing, or affected but not run this time)",
         )
 

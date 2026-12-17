@@ -1,6 +1,6 @@
 from pathlib import Path, PurePosixPath
 
-from helpers import GitRepo, sample_repo_with_map
+from helpers import GitRepo, build_map, sample_repo_with_map
 from impacta.config import load_config
 from impacta.engine import select
 from impacta.references import find_references, python_files
@@ -22,9 +22,13 @@ def test_data_file_change_selects_tests_through_the_reading_module(git_repo: Git
     repo = sample_repo_with_map(git_repo)
     (repo.root / "src/shop/data/tax_rates.json").write_text('{"IT": 22, "FR": 20, "DE": 21}\n')
     selection = select(load_config(repo.root))
-    assert selection.nodeids == ["tests/test_checkout.py"]
-    assert selection.explain("tests/test_checkout.py") == (
-        "uses shop.config, which reads src/shop/data/tax_rates.json",
+    # The two tests that run the line of shop/config.py naming the file.
+    assert selection.nodeids == [
+        "tests/test_checkout.py::test_receipt",
+        "tests/test_checkout.py::test_total_with_tax",
+    ]
+    assert selection.explain("tests/test_checkout.py::test_receipt") == (
+        "runs the lines of src/shop/config.py that name src/shop/data/tax_rates.json",
     )
     assert selection.untraced_changes == []
 
@@ -121,3 +125,27 @@ def test_test_data_nothing_names_goes_to_the_tests_beside_it() -> None:
         "tests/primer/test_primer.py",
     ]
     assert _nearest_tests("tests/data/x.csv", tests) == ["tests/test_other.py"]
+
+
+def test_a_data_file_named_inside_a_function_selects_the_tests_running_that_line(
+    git_repo: GitRepo,
+) -> None:
+    repo = sample_repo_with_map(git_repo)
+    (repo.root / "src/shop/rates.json").write_text('{"vat": 20}\n')
+    money = repo.root / "src/shop/money.py"
+    money.write_text(
+        money.read_text()
+        + "\n\ndef vat():\n"
+        + "    import json, pathlib\n"
+        + "    path = pathlib.Path(__file__).with_name('rates.json')\n"
+        + "    return json.loads(path.read_text())['vat']\n"
+    )
+    (repo.root / "tests/test_vat.py").write_text(
+        "from shop.money import vat\n\n\ndef test_vat():\n    assert vat() == 20\n"
+    )
+    repo.commit("vat")
+    build_map(repo)
+    (repo.root / "src/shop/rates.json").write_text('{"vat": 22}\n')
+    selection = select(load_config(repo.root))
+    # Not every test importing shop.money: only the one running the line.
+    assert selection.nodeids == ["tests/test_vat.py::test_vat"]

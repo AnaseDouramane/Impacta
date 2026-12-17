@@ -411,3 +411,21 @@ def test_code_run_in_a_spawned_worker_selects_the_test_that_started_it(plain: Pa
     _edit(plain / "src/shop/workers.py", "return n * 2", "return n * 2 + 1")
     second = _run(plain, "--impacta")
     assert "1 failed" in second.stdout, second.stdout
+
+
+def test_tests_outside_the_run_stay_owed_quietly(plain: Path) -> None:
+    """pytest tests/unit, in a project whose tests folder also has tests/integration."""
+    unit, integration = plain / "tests/unit", plain / "tests/integration"
+    unit.mkdir()
+    integration.mkdir()
+    for test in (plain / "tests").glob("test_*.py"):
+        test.rename(unit / test.name)
+    (integration / "test_api.py").write_text("def test_api():\n    assert True\n", encoding="utf-8")
+    first = _run(plain, "--impacta", "tests/unit")
+    assert "11 passed" in first.stdout, first.stdout
+    assert "will run again" not in first.stdout
+    second = _run(plain, "--impacta", "tests/unit")
+    assert second.returncode == 0, second.stdout
+    assert "0 selected" in second.stdout, second.stdout
+    # The integration test never ran: a run that includes it runs it.
+    assert "1 passed" in _run(plain, "--impacta").stdout

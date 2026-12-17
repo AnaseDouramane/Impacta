@@ -103,6 +103,10 @@ class Recorded:
     action: str  # "built", "updated" or "kept"
     detail: str = ""
     pending: int = 0
+    # Of those, the ones this run was asked for: tests outside what pytest was
+    # asked to run (pytest tests/unit, in a project with tests/integration)
+    # stay owed without being announced every run.
+    pending_here: int = 0
 
 
 def finish_run(
@@ -145,7 +149,7 @@ def finish_run(
             pending = _not_run_since_build(config, results, collection)
             pending.update(_failures(results, collection))
             store.set_pending(pending)
-            return Recorded("built", pending=len(pending))
+            return Recorded("built", pending=len(pending), pending_here=_asked(pending, collection))
         if start.rebuild:
             return Recorded("kept", "the map needs a run of the whole suite")
         owed = {**store.pending(), **start.owed}
@@ -160,7 +164,7 @@ def finish_run(
         )
         store.set_pending(pending)
         store.stamp_commit(root)
-        return Recorded("updated", pending=len(pending))
+        return Recorded("updated", pending=len(pending), pending_here=_asked(pending, collection))
 
 
 def _not_run_since_build(
@@ -259,6 +263,13 @@ def still_owed(
         if any(item not in results for item in named):
             left[selected] = reason
     return left
+
+
+def _asked(pending: Mapping[str, str], collection: Collection | None) -> int:
+    """How many of ``pending`` the run's arguments include."""
+    if collection is None or not collection.args:
+        return len(pending)
+    return sum(1 for nodeid in pending if any(_within(arg, nodeid) for arg in collection.args))
 
 
 def _within(arg: str, selected: str) -> bool:

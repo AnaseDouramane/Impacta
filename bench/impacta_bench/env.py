@@ -109,7 +109,7 @@ def prepare(spec: RepoSpec, work_dir: Path) -> RepoEnv:
                 "--python",
                 python,
                 "-e",
-                root,
+                _package(root, spec),
                 "-e",
                 IMPACTA_ROOT,
                 *packages,
@@ -122,6 +122,12 @@ def prepare(spec: RepoSpec, work_dir: Path) -> RepoEnv:
         )
         marker.write_text(fingerprint)
     return RepoEnv(spec=spec, root=root, python=python, store_dir="../impacta-store")
+
+
+def _package(root: Path, spec: RepoSpec) -> str:
+    """The project to install in editable mode, with its extras."""
+    path = str((root / spec.package_dir).resolve())
+    return f"{path}[{','.join(spec.extras)}]" if spec.extras else path
 
 
 def checkout(root: Path, commit: str) -> None:
@@ -146,6 +152,14 @@ def clear_bytecode(root: Path) -> None:
 def _install_fingerprint(spec: RepoSpec) -> str:
     impacta_pyproject = (IMPACTA_ROOT / "pyproject.toml").read_bytes()
     payload = repr(
-        (spec.ref, spec.install, spec.python, os.fspath(IMPACTA_ROOT), TOOL_PACKAGES)
+        (
+            spec.ref,
+            spec.install,
+            spec.python,
+            spec.package_dir,
+            spec.extras,
+            os.fspath(IMPACTA_ROOT),
+            TOOL_PACKAGES,
+        )
     ).encode()
     return hashlib.sha256(payload + impacta_pyproject).hexdigest()
