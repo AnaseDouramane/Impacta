@@ -38,6 +38,13 @@ ENV_ROOT = "IMPACTA_ROOT"
 ENV_RUN_ONLY = "IMPACTA_RUN_ONLY"
 # Coverage context of a wider fixture's setup. Node ids never start with "@".
 FIXTURE_CONTEXT = "@fixture:"
+# The context a Python child process records under: the test (or fixture) that
+# started it. Read by the child's coverage configuration.
+ENV_CONTEXT = "IMPACTA_CONTEXT"
+# coverage.py's own start-up hook (a .pth file it installs) measures any Python
+# process started while this names a configuration file.
+COVERAGE_PROCESS_START = "COVERAGE_PROCESS_START"
+CHILD_CONFIG = "child-coverage.ini"
 
 _coverage: coverage.Coverage | None = None
 _results: dict[str, dict[str, object]] = {}
@@ -47,6 +54,7 @@ _args: list[str] = []  # what pytest was asked to collect, as project node ids
 _current = ""  # the context of the test being run
 _rootpath: Path | None = None
 _finished = False
+_child_config = ""  # configuration file for child processes, while measuring
 
 
 def project_nodeid(nodeid: str, rootpath: Path | None = None) -> str:
@@ -69,6 +77,7 @@ def start() -> None:
     data_file = os.environ.get(ENV_DATA_FILE)
     if _coverage is not None or not data_file:
         return
+    _take_over_from_parent_run()
     sources = [path for path in os.environ.get(ENV_SOURCES, "").split(os.pathsep) if path]
     _coverage = coverage.Coverage(
         data_file=data_file,
@@ -85,33 +94,105 @@ def start() -> None:
     _coverage.set_option("run:core", "ctrace")
     # With pytest-xdist the main process runs no test, and has nothing to report.
     _coverage.set_option("run:disable_warnings", ["no-data-collected"])
-    global _owner
+    global _owner, _child_config
     _owner = os.getpid()
+    _child_config = _write_child_config(Path(data_file), sources)
     if hasattr(os, "register_at_fork") and not _fork_hook:
-        os.register_at_fork(after_in_child=_stop_in_child)
+        os.register_at_fork(after_in_child=_measure_forked_child)
         _fork_hook.append(True)
     _coverage.start()
+
+
+def _take_over_from_parent_run() -> None:
+    """Stop the measurement an outer Impacta run started in this process.
+
+    A test of an outer run that starts pytest with Impacta (as Impacta's own
+    tests do) measures that process as its child. This run measures itself:
+    the outer one gives way, and this run's children are this run's.
+    """
+    started = os.environ.get(COVERAGE_PROCESS_START, "")
+    if Path(started).name != CHILD_CONFIG:
+        return
+    os.environ.pop(COVERAGE_PROCESS_START, None)
+    os.environ.pop(ENV_CONTEXT, None)
+    outer = coverage.Coverage.current()
+    if outer is not None:
+        with contextlib.suppress(Exception):
+            outer.stop()
+            outer.save()
+
+
+def _write_child_config(data_file: Path, sources: Sequence[str]) -> str:
+    """Write how child processes measure: into the run's data, under the test's context.
+
+    A test that runs the project in a subprocess (a CLI, a server, a worker)
+    exercises code the test's own process never runs. coverage.py measures a
+    Python child when COVERAGE_PROCESS_START names a configuration file; this
+    one sends the child's lines to the data files Impacta combines, under the
+    context of the test that started it.
+    """
+    patches = ["_exit"]  # multiprocessing children leave through os._exit
+    if os.name != "nt":
+        patches += ["fork", "execv"]  # a fork of a fork, and exec, keep measuring
+    lines = [
+        "[run]",
+        f"data_file = {data_file}",
+        "parallel = true",
+        "branch = false",
+        "core = ctrace",
+        "sigterm = true",  # servers stopped with terminate() still save
+        f"context = ${{{ENV_CONTEXT}}}",
+        f"patch = {', '.join(patches)}",
+        "disable_warnings = no-data-collected, module-not-measured, "
+        "module-not-imported, no-ctracer",
+    ]
+    if sources:
+        lines.append("source =")
+        lines.extend(f"    {source}" for source in sources)
+    path = data_file.parent / CHILD_CONFIG
+    path.write_text("\n".join(lines) + "\n", encoding="utf-8")
+    return str(path)
+
+
+def _switch(context: str) -> None:
+    """Record what runs from now on under ``context``, in this process and its children."""
+    if _coverage is None:
+        return
+    _coverage.switch_context(context)
+    if not _child_config or os.getpid() != _owner:
+        return
+    # Only while a test or fixture runs: processes started between tests
+    # (pytest-xdist's workers) are not measured this way.
+    if context:
+        os.environ[ENV_CONTEXT] = context
+        os.environ[COVERAGE_PROCESS_START] = _child_config
+    else:
+        os.environ.pop(ENV_CONTEXT, None)
+        os.environ.pop(COVERAGE_PROCESS_START, None)
 
 
 _owner = 0  # the process that started measuring
 _fork_hook: list[bool] = []
 
 
-def _stop_in_child() -> None:
-    """Stop measuring in a process forked by a test (multiprocessing, os.fork).
+def _measure_forked_child() -> None:
+    """Measure a process forked by a test (multiprocessing, os.fork) on its own.
 
     The child inherits the tracer and coverage.py's open SQLite connection to
-    the parent's data file. Writing through it corrupts that file, and the
-    tracer can change what the child does (SQLAlchemy's tests that fork fail
-    under it). The child's lines are not attributed to the test, as for any
-    other subprocess.
+    the parent's data file: writing through it would corrupt that file. The
+    inherited measurement stops without saving, and the child starts its own,
+    saved to a data file of its own under the context of the test that forked.
     """
     global _coverage
     if _coverage is None or os.getpid() == _owner:
         return
     measuring, _coverage = _coverage, None
     with contextlib.suppress(Exception):
+        measuring._auto_save = False  # the parent's data is not the child's to save
         measuring.stop()
+    if os.environ.get(COVERAGE_PROCESS_START):
+        with contextlib.suppress(Exception):
+            coverage.process_startup(force=True)
 
 
 @pytest.hookimpl(tryfirst=True)
@@ -248,25 +329,23 @@ def pytest_runtest_protocol(item: pytest.Item, nextitem: pytest.Item | None) -> 
     result = _results.setdefault(nodeid, {"outcome": "passed", "duration": 0.0})
     result["fixtures"] = _wider_fixtures(item)
     _current = nodeid
-    if _coverage is not None:
-        _coverage.switch_context(nodeid)
+    _switch(nodeid)
     try:
         return (yield)
     finally:
         _current = ""
-        if _coverage is not None:
-            _coverage.switch_context("")
+        _switch("")
 
 
 @pytest.hookimpl(wrapper=True)
 def pytest_fixture_setup(fixturedef: pytest.FixtureDef[object], request: object) -> object:
     if _coverage is None or fixturedef.scope == "function":
         return (yield)
-    _coverage.switch_context(f"{FIXTURE_CONTEXT}{fixturedef.argname}")
+    _switch(f"{FIXTURE_CONTEXT}{fixturedef.argname}")
     try:
         return (yield)
     finally:
-        _coverage.switch_context(_current)
+        _switch(_current)
 
 
 def _wider_fixtures(item: pytest.Item) -> list[str]:
@@ -323,6 +402,9 @@ def finish() -> None:
             files.setdefault(item.split("::", 1)[0], "partial")
         payload = {"items": sorted(_items), "files": files, "args": _args}
         Path(f"{collection_path}.{pid}").write_text(json.dumps(payload), encoding="utf-8")
+    if os.getpid() == _owner:
+        os.environ.pop(ENV_CONTEXT, None)
+        os.environ.pop(COVERAGE_PROCESS_START, None)
     if _coverage is None:
         return
     _coverage.stop()

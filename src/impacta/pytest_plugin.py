@@ -211,9 +211,24 @@ def _can_measure(config: pytest.Config) -> tuple[bool, str]:
     namespace = config.known_args_namespace
     if getattr(namespace, "cov_source", None):
         return False, "pytest-cov is measuring coverage in this run"
-    if coverage.Coverage.current() is not None:
+    current = coverage.Coverage.current()
+    if current is not None and _measured_as_a_child():
+        # This pytest runs inside a test of another Impacta run, which measures
+        # its child processes. This run's own map comes first.
+        with contextlib.suppress(Exception):
+            current.stop()
+            current.save()
+        current = coverage.Coverage.current()
+    if current is not None:
         return False, "coverage.py is already measuring this run"
     return True, ""
+
+
+def _measured_as_a_child() -> bool:
+    from impacta import coverage_plugin
+
+    started = os.environ.get(coverage_plugin.COVERAGE_PROCESS_START, "")
+    return Path(started).name == coverage_plugin.CHILD_CONFIG
 
 
 def _measure(config: pytest.Config) -> None:
