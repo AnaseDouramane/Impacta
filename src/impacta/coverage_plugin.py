@@ -20,6 +20,7 @@ from __future__ import annotations
 import contextlib
 import json
 import os
+import sys
 from collections.abc import Sequence
 from pathlib import Path
 
@@ -57,6 +58,7 @@ _current = ""  # the context of the test being run
 _rootpath: Path | None = None
 _finished = False
 _child_config = ""  # configuration file for child processes, while measuring
+_sources: list[str] = []  # what is measured, resolved
 
 
 def project_nodeid(nodeid: str, rootpath: Path | None = None) -> str:
@@ -81,6 +83,7 @@ def start() -> None:
         return
     _take_over_from_parent_run()
     sources = [path for path in os.environ.get(ENV_SOURCES, "").split(os.pathsep) if path]
+    _sources[:] = [str(Path(source).resolve()) for source in sources]
     _coverage = coverage.Coverage(
         data_file=data_file,
         # One data file per process, so pytest-xdist workers do not overwrite
@@ -101,7 +104,7 @@ def start() -> None:
     if os.environ.get(ENV_CHILDREN) != "0":
         _child_config = _write_child_config(Path(data_file), sources)
     if hasattr(os, "register_at_fork") and not _fork_hook:
-        os.register_at_fork(after_in_child=_measure_forked_child)
+        os.register_at_fork(after_in_child=_measure_forked_child, after_in_parent=_note_fork)
         _fork_hook.append(True)
     _coverage.start()
 
@@ -181,13 +184,38 @@ _owner = 0  # the process that started measuring
 _fork_hook: list[bool] = []
 
 
+def _note_fork() -> None:
+    """Remember the project files loaded when the running test forked.
+
+    The forked child is not measured (see ``_measure_forked_child``), so the
+    test is taken to run every line of every project module it had loaded: any
+    change to them selects it. Wide for that test, never a miss.
+    """
+    if _coverage is None or os.getpid() != _owner or not _current:
+        return
+    roots = [Path(source) for source in _sources]
+    entry = _results.setdefault(_current, {"outcome": "passed", "duration": 0.0})
+    earlier = entry.get("forked")
+    files = {str(file) for file in earlier} if isinstance(earlier, list) else set()
+    for module in list(sys.modules.values()):
+        file = getattr(module, "__file__", None)
+        if not file or not file.endswith(".py"):
+            continue
+        path = Path(file)
+        if any(path.is_relative_to(root) for root in roots):
+            files.add(str(path))
+    entry["forked"] = sorted(files)
+
+
 def _measure_forked_child() -> None:
-    """Measure a process forked by a test (multiprocessing, os.fork) on its own.
+    """Stop measuring in a process forked by a test (multiprocessing with fork, os.fork).
 
     The child inherits the tracer and coverage.py's open SQLite connection to
     the parent's data file: writing through it would corrupt that file. The
-    inherited measurement stops without saving, and the child starts its own,
-    saved to a data file of its own under the context of the test that forked.
+    inherited measurement stops without saving. Measuring the child on its own
+    needs a SIGTERM handler to save its data, and a pool that stops its
+    workers with SIGTERM could then wait forever on one of them: the lines a
+    forked child runs are left out (a spawned one, or a subprocess, is measured).
     """
     global _coverage
     if _coverage is None or os.getpid() == _owner:
@@ -196,9 +224,6 @@ def _measure_forked_child() -> None:
     with contextlib.suppress(Exception):
         measuring._auto_save = False  # the parent's data is not the child's to save
         measuring.stop()
-    if os.environ.get(COVERAGE_PROCESS_START):
-        with contextlib.suppress(Exception):
-            coverage.process_startup(force=True)
 
 
 @pytest.hookimpl(tryfirst=True)

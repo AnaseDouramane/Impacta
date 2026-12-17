@@ -16,7 +16,7 @@ from pathlib import Path
 
 import coverage
 from coverage.exceptions import CoverageWarning
-from coverage.numbits import numbits_union
+from coverage.numbits import numbits_union, nums_to_numbits
 
 from impacta.config import Config
 from impacta.coverage_plugin import (
@@ -57,13 +57,16 @@ def read_results(path: Path) -> dict[str, TestResult]:
             # the fixtures only the worker that ran the test knows.
             earlier = results.get(nodeid)
             fixtures = {str(name) for name in item.get("fixtures", ())}
+            forked = {str(file) for file in item.get("forked", ())}
             if earlier is not None:
                 fixtures |= set(earlier.fixtures)
+                forked |= set(earlier.forked)
             results[nodeid] = TestResult(
                 outcome=str(item["outcome"]),
                 duration=float(item["duration"]),
                 message=str(item.get("message", "")) or (earlier.message if earlier else ""),
                 fixtures=tuple(sorted(fixtures)),
+                forked=tuple(sorted(forked)),
             )
     return results
 
@@ -93,6 +96,15 @@ def _stronger(old: str | None, new: str) -> str:
     """Merge two processes' view of a file: a failure wins, then full collection."""
     order = {"failed": 3, "passed": 2, "partial": 1}
     return new if old is None or order.get(new, 0) > order.get(old, 0) else old
+
+
+def _all_lines(path: Path) -> bytes | None:
+    """Every line of a file, packed as numbits; None if it cannot be read."""
+    try:
+        count = len(path.read_bytes().splitlines()) or 1
+    except OSError:
+        return None
+    return nums_to_numbits(range(1, count + 1))
 
 
 def combine_data(work_dir: Path, data_file: Path) -> None:
@@ -339,11 +351,28 @@ def read_coverage_data(
         raise CoverageRunError(f"cannot read coverage data {data_file}: {exc}") from exc
     finally:
         connection.close()
+    every_line: dict[str, bytes | None] = {}
     for nodeid, result in (results or {}).items():
         for name in result.fixtures:
             for file, bits in fixtures.get(name, {}).items():
                 mine = by_test[nodeid].get(file)
                 by_test[nodeid][file] = numbits_union(mine, bits) if mine is not None else bits
+        # A forked child is not measured: it may run any line of what was loaded.
+        for measured in result.forked:
+            path = Path(measured).resolve()
+            if path.is_relative_to(root):
+                relative = path.relative_to(root).as_posix()
+            elif any(path.is_relative_to(folder) for folder in beyond):
+                relative = Path(os.path.relpath(path, root)).as_posix()
+            else:
+                continue
+            if relative not in every_line:
+                every_line[relative] = _all_lines(path)
+            whole = every_line[relative]
+            if whole is None:
+                continue
+            mine = by_test[nodeid].get(relative)
+            by_test[nodeid][relative] = numbits_union(mine, whole) if mine is not None else whole
     return CoverageSnapshot(
         by_test={nodeid: dict(files) for nodeid, files in by_test.items()},
         import_time=dict(import_time),

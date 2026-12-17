@@ -9,8 +9,10 @@ version can change behaviour or configuration.
 
 ### Added
 
-- Code a test runs in a child process (`subprocess`, `multiprocessing` with fork
-  or spawn, a server started by a fixture) is measured and attributed to that test.
+- Code a test runs in a child process (`subprocess`, `multiprocessing` with spawn
+  or forkserver, a server started by a fixture) is measured and attributed to that
+  test. A test that forks counts as running every line of the project modules it had
+  loaded.
 - `impacta check-order TEST` finds the test another one depends on (state left
   behind) by halving the tests before it; selecting either then runs both. A run
   points out failures that nothing in the change explains.

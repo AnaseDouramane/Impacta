@@ -26,9 +26,12 @@ known to cause one, what Impacta does about each, and what you can do.
   declared dependencies (pyproject `dependencies`, lock and requirements files) runs
   the full suite once the packages are actually installed: every run compares the
   installed packages with the map's.
-- Code a test runs in a child process (`subprocess`, `multiprocessing` with fork or
-  spawn, a server started by a fixture) is measured and attributed to that test, or
-  to the tests using the fixture.
+- Code a test runs in a child process (`subprocess`, `multiprocessing` with spawn or
+  forkserver, a server started by a fixture) is measured and attributed to that test,
+  or to the tests using the fixture. A child made with fork (the default start method
+  on Linux before Python 3.14) is not measured, because its pool can stop it at any
+  moment: a test that forks counts as running every line of the project modules it
+  had loaded, so any change to them selects it.
 - In a monorepo, a package tracks the sibling packages installed in editable mode
   (a uv workspace, `pip install -e ../core`): a change there selects the tests that
   run it.
