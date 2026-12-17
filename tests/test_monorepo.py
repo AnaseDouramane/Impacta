@@ -7,6 +7,7 @@ import sys
 from pathlib import Path
 
 import pytest
+
 from helpers import GitRepo
 from impacta.config import load_config, local_packages
 

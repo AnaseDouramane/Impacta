@@ -21,6 +21,9 @@ class TestResult:
     duration: float
     message: str = ""  # a compact failure report, for failed tests
     fixtures: tuple[str, ...] = ()  # wider-scoped fixtures the test uses, set up maybe once
+    # Project files loaded when the test forked a process (multiprocessing with
+    # fork): the child can run any of their lines, unmeasured.
+    forked: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True)

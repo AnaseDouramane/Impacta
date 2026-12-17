@@ -442,3 +442,34 @@ def test_child_processes_can_be_left_unmeasured(plain: Path) -> None:
     _edit(plain / "src/shop/cli.py", 'return text.upper() + "!"', 'return text.upper() + "!?"')
     # Not measured: only the import graph, which the test does not show, would know.
     assert "0 selected" in _run(plain, "--impacta").stdout
+
+
+@pytest.mark.skipif(not hasattr(os, "fork"), reason="needs fork")
+def test_a_pool_of_forked_workers_stopped_by_terminate_does_not_hang(plain: Path) -> None:
+    """pytest's own suite: workers stopped with SIGTERM as the pool closes."""
+    (plain / "src/shop/workers.py").write_text(
+        "def total(n):\n    return sum(range(n))\n", encoding="utf-8"
+    )
+    (plain / "tests/test_pool.py").write_text(
+        "import multiprocessing\n\n"
+        "from shop import workers\n\n\n"
+        "def test_pool():\n"
+        "    with multiprocessing.get_context('fork').Pool(2) as pool:\n"
+        "        results = [pool.apply_async(workers.total, [2000]) for _ in range(20)]\n"
+        "        assert all(r.get(timeout=10) for r in results)\n",
+        encoding="utf-8",
+    )
+    for _ in range(5):
+        env = {
+            k: v for k, v in os.environ.items() if not k.startswith(("IMPACTA_", "PYTEST_XDIST"))
+        }
+        done = subprocess.run(
+            [sys.executable, "-m", "pytest", "-p", "no:cacheprovider", "-q", "--impacta-all"],
+            cwd=plain,
+            capture_output=True,
+            text=True,
+            env=env,
+            timeout=60,
+            check=False,
+        )
+        assert "12 passed" in done.stdout, done.stdout

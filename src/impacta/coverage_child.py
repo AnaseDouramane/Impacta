@@ -1,14 +1,16 @@
 """A coverage.py plugin for the child processes Impacta measures.
 
-It registers nothing: loading it is the point. It makes the save at exit
-safe from a SIGTERM arriving in the middle of it. A multiprocessing pool
-stops its workers with terminate() as they exit; without this, the signal
-interrupted the save that exit had started and left an empty data file, and
-the lines the worker ran for a test were lost.
+It registers nothing: loading it is the point. It keeps a SIGTERM that
+arrives while the process is saving its data at exit from interrupting that
+save. A multiprocessing pool stops its workers with terminate() just as
+they exit; the signal then started a second save over the first and left an
+empty data file, losing the lines the worker ran for a test. Now the signal
+waits for the save to finish, then ends the process as it would have.
 """
 
 from __future__ import annotations
 
+import os
 import signal
 from typing import Any
 
@@ -21,20 +23,29 @@ def coverage_init(reg: Any, options: Any) -> None:
     cls = coverage.control.Coverage
     if getattr(cls, _PATCHED, False):
         return
-    original = cls._atexit
+    original_atexit = cls._atexit
+    original_on_sigterm = cls._on_sigterm
 
     def _atexit(self: Any, event: str = "atexit") -> None:
         if getattr(self, "_impacta_saved", False):
-            return  # saved already: the signal came during or after that save
-        blocked = hasattr(signal, "pthread_sigmask")
-        if blocked:
-            previous = signal.pthread_sigmask(signal.SIG_BLOCK, {signal.SIGTERM})
+            return
+        self._impacta_saving = True
         try:
-            original(self, event)
+            original_atexit(self, event)
             self._impacta_saved = True
         finally:
-            if blocked:
-                signal.pthread_sigmask(signal.SIG_SETMASK, previous)
+            self._impacta_saving = False
+        if getattr(self, "_impacta_terminate", False):
+            # The SIGTERM that came during the save: end the process now.
+            signal.signal(signal.SIGTERM, self._old_sigterm)
+            os.kill(os.getpid(), signal.SIGTERM)
+
+    def _on_sigterm(self: Any, signum: int, frame: Any) -> None:
+        if getattr(self, "_impacta_saving", False):
+            self._impacta_terminate = True  # let the save finish first
+            return
+        original_on_sigterm(self, signum, frame)
 
     cls._atexit = _atexit  # type: ignore[method-assign]
+    cls._on_sigterm = _on_sigterm  # type: ignore[method-assign, assignment]
     setattr(cls, _PATCHED, True)
