@@ -39,6 +39,13 @@ logger = get_logger("recording")
 NO_MAP = "no coverage map yet"
 FAILED = "failed in the last run"
 NOT_COLLECTED = "could not be collected in the last run"
+NOT_RUN_SINCE_BUILD = "has not run since the map was built"
+NOT_COLLECTED_SINCE_BUILD = "not collected since the map was built"
+
+
+def owed_reasons() -> set[str]:
+    """Reasons a test is owed a run that say nothing about a change."""
+    return {NOT_COLLECTED, NOT_RUN_SINCE_BUILD, NOT_COLLECTED_SINCE_BUILD}
 
 
 @dataclass
@@ -178,7 +185,7 @@ def _not_run_since_build(
     """
     if collection is None:
         return {}
-    owed = {item: "has not run since the map was built" for item in collection.items}
+    owed = dict.fromkeys(collection.items, NOT_RUN_SINCE_BUILD)
     language = language_for(config)
     for file in language.test_files(config.root, config.test_paths):
         name = str(file)
@@ -188,7 +195,7 @@ def _not_run_since_build(
         # python_files, collect_ignore): it is not one of the suite's tests.
         if any(_within(arg, name) for arg in collection.args):
             continue
-        owed[name] = "not collected since the map was built"
+        owed[name] = NOT_COLLECTED_SINCE_BUILD
     return still_owed(owed, results, collection, config.root)
 
 

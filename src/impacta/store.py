@@ -6,7 +6,7 @@ import hashlib
 import json
 import sqlite3
 import zlib
-from collections.abc import Collection, Mapping
+from collections.abc import Collection, Iterable, Mapping
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
@@ -34,7 +34,7 @@ from impacta.results import TestResult
 
 logger = get_logger("store")
 
-SCHEMA_VERSION = 9
+SCHEMA_VERSION = 10
 MAP_FILENAME = "map.sqlite"
 COMPLETE = "complete"  # meta key: the map was built from the whole suite
 HISTORY_RUNS = 200
@@ -96,6 +96,14 @@ CREATE TABLE IF NOT EXISTS lines (
     numbits BLOB NOT NULL
 );
 CREATE INDEX IF NOT EXISTS lines_by_digest ON lines (file_id, digest);
+
+-- Pairs of tests where the second one's outcome depends on the first running
+-- before it (state one leaves behind): selecting either runs both.
+CREATE TABLE IF NOT EXISTS coupling (
+    first  TEXT NOT NULL,
+    second TEXT NOT NULL,
+    PRIMARY KEY (first, second)
+) WITHOUT ROWID;
 
 -- The lines each test executes in each file. Keyed for selection, which goes
 -- from a file to its line sets to their tests; the one index keeps the
@@ -169,6 +177,7 @@ CREATE TABLE IF NOT EXISTS import_time (
 """
 
 _TABLES = (
+    "coupling",
     "pending",
     "blob",
     "manifest",
@@ -717,6 +726,34 @@ class CoverageMap:
             str(nodeid): TestResult(outcome=str(outcome), duration=float(duration or 0.0))
             for nodeid, outcome, duration in rows
         }
+
+    def files_run_by(self, nodeids: Iterable[str]) -> dict[str, set[str]]:
+        """The files each of ``nodeids`` ran, as the map knows them."""
+        files: dict[str, set[str]] = {}
+        rows = self.connection.execute(
+            "SELECT test.nodeid, file.path FROM coverage "
+            "JOIN test ON test.id = coverage.test_id JOIN file ON file.id = coverage.file_id "
+            "WHERE test.nodeid IN (SELECT value FROM json_each(?))",
+            (json.dumps(sorted(nodeids)),),
+        )
+        for nodeid, path in rows:
+            files.setdefault(str(nodeid), set()).add(str(path))
+        return files
+
+    def add_coupling(self, first: str, second: str) -> None:
+        """Remember that ``second`` behaves differently unless ``first`` runs before it."""
+        with self.connection:
+            self.connection.execute(
+                "INSERT OR IGNORE INTO coupling (first, second) VALUES (?, ?)", (first, second)
+            )
+
+    def couplings(self) -> list[tuple[str, str]]:
+        return [
+            (str(first), str(second))
+            for first, second in self.connection.execute(
+                "SELECT first, second FROM coupling ORDER BY first, second"
+            )
+        ]
 
     def record_run(self, state: str, results: Mapping[str, TestResult]) -> int:
         """Keep the outcome of every test in a run, for flakiness detection."""
