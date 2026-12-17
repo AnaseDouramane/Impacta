@@ -374,6 +374,7 @@ def pytest_unconfigure(config: pytest.Config) -> None:
     if state.exitstatus not in (0, 1, 5):
         _say(config, "impacta: the run did not finish; the map was not updated")
         return
+    suspects = _unexplained_failures(state)
     try:
         recorded = _record(state)
     except Exception as exc:  # never fail the user's test run over bookkeeping
@@ -387,6 +388,58 @@ def pytest_unconfigure(config: pytest.Config) -> None:
             f"impacta: {recorded.pending_here} test(s) will run again next time "
             "(failing, or affected but not run this time)",
         )
+    if suspects:
+        shown = " ".join(suspects[:3]) + (" ..." if len(suspects) > 3 else "")
+        _say(
+            config,
+            f"impacta: {len(suspects)} test(s) failed although nothing they run changed; "
+            "they may depend on a test that did not run (find it with: impacta check-order "
+            f"{shown})",
+        )
+
+
+def _unexplained_failures(state: _Session) -> list[str]:
+    """Tests that passed last time, failed now, and were selected for no change of theirs.
+
+    A test selected only because it was owed a run, failing where it passed
+    before, most likely needs state another test leaves behind.
+    """
+    from impacta.coverage import read_results
+    from impacta.recording import FAILED, NO_MAP, owed_reasons
+    from impacta.store import CoverageMap
+
+    if state.start is None or state.start.reasons == [NO_MAP]:
+        return []
+    failed = [
+        nodeid
+        for nodeid, result in read_results(state.work_dir / "results.json").items()
+        if result.outcome == "failed"
+    ]
+    if not failed or not state.project.map_path.is_file():
+        return []
+    if state.selection is not None and not state.run_all:
+        owed_only = {
+            test.path
+            for test in state.selection.tests
+            if test.reasons and set(test.reasons) <= {*owed_reasons(), FAILED}
+        }
+        failed = [nodeid for nodeid in failed if nodeid in owed_only]
+    with CoverageMap.open(state.project) as store:
+        before = store.test_results()
+        candidates = [n for n in failed if n in before and before[n].outcome == "passed"]
+        if not candidates:
+            return []
+        known = store.manifest()
+        ran = store.files_run_by(candidates)
+    current = state.start.manifest
+    changed = {
+        path
+        for path in {*known, *current}
+        if (known.get(path) is None) != (current.get(path) is None)
+        or (path in known and path in current and known[path].sha != current[path].sha)
+    }
+    # A full run (CI's nightly --impacta-all) finds what a selection would not.
+    return sorted(n for n in candidates if not ran.get(n, set()) & changed)
 
 
 def _record(state: _Session) -> Recorded:

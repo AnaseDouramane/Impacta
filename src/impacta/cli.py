@@ -583,3 +583,49 @@ def stats(
         f"({summary.share_saved:.0%} of what running everything would have taken); "
         f"median share of the suite run: {summary.median_share:.0%}."
     )
+
+
+@app.command("check-order")
+def check_order_command(
+    tests: Annotated[
+        list[str] | None,
+        typer.Argument(
+            help="Tests to check. Default: those that passed and failed on the same code."
+        ),
+    ] = None,
+    project: ProjectOption = Path(),
+    python: Annotated[
+        str | None,
+        typer.Option("--python", help="The Python interpreter that runs the tests."),
+    ] = None,
+) -> None:
+    """Find the test another test depends on, and run them together from now on.
+
+    A test that passes or fails only after some other test (state one leaves
+    behind) is run again with halves of the tests before it until the one it
+    depends on is left.
+    """
+    from impacta.order import check_order, collection_order, runner_for
+
+    config = _load(project)
+    console = Console(highlight=False)
+    if not tests:
+        with CoverageMap.open(config) as store:
+            tests = sorted(store.flaky_tests())
+        if not tests:
+            console.print("No test has both passed and failed on the same code. Name one to check.")
+            return
+    order = collection_order(config, python)
+    run = runner_for(config, python)
+    found = 0
+    for test in tests:
+        before = order[: order.index(test)] if test in order else []
+        console.print(f"Checking {escape(test)} against the {len(before)} test(s) before it...")
+        report = check_order(test, before, run)
+        if report.depends_on is not None:
+            with CoverageMap.open(config) as store:
+                store.add_coupling(report.depends_on, test)
+            found += 1
+        console.print(f"  {escape(report.describe())}  [dim]({report.runs} runs)[/dim]")
+    if found:
+        console.print(f"[bold]{found}[/bold] pair(s) recorded: selecting either test runs both.")

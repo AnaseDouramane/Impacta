@@ -242,6 +242,8 @@ def _finish(
             _ask_model(selection, config, base, llm, llm_prices)
         elif llm_note:
             selection.llm = {"skipped": llm_note}
+    if not selection.needs_full_suite:
+        _add_coupled(selection, config)
     results, flaky = _history(config)
     selection.tests = order_tests(selection.tests, results)
     if budget_seconds is not None and not selection.needs_full_suite:
@@ -255,6 +257,33 @@ def _finish(
         if test.path in flaky or any(n.startswith(f"{test.path}::") for n in flaky)
     ]
     return selection
+
+
+def _add_coupled(selection: EngineSelection, config: Config) -> None:
+    """Run both tests of a pair whose outcome depends on their order (see ``impacta.order``)."""
+    if not config.map_path.is_file():
+        return
+    with CoverageMap.open(config) as store:
+        pairs = store.couplings()
+    if not pairs:
+        return
+    from impacta.recording import covers  # recording imports this module
+
+    chosen = {test.path for test in selection.tests}
+
+    def is_chosen(nodeid: str) -> bool:
+        return any(covers(path, nodeid) for path in chosen)
+
+    added: dict[str, str] = {}
+    for first, second in pairs:
+        if is_chosen(first) and not is_chosen(second):
+            added.setdefault(second, f"depends on {first}, which runs before it")
+        elif is_chosen(second) and not is_chosen(first):
+            added.setdefault(first, f"{second} depends on it running first")
+    selection.tests = sorted(
+        [*selection.tests, *(SelectedTest(path=n, reasons=(why,)) for n, why in added.items())],
+        key=lambda test: test.path,
+    )
 
 
 Reader = Callable[[str], str | None]
