@@ -78,6 +78,20 @@ version can change behaviour or configuration.
 
 ### Fixed
 
+- Found replaying the last commits of 21 projects:
+  - a function called by module-level code at import time (humanize's
+    translation markers, Jinja's `optimizeconst` decorator): a change to its body
+    now reaches what that code built; a change to a module's `__getattr__` runs
+    every test that imports the module;
+  - a changed default value in a signature, in a module loaded before measuring
+    began (pytest's own code, pytest plugins), selects the tests that call it;
+  - test files pytest never collects are never selected: in folders matched by
+    `norecursedirs` (new setting `skip-dirs`), outside the test paths (another
+    package of a monorepo), or kept out by the project's configuration;
+  - with pytest-testmon in the same run, the plugin no longer stops on the
+    stand-ins testmon reports for the tests it skips;
+  - settings of tox, ty, typos and other tools in `pyproject.toml` no longer run
+    the full suite.
 - Large suites, found on pytest, Sphinx, SQLAlchemy and pylint:
   - the map stores each distinct set of lines once: 105 MB instead of 1.15 GB for
     SQLAlchemy's 29,000 tests, and reading their coverage takes 133 MB of memory

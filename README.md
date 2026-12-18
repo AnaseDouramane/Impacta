@@ -196,6 +196,7 @@ ignore = ["docs/*"]                   # changes that never need tests
 always-run = ["tests/test_smoke.py"]  # run whenever anything changes
 check-environment = true              # a new package version runs every test once
 measure-children = true               # code tests run in subprocesses counts too
+skip-dirs = ["tests/typing_cases"]    # never collected; default: pytest's norecursedirs
 language = "python"                   # or "go" (preview)
 
 [tool.impacta.llm]                    # optional, see docs/llm.md

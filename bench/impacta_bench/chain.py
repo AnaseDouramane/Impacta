@@ -188,7 +188,7 @@ def _testmon_update(env: RepoEnv) -> tuple[dict[str, Any], set[str]]:
             extra_env={ENV_REPORT: str(report)},
         )
         seconds = time.perf_counter() - started
-        ran = set(read_results(report)) if report.is_file() else set()
+        ran = set(read_results(report))  # one file per pytest process: report.<pid>
     if result is None:
         return {"ok": False, "seconds": round(seconds, 3), "error": "timed out"}, set()
     ok = result.returncode in (0, 1, 5)
@@ -371,6 +371,11 @@ def run_chain(
                 emit({"type": "mutant", "step": step, "mutant": mutant.id, "status": truth.status})
                 continue
             impacta = _impacta_now(env, truth)
+            if not impacta.caught:
+                log(
+                    f"[{spec.name}] step {step}: Impacta missed {mutant.id}"
+                    f" (killed by {sorted(truth.killers)[:5]}, error {impacta.error})"
+                )
             others = {
                 "testmon": select_with_testmon(env, ToolBuild(testmon.ok, 0.0), truth),
                 "picked": select_with_picked(env, None, truth),
