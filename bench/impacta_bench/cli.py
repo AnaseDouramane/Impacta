@@ -93,6 +93,13 @@ def build_parser() -> argparse.ArgumentParser:
     chain.add_argument("--seed", type=int, default=1)
 
     commands.add_parser("report", help="Summarize results into a report.")
+    history = commands.add_parser(
+        "history-report", help="Summarize chain results (and stress.json) as Markdown."
+    )
+    history.add_argument("results", type=Path)
+    stress = commands.add_parser("stress", help="Scale test on a generated project.")
+    stress.add_argument("--tests", type=int, default=100_000)
+    stress.add_argument("--out", type=Path, required=True, help="Where to write stress.json.")
     llm_eval = commands.add_parser("llm-eval", help="Score a model on untraced changes.")
     llm_eval.add_argument("--provider", default="openrouter")
     llm_eval.add_argument("--model", help="Model to evaluate; omit for the no-model baseline.")
@@ -170,6 +177,23 @@ def main(argv: Sequence[str] | None = None) -> int:
                     args.out / f"{scenario}-{name}.jsonl",
                 )
                 print(f"[{name}] {scenario}: {count} scored")
+        return 0
+    if args.command == "history-report":
+        from impacta_bench.history_report import render
+
+        print(render(args.results))
+        return 0
+    if args.command == "stress":
+        import json
+        import tempfile
+
+        from impacta_bench.stress import run_stress
+
+        with tempfile.TemporaryDirectory(prefix="impacta-stress-") as tmp:
+            result = run_stress(Path(tmp), args.tests)
+        args.out.parent.mkdir(parents=True, exist_ok=True)
+        args.out.write_text(json.dumps(result, indent=2), encoding="utf-8")
+        print(json.dumps(result, indent=2))
         return 0
     if args.command == "chain":
         from impacta_bench.chain import run_chain

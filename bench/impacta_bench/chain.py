@@ -11,7 +11,11 @@ commit of the first-parent history:
 1. update: check the commit out, select since the last run, run the
    selection with coverage, fold it in (testmon does the same with
    ``pytest --testmon``);
-2. probe: put a few mutants on the lines the commit changed, and for each
+2. check: run the whole suite at that commit, without coverage. Its time is
+   what a developer without Impacta waits; a test whose outcome changed
+   since the previous commit (a real regression, or a fix) had to be among
+   the tests each tool ran;
+3. probe: put a few mutants on the lines the commit changed, and for each
    one compare what Impacta and testmon would select with the tests the
    full suite shows failing.
 
@@ -22,15 +26,19 @@ with the one that was updated all along.
 from __future__ import annotations
 
 import json
+import tempfile
 import time
 from collections.abc import Callable
 from itertools import pairwise
 from pathlib import Path
 from typing import Any
 
+from impacta.coverage import read_results
+from impacta.coverage_plugin import ENV_REPORT
 from impacta_bench.env import DISABLE_TOOLS, RepoEnv, checkout, git, prepare
 from impacta_bench.manifest import RepoSpec
 from impacta_bench.runner import (
+    SuiteRun,
     bench_config,
     commit_mutants,
     evaluate,
@@ -105,8 +113,11 @@ def _record_full(env: RepoEnv) -> dict[str, Any]:
     }
 
 
-def _update(env: RepoEnv) -> dict[str, Any]:
-    """One developer run: select since the last run, run that, fold it in."""
+def _update(env: RepoEnv) -> tuple[dict[str, Any], set[str]]:
+    """One developer run: select since the last run, run that, fold it in.
+
+    Returns the record and the tests that ran.
+    """
     from impacta.coverage import run_with_coverage
     from impacta.engine import select
     from impacta.languages import language_for
@@ -119,7 +130,8 @@ def _update(env: RepoEnv) -> dict[str, Any]:
     selecting = time.perf_counter() - started
     start = start_run(config, selection)
     tests = list(env.spec.test_paths) if selection.needs_full_suite else selection.nodeids
-    ran = 0
+    ran: set[str] = set()
+    running = time.perf_counter()
     if tests:
         run = run_with_coverage(
             config,
@@ -127,7 +139,7 @@ def _update(env: RepoEnv) -> dict[str, Any]:
             python=str(env.python),
             pytest_args=[*DISABLE_TOOLS, *env.spec.pytest_args],
         )
-        ran = len(run.results)
+        ran = set(run.results)
         recorded = finish_run(
             config,
             start,
@@ -137,7 +149,9 @@ def _update(env: RepoEnv) -> dict[str, Any]:
             whole_suite=False,
             runner=str(env.python),
         )
+        running = time.perf_counter() - running
     else:
+        running = 0.0
         recorded = finish_run(
             config,
             start,
@@ -151,21 +165,54 @@ def _update(env: RepoEnv) -> dict[str, Any]:
         "full_suite": selection.needs_full_suite,
         "full_suite_reasons": selection.full_suite_reasons,
         "changed_files": len(selection.changed_files),
-        "ran": ran,
+        "ran": len(ran),
         "select_seconds": round(selecting, 4),
+        "run_seconds": round(running, 3),  # with coverage, folding the run into the map
         "action": recorded.action,
         "detail": recorded.detail,
         "pending": recorded.pending,
-    }
+    }, ran
 
 
-def _testmon_update(env: RepoEnv) -> dict[str, Any]:
-    started = time.perf_counter()
-    result = _pytest(env, ["--testmon"], timeout=env.spec.timeout * 3)
-    seconds = time.perf_counter() - started
+def _testmon_update(env: RepoEnv) -> tuple[dict[str, Any], set[str]]:
+    """``pytest --testmon``: select, run and update in one go. Returns the tests it ran."""
+    with tempfile.TemporaryDirectory(prefix="impacta-bench-") as tmp:
+        report = Path(tmp) / "results.json"
+        started = time.perf_counter()
+        result = _pytest(
+            env,
+            ["--testmon"],
+            timeout=env.spec.timeout * 3,
+            last=["-p", "impacta.coverage_plugin"],
+            extra_env={ENV_REPORT: str(report)},
+        )
+        seconds = time.perf_counter() - started
+        ran = set(read_results(report)) if report.is_file() else set()
     if result is None:
-        return {"ok": False, "seconds": round(seconds, 3)}
-    return {"ok": result.returncode in (0, 1, 5), "seconds": round(seconds, 3)}
+        return {"ok": False, "seconds": round(seconds, 3)}, set()
+    ok = result.returncode in (0, 1, 5)
+    return {"ok": ok, "seconds": round(seconds, 3), "ran": len(ran)}, ran
+
+
+def _outcome_changes(before: SuiteRun | None, now: SuiteRun) -> dict[str, list[str]]:
+    """Tests whose outcome the commit changed: what a selection had to run."""
+    if before is None or before.timed_out or now.timed_out:
+        return {"broke": [], "fixed": []}
+    was = {test: result.outcome for test, result in before.results.items()}
+    broke, fixed = [], []
+    for test, result in sorted(now.results.items()):
+        # A test the commit adds, failing at once, changed outcome too.
+        if result.outcome == "failed" and was.get(test, "passed") == "passed":
+            broke.append(test)
+        elif result.outcome == "passed" and was.get(test) == "failed":
+            fixed.append(test)
+    return {"broke": broke, "fixed": fixed}
+
+
+def _missed(changed: list[str], ran: set[str]) -> list[str]:
+    from impacta.recording import covers
+
+    return [test for test in changed if not any(covers(r, test) or r == test for r in ran)]
 
 
 def _impacta_now(env: RepoEnv, truth: Any) -> Any:
@@ -246,23 +293,35 @@ def run_chain(
         return path
     checkout(env.root, history[0].parent)
     emit({"type": "start", "commit": history[0].parent, "map": _record_full(env)})
+    previous: SuiteRun | None = run_suite(env)
     testmon = build_testmon(env)
     incremental = build_incremental(env)
     log(f"[{spec.name}] chain of {len(history)} commits from {history[0].parent[:10]}")
     for step, commit in enumerate(history, 1):
         checkout(env.root, commit.sha)
-        update = _update(env)
-        tm = _testmon_update(env) if testmon.ok else {"ok": False}
+        update, impacta_ran = _update(env)
+        tm, testmon_ran = _testmon_update(env) if testmon.ok else ({"ok": False}, set())
         inc = update_incremental(env) if incremental.ok else ToolBuild(False, 0.0)
+        baseline = run_suite(env)
+        changes = _outcome_changes(previous, baseline)
+        previous = baseline
+        changed = changes["broke"] + changes["fixed"]
         emit(
             {
                 "type": "update",
                 "step": step,
                 "commit": commit.sha,
                 "subject": commit.subject,
-                "impacta": update,
-                "testmon": tm,
+                "impacta": {**update, "missed": _missed(changed, impacta_ran)},
+                "testmon": {**tm, "missed": _missed(changed, testmon_ran) if tm["ok"] else None},
                 "incremental": {"ok": inc.ok, "seconds": round(inc.seconds, 3)},
+                "full": {
+                    "seconds": round(baseline.seconds, 3),
+                    "tests": len(baseline.results),
+                    "timed_out": baseline.timed_out,
+                },
+                "broke": changes["broke"],
+                "fixed": changes["fixed"],
             }
         )
         if not commit.source_files or mutants <= 0:
@@ -271,7 +330,6 @@ def run_chain(
         if not chosen:
             continue
         checkout(env.root, commit.sha)
-        baseline = run_suite(env)
         for mutant in chosen:
             truth = ground_truth(env, commit, mutant, baseline.failing, baseline=baseline)
             if truth.status != "killed":
