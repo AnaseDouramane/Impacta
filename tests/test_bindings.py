@@ -199,3 +199,29 @@ def test_statements_unchanged_on_the_other_side_do_not_count() -> None:
     before = changed_bindings(old, {1, 2, 4}, other=new)
     after = changed_bindings(new, {2, 6}, other=old)
     assert compare(before, after).names == {"Group", "NEW"}
+
+
+def test_a_signature_change_is_for_the_callers_not_a_rebinding() -> None:
+    # pytest's xfail gained a parameter in a class whose docstring changed too:
+    # the class and the instance built from it are not rebound by that.
+    before = (
+        "class _XFail:\n    '''Mark a test.'''\n\n"
+        "    def __call__(self, reason=''):\n        raise Exception(reason)\n\n\n"
+        "xfail = _XFail()\n"
+    )
+    after = before.replace("reason=''", "reason='', pytrace=True").replace(
+        "Mark a test.", "Mark a test.\n\n    pytrace: show a traceback."
+    )
+    old = compare(
+        changed_bindings(before, {2, 4}, other=after),
+        changed_bindings(after, {2, 3, 4, 5, 6}, other=before),
+    )
+    assert old.names == set()
+    assert old.attributes == set()
+    assert [f.name for f in old.headers] == ["__call__"]
+    assert list(old.signatures) == [("_XFail", "__call__")]
+    # A new decorator, or a new name, still rebinds it.
+    renamed = after.replace("def __call__", "def invoke")
+    assert changed_bindings(renamed, {6}, other=before).attributes == {"invoke"}
+    decorated = after.replace("    def __call__", "    @staticmethod\n    def __call__")
+    assert changed_bindings(decorated, {6, 7}, other=before).names == {"_XFail"}

@@ -10,7 +10,7 @@ import time
 from dataclasses import dataclass, field
 from pathlib import Path
 
-from impacta.config import Config, pytest_norecursedirs
+from impacta.config import Config, pytest_norecursedirs, pytest_python_files
 from impacta.coverage import read_coverage_data, read_results, run_with_coverage
 from impacta.coverage_plugin import ENV_REPORT
 from impacta.environment import ProbeError, probe, project_name
@@ -65,7 +65,8 @@ def bench_config(env: RepoEnv) -> Config:
         source_paths=env.spec.source_paths,
         test_paths=env.spec.test_paths,
         store_dir=env.store_dir,
-        skip_dirs=pytest_norecursedirs(env.root),  # as load_config reads it
+        skip_dirs=pytest_norecursedirs(env.root),  # as load_config reads them
+        test_files=pytest_python_files(env.root),
     )
 
 

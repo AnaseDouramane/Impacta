@@ -151,3 +151,64 @@ def test_declared_dependencies_count_once_installed_when_installs_are_compared()
     assert len(full_suite_reasons(lock)) == 2
     assert full_suite_reasons(lock, installs_checked=True) == []
     assert full_suite_reasons([ChangedFile("tox.ini", "modified")], installs_checked=True)
+
+
+POETRY = """[tool.poetry]
+name = "rich"
+version = "14.3.2"
+homepage = "https://example.org"
+
+[tool.poetry.dependencies]
+python = ">=3.8"
+pygments = "^2.13.0"
+"""
+
+
+@pytest.mark.parametrize(
+    ("after", "installs_checked", "affects"),
+    [
+        (POETRY.replace("14.3.2", "14.3.3"), False, False),
+        (POETRY.replace("example.org", "example.com"), False, False),
+        (POETRY.replace("^2.13.0", "^2.14.0"), False, True),
+        (POETRY.replace("^2.13.0", "^2.14.0"), True, False),
+        (
+            POETRY.replace('name = "rich"', 'name = "rich"\npackages = [{include = "rich"}]'),
+            True,
+            True,
+        ),
+    ],
+)
+def test_poetry_metadata_does_not_affect_tests(
+    after: str, installs_checked: bool, affects: bool
+) -> None:
+    assert pyproject_affects_tests(POETRY, after, installs_checked=installs_checked) is affects
+
+
+@pytest.mark.parametrize(
+    ("before", "after", "affects"),
+    [
+        (
+            '[tool.pytest.ini_options]\nmarkers = ["slow: slow"]\n',
+            '[tool.pytest.ini_options]\nmarkers = ["slow: slow", "fast: fast"]\n',
+            False,
+        ),
+        (
+            '[tool.pytest.ini_options]\nmarkers = ["slow: slow", "fast: fast"]\n',
+            '[tool.pytest.ini_options]\nmarkers = ["slow: slow"]\n',
+            True,
+        ),
+        (
+            '[tool.pytest]\nmarkers = ["slow: slow"]\n',
+            '[tool.pytest]\nmarkers = ["slow: slow", "fast: fast"]\n',
+            False,
+        ),
+        (
+            '[tool.pytest.ini_options]\nmarkers = ["slow: slow"]\naddopts = "-q"\n',
+            '[tool.pytest.ini_options]\nmarkers = ["slow: slow", "a: b"]\naddopts = "-x"\n',
+            True,
+        ),
+    ],
+)
+def test_adding_a_marker_affects_no_test(before: str, after: str, affects: bool) -> None:
+    # pylint registered a marker for its new benchmarks.
+    assert pyproject_affects_tests(before, after) is affects
