@@ -112,3 +112,16 @@ def test_local_packages_are_editable_installs_beyond_the_project(
     monkeypatch.setattr(importlib.metadata, "distributions", lambda: dists)
     assert local_packages(app) == ["../core/src", "../lib"]
     assert load_config(app).source_paths == (".", "../core/src", "../lib")
+
+
+def test_test_files_outside_the_test_paths_are_not_this_suites(mono: GitRepo) -> None:
+    # Another package's tests are not run from here: they may not even import side by side.
+    app = mono.root / "packages/app"
+    assert "2 passed" in _pytest(app, "--impacta")
+    (app / "tools").mkdir()
+    (app / "tools/test_tool.py").write_text("def test_tool():\n    assert True\n")
+    (app / "tests/test_more.py").write_text("def test_more():\n    assert True\n")
+    found = _select(app)
+    assert "tests/test_more.py test file changed" in found
+    assert "1 test(s) to run" in found
+    assert "tools/test_tool.py::test_tool" not in found

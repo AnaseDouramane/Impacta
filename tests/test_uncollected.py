@@ -1,0 +1,51 @@
+"""Test files the suite's own configuration keeps out of the run."""
+
+import os
+import subprocess
+import sys
+from pathlib import Path
+
+from helpers import GitRepo
+
+
+def _env() -> dict[str, str]:
+    return {k: v for k, v in os.environ.items() if not k.startswith(("IMPACTA_", "PYTEST_XDIST"))}
+
+
+def _run(root: Path, *command: str) -> str:
+    out = subprocess.run(
+        [sys.executable, "-m", *command], cwd=root, capture_output=True, text=True, env=_env()
+    )
+    return " ".join((out.stdout + out.stderr).split())
+
+
+def test_files_pytest_does_not_collect_are_never_selected(git_repo: GitRepo) -> None:
+    # marshmallow keeps its mypy test cases out with norecursedirs: they are
+    # type-checked, and collecting them fails.
+    git_repo.write(".gitignore", ".impacta/\n__pycache__/\n")
+    git_repo.write(
+        "pyproject.toml",
+        "[project]\nname = 'shop'\nversion = '0'\n\n"
+        "[tool.pytest.ini_options]\ntestpaths = ['tests']\npythonpath = ['src']\n"
+        "norecursedirs = ['tests/typing_cases']\n",
+    )
+    git_repo.write("src/shop/__init__.py", "def total(a, b):\n    return a + b\n")
+    git_repo.write(
+        "tests/test_shop.py",
+        "from shop import total\n\n\ndef test_total():\n    assert total(1, 2) == 3\n",
+    )
+    case = "from shop import total\n\n\ndef test_typing():\n    total(1, 2)\n"
+    git_repo.write("tests/typing_cases/test_cases.py", case + "reveal_type(total)\n")
+    git_repo.commit("shop")
+    root = git_repo.root
+    assert "1 passed" in _run(root, "pytest", "-q", "-p", "no:cacheprovider", "--impacta")
+
+    (root / "tests/typing_cases/test_cases.py").write_text(case + "reveal_type(total)  # int\n")
+    source = root / "src/shop/__init__.py"
+    source.write_text(source.read_text().replace("a + b", "b + a"))
+    found = _run(root, "impacta", "select")
+    assert "tests/test_shop.py::test_total" in found
+    assert "test_cases.py::test_typing" not in found
+    run = _run(root, "pytest", "-q", "-p", "no:cacheprovider", "--impacta")
+    assert "1 passed" in run
+    assert "error" not in run

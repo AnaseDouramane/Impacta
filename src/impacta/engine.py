@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import inspect
 import re
-from collections.abc import Callable, Collection
+from collections.abc import Callable, Collection, Sequence
 from dataclasses import dataclass, field
 from fnmatch import fnmatch
 from pathlib import Path, PurePosixPath
@@ -207,6 +207,7 @@ def select(
             _add_users_of_changed_test_modules(
                 static, store, line_changes, coverage, analysis, read_before
             )
+            _drop_uncollected_test_files(static, store, analysis, since_map, read_before)
             _merge(selection, static, coverage=coverage)
             _check_environment(selection, store, config)
         selection.changed_files = sorted({change.path for change in changes})
@@ -945,9 +946,14 @@ def _add_tests_new_since_map(
         return
     root = analysis.config.root
     known = {nodeid.split("[", 1)[0] for nodeid in store.test_ids()}
+    test_paths = analysis.config.test_paths
     for name in names:
         file = PurePosixPath(name)
         if not analysis.language.is_test_file(file) or name in static.tests:
+            continue
+        # Only the suite this map is for: in a monorepo, another package's tests
+        # are not run from here (they may not even import side by side).
+        if not any(d in ("", ".") or file.is_relative_to(d) for d in test_paths):
             continue
         try:
             source = (root / file).read_text(encoding="utf-8")
@@ -957,6 +963,40 @@ def _add_tests_new_since_map(
             nodeid = f"{name}::{test}"
             if nodeid not in known:
                 static.add(nodeid, "added since the coverage map was recorded")
+
+
+def _drop_uncollected_test_files(
+    static: SelectorResult,
+    store: CoverageMap,
+    analysis: Analysis,
+    since_map: Sequence[ChangedFile],
+    read_before: Reader,
+) -> None:
+    """Leave out test files the suite does not collect.
+
+    A file that held tests when the map was recorded, of which pytest
+    collected none, is kept out of the suite by its configuration
+    (``norecursedirs``, ``collect_ignore``, ``--ignore``): naming it on the
+    command line would collect it anyway, often failing (marshmallow's mypy
+    test cases). A file added since the map, or that held no tests then, is
+    kept: nothing says yet whether it belongs to the suite.
+    """
+    if not store.complete:
+        return
+    collected = {nodeid.split("::", 1)[0] for nodeid in store.test_ids()}
+    added = {c.path for c in since_map if c.status in ("added", "renamed")}
+    root = analysis.config.root
+    for nodeid in list(static.tests):
+        path = nodeid.split("::", 1)[0]
+        if path in collected or path in added:
+            continue
+        changed = any(c.path == path for c in since_map)
+        try:
+            before = read_before(path) if changed else (root / path).read_text(encoding="utf-8")
+        except (OSError, UnicodeDecodeError):
+            before = None
+        if before is not None and analysis.language.tests_in_file(before):
+            del static.tests[nodeid]
 
 
 def _explain_fallbacks(
