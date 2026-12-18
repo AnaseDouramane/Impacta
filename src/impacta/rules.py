@@ -100,6 +100,9 @@ DEPENDENCY_PATTERNS = (
 )
 _PROJECT_DEPENDENCIES = {"dependencies", "optional-dependencies", "requires-python"}
 _DEPENDENCY_TOOLS = {"uv", "pdm"}
+# Poetry keeps the package's metadata and dependencies in its own table (rich).
+_POETRY_METADATA = _PROJECT_METADATA | {"homepage", "repository", "documentation"}
+_POETRY_DEPENDENCIES = {"dependencies", "dev-dependencies", "group", "extras"}
 
 ContentPair = Callable[[str], tuple[str | None, str | None]]
 
@@ -156,7 +159,36 @@ def pyproject_affects_tests(
         old, new = tomllib.loads(before), tomllib.loads(after)
     except tomllib.TOMLDecodeError:
         return True
-    return _relevant(old, installs_checked) != _relevant(new, installs_checked)
+    before_relevant, after_relevant = (
+        _relevant(old, installs_checked),
+        _relevant(new, installs_checked),
+    )
+    _ignore_added_markers(before_relevant, after_relevant)
+    return before_relevant != after_relevant
+
+
+def _ignore_added_markers(before: dict[str, Any], after: dict[str, Any]) -> None:
+    """A registered pytest marker added changes no existing test: only removing one can."""
+    for table in (("tool", "pytest", "ini_options"), ("tool", "pytest")):
+        old, new = _table(before, table), _table(after, table)
+        if old is None or new is None:
+            continue
+        old_markers, new_markers = old.get("markers"), new.get("markers")
+        if (
+            isinstance(old_markers, list)
+            and isinstance(new_markers, list)
+            and set(map(str, old_markers)) <= set(map(str, new_markers))
+        ):
+            new["markers"] = old_markers
+
+
+def _table(data: dict[str, Any], keys: tuple[str, ...]) -> dict[str, Any] | None:
+    for key in keys:
+        value = data.get(key)
+        if not isinstance(value, dict):
+            return None
+        data = value
+    return data
 
 
 def _relevant(data: dict[str, Any], installs_checked: bool = False) -> dict[str, Any]:
@@ -169,6 +201,15 @@ def _relevant(data: dict[str, Any], installs_checked: bool = False) -> dict[str,
     if isinstance(relevant.get("tool"), dict):
         other = _OTHER_TOOLS | (_DEPENDENCY_TOOLS if installs_checked else set())
         relevant["tool"] = {k: v for k, v in relevant["tool"].items() if k not in other}
+        pytest_table = relevant["tool"].get("pytest")
+        if isinstance(pytest_table, dict):
+            relevant["tool"]["pytest"] = {
+                k: dict(v) if isinstance(v, dict) else v for k, v in pytest_table.items()
+            }
+        poetry = relevant["tool"].get("poetry")
+        if isinstance(poetry, dict):
+            skip = _POETRY_METADATA | (_POETRY_DEPENDENCIES if installs_checked else set())
+            relevant["tool"]["poetry"] = {k: v for k, v in poetry.items() if k not in skip}
     return relevant
 
 

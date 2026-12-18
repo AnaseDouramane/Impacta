@@ -54,6 +54,10 @@ PYTEST_NORECURSEDIRS = (
 )
 
 
+# The files pytest collects tests from, unless configured (``python_files``).
+PYTEST_PYTHON_FILES = ("test_*.py", "*_test.py")
+
+
 @dataclass(frozen=True)
 class Config:
     """Resolved settings for one project."""
@@ -65,6 +69,8 @@ class Config:
     always_run: tuple[str, ...] = ()
     # Folder patterns the test runner never collects from (pytest's norecursedirs).
     skip_dirs: tuple[str, ...] = PYTEST_NORECURSEDIRS
+    # File patterns the test runner collects tests from (pytest's python_files).
+    test_files: tuple[str, ...] = PYTEST_PYTHON_FILES
     store_dir: str = ".impacta"
     language: str = "python"  # see impacta.languages
     # Run the whole suite when the interpreter or an installed package changed.
@@ -96,7 +102,7 @@ class Config:
         return self.store_path / name
 
 
-_LIST_KEYS = {"source_paths", "test_paths", "ignore", "always_run", "skip_dirs"}
+_LIST_KEYS = {"source_paths", "test_paths", "ignore", "always_run", "skip_dirs", "test_files"}
 _STRING_KEYS = {"store_dir", "language", "environment"}
 _BOOL_KEYS = {"check_environment", "measure_children"}
 _ALLOWED_KEYS = {f.name.replace("_", "-") for f in fields(Config) if f.name != "root"}
@@ -145,6 +151,7 @@ def load_config(start: Path | None = None) -> Config:
     values.setdefault("test_paths", _existing_or_root(root, language.default_test_paths))
     if values.get("language", "python") == "python":
         values.setdefault("skip_dirs", pytest_norecursedirs(root))
+        values.setdefault("test_files", pytest_python_files(root))
     if "environment" not in values and os.environ.get(ENV_ENVIRONMENT):
         values["environment"] = os.environ[ENV_ENVIRONMENT]
     return Config(root=root, **values)
@@ -225,6 +232,16 @@ def pytest_norecursedirs(root: Path) -> tuple[str, ...]:
     if isinstance(raw, list):
         return tuple(str(entry) for entry in raw)
     return PYTEST_NORECURSEDIRS
+
+
+def pytest_python_files(root: Path) -> tuple[str, ...]:
+    """The file patterns pytest collects tests from (``python_files``)."""
+    raw = pytest_setting(root, "python_files")
+    if isinstance(raw, str):
+        return tuple(raw.split())
+    if isinstance(raw, list):
+        return tuple(str(entry) for entry in raw)
+    return PYTEST_PYTHON_FILES
 
 
 def pytest_setting(root: Path, key: str) -> object:

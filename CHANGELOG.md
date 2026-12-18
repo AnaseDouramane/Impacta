@@ -92,6 +92,14 @@ version can change behaviour or configuration.
     stand-ins testmon reports for the tests it skips;
   - settings of tox, ty, typos and other tools in `pyproject.toml` no longer run
     the full suite.
+  - test files are recognised by pytest's `python_files` (new setting
+    `test-files`): pytest's own `testing/python/*.py` were taken for helpers, so
+    tests added there were not run;
+  - a signature change that keeps the function's name and decorators runs the
+    tests that call it, and no longer everything that reads its class (pytest's
+    `xfail` selected 4,877 tests instead of 7);
+  - Poetry's package metadata (`[tool.poetry]` version, homepage) and added pytest
+    markers no longer run the full suite.
 - Large suites, found on pytest, Sphinx, SQLAlchemy and pylint:
   - the map stores each distinct set of lines once: 105 MB instead of 1.15 GB for
     SQLAlchemy's 29,000 tests, and reading their coverage takes 133 MB of memory

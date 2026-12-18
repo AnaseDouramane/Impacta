@@ -87,3 +87,26 @@ def test_folders_pytest_skips() -> None:
     assert runner_skips("tests/.hidden/test_a.py", (".*",))
     assert not runner_skips("tests/test_a.py", ("build", ".*"))
     assert not runner_skips("tests/test_a.py", ("tests",), ("tests",))  # named, so searched
+
+
+def test_test_files_named_by_python_files(tmp_path: Path) -> None:
+    # pytest's own suite collects every module of testing/python/ (python_files).
+    from impacta import discovery
+    from impacta.config import load_config
+
+    (tmp_path / "pyproject.toml").write_text(
+        "[tool.pytest]\npython_files = ['test_*.py', 'check_*.py', 'testing/python/*.py']\n"
+    )
+    (tmp_path / "testing").mkdir()
+    config = load_config(tmp_path)
+    assert config.test_files == ("test_*.py", "check_*.py", "testing/python/*.py")
+    try:
+        discovery.use_test_files(config.test_files)
+        assert discovery.is_test_file(Path("testing/python/integration.py"))
+        assert discovery.is_test_file(Path("tests/check_api.py"))
+        assert discovery.is_test_file(Path("tests/test_api.py"))
+        assert not discovery.is_test_file(Path("tests/api_test.py"))
+        assert not discovery.is_test_file(Path("testing/conftest_helpers.py"))
+    finally:
+        discovery.use_test_files(())
+    assert discovery.is_test_file(Path("tests/api_test.py"))

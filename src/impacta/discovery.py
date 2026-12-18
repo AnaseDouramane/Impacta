@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from collections.abc import Iterable, Iterator
 from dataclasses import dataclass
+from fnmatch import fnmatch
 from pathlib import Path, PurePosixPath
 
 _SKIPPED_DIRS = {"__pycache__", "node_modules", "site-packages", "build", "dist", "venv"}
@@ -95,10 +96,33 @@ def module_for_path(path: str, source_paths: Iterable[str], root: Path | None = 
     return None
 
 
+# pytest's python_files for the project in hand: set from its configuration.
+_test_file_patterns: tuple[str, ...] = ("test_*.py", "*_test.py")
+
+
+def use_test_files(patterns: tuple[str, ...]) -> None:
+    """Recognise test files by these patterns (pytest's ``python_files``) from now on."""
+    global _test_file_patterns
+    _test_file_patterns = tuple(patterns) or ("test_*.py", "*_test.py")
+
+
 def is_test_file(path: PurePosixPath | Path) -> bool:
-    """Whether pytest collects this file by default (``test_*.py`` or ``*_test.py``)."""
+    """Whether pytest collects tests from this file (``python_files``).
+
+    By default ``test_*.py`` and ``*_test.py``. As pytest matches: a pattern
+    without a slash against the name, one with a slash against the end of the path.
+    """
     name = path.name
-    return name.endswith(".py") and (name.startswith("test_") or name.endswith("_test.py"))
+    if not name.endswith(".py"):
+        return False
+    whole = "/" + PurePosixPath(path).as_posix().lstrip("/")
+    for pattern in _test_file_patterns:
+        if "/" in pattern:
+            if fnmatch(whole, "*/" + pattern.lstrip("/")):
+                return True
+        elif fnmatch(name, pattern):
+            return True
+    return False
 
 
 def discover_test_files(root: Path, test_paths: Iterable[str]) -> list[PurePosixPath]:

@@ -44,6 +44,11 @@ class Bindings:
     imports: dict[str, str] = field(default_factory=dict)  # name -> where it is imported from
     # Functions whose decorators or signature changed: their callers run the body.
     headers: list[ast.FunctionDef | ast.AsyncFunctionDef] = field(default_factory=list)
+    # Of those, the ones that kept their name and decorators: only what callers
+    # pass changed, so they are not rebound (owner class or None, name).
+    signatures: dict[tuple[str | None, str], ast.FunctionDef | ast.AsyncFunctionDef] = field(
+        default_factory=dict
+    )
 
 
 def changed_bindings(source: str, lines: Iterable[int], other: str | None = None) -> Bindings:
@@ -92,11 +97,16 @@ def compare(old: Bindings, new: Bindings) -> Bindings:
         for name in old.imports.keys() | new.imports.keys()
         if old.imports.get(name) != new.imports.get(name)
     }
-    return Bindings(
+    result = Bindings(
         names=old.names | new.names | imports,
         attributes=old.attributes | new.attributes,
         headers=list(old.headers),
+        signatures=dict(old.signatures),
     )
+    for owner, name in new.signatures.keys() - old.signatures.keys():
+        # Its lines before the change are unknown: follow it by name instead.
+        _bind(result, {name}, owner)
+    return result
 
 
 @dataclass
@@ -389,8 +399,11 @@ def _visit_block(
         if isinstance(statement, ast.FunctionDef | ast.AsyncFunctionDef):
             header = set(range(_first_line(statement), _body_start(statement)))
             if header & wanted and not unchanged:
-                _bind(result, _function_names(statement, owner), owner)
-                result.names |= _registries(statement, scope)
+                if _shape(statement, owner) in scope.known:
+                    result.signatures[(owner, statement.name)] = statement
+                else:
+                    _bind(result, _function_names(statement, owner), owner)
+                    result.names |= _registries(statement, scope)
                 result.headers.append(statement)
             continue  # body lines run when called, not at import
         if isinstance(statement, ast.ClassDef):
@@ -438,11 +451,19 @@ def _print(statement: ast.stmt, owner: str | None) -> str:
     return f"{owner}:{detail}:{dumped}"
 
 
+def _shape(function: ast.FunctionDef | ast.AsyncFunctionDef, owner: str | None) -> str:
+    """A function's name, kind and decorators: all of its header but the signature."""
+    decorators = "|".join(ast.dump(d, include_attributes=False) for d in function.decorator_list)
+    return f"{owner}:shape:{type(function).__name__}:{function.name}:{decorators}"
+
+
 def _prints(statements: list[ast.stmt], owner: str | None) -> set[str]:
     """Prints of every statement that runs at import time, nested ones included."""
     prints = set()
     for statement in statements:
         prints.add(_print(statement, owner))
+        if isinstance(statement, ast.FunctionDef | ast.AsyncFunctionDef):
+            prints.add(_shape(statement, owner))
         if isinstance(statement, ast.ClassDef):
             prints |= _prints(statement.body, statement.name)
         elif isinstance(statement, ast.If | ast.Try | ast.With | ast.For | ast.While):

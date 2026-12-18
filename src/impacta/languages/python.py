@@ -159,6 +159,7 @@ class PythonAnalysis(Analysis):
     def __init__(self, language: PythonLanguage, config: Config, *, cache: bool = True) -> None:
         self.language = language
         self.config = config
+        discovery.use_test_files(config.test_files)
         self._cache = ImportCache(config.store_path / "imports.json") if cache else None
         self.parse: Parser = self._cache.parse if self._cache is not None else parse_file
         self._graph: DependencyGraph | None = None

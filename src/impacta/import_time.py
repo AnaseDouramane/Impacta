@@ -119,6 +119,14 @@ class ImportTimeTracer:
         if bindings.names & {"__getattr__", "__dir__"}:
             # A module's own __getattr__ answers every attribute it lacks, by any name.
             raise Untraceable("the module's __getattr__ changed")
+        for (owner, name), function in bindings.signatures.items():
+            body = set(range(function.body[0].lineno, (function.end_lineno or 0) + 1))
+            if not self.store.tests_covering(path, body):
+                # No test runs it: whoever calls it can only be found by name.
+                if owner is None:
+                    bindings.names.add(name)
+                else:
+                    bindings.attributes.add(name)
         traced = TracedChange(names=bindings.names | bindings.attributes)
         for function in bindings.headers:
             body = set(range(function.body[0].lineno, (function.end_lineno or 0) + 1))
