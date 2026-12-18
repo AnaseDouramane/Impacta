@@ -21,7 +21,7 @@ import os
 import shutil
 import subprocess
 import time
-from collections.abc import Iterable, Sequence
+from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -311,10 +311,15 @@ def _only(args: Sequence[str]) -> list[str]:
 
 
 def _pytest(
-    env: RepoEnv, args: list[str], timeout: float, last: Sequence[str] = ()
+    env: RepoEnv,
+    args: list[str],
+    timeout: float,
+    last: Sequence[str] = (),
+    extra_env: Mapping[str, str] | None = None,
 ) -> subprocess.CompletedProcess[str] | None:
     environment = os.environ.copy()
     environment["TESTMON_DATAFILE"] = str(datafile_of_testmon(env))
+    environment.update(extra_env or {})
     command = [
         str(env.python),
         "-m",

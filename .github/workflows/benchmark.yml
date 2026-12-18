@@ -1,0 +1,118 @@
+name: Benchmark
+
+# The history benchmark: each project's last commits replayed in order, with
+# Impacta and testmon picking tests and the whole suite as the truth, plus a
+# scale test on a generated project. Run by hand; one job per project, in
+# parallel. Results: the job summary and the "benchmark-report" artifact.
+
+on:
+  workflow_dispatch:
+    inputs:
+      quick:
+        description: "Quick check of the workflow: 2 commits per project, 1 mutant"
+        type: boolean
+        default: false
+      stress-tests:
+        description: "Tests in the generated project of the scale test"
+        default: "100000"
+
+permissions:
+  contents: read
+
+jobs:
+  history:
+    name: History (${{ matrix.repo }})
+    runs-on: ubuntu-latest
+    timeout-minutes: 350
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          # Small and medium projects: long histories.
+          - { repo: itsdangerous, set: all, steps: 50, mutants: 3 }
+          - { repo: humanize, set: all, steps: 50, mutants: 3 }
+          - { repo: click, set: all, steps: 50, mutants: 3 }
+          - { repo: marshmallow, set: all, steps: 50, mutants: 3 }
+          - { repo: more-itertools, set: all, steps: 50, mutants: 3 }
+          - { repo: flask, set: all, steps: 50, mutants: 3 }
+          - { repo: sqlite-utils, set: all, steps: 50, mutants: 3 }
+          - { repo: jinja, set: all, steps: 50, mutants: 3 }
+          - { repo: cachetools, set: all, steps: 50, mutants: 3 }
+          - { repo: boltons, set: all, steps: 50, mutants: 3 }
+          - { repo: rich, set: all, steps: 50, mutants: 3 }
+          - { repo: yamllint, set: all, steps: 50, mutants: 3 }
+          - { repo: csvkit, set: all, steps: 50, mutants: 3 }
+          - { repo: cookiecutter, set: all, steps: 50, mutants: 3 }
+          # Frameworks: Django, FastAPI, asyncio in a monorepo.
+          - { repo: django-rest-framework, set: frameworks, steps: 40, mutants: 2 }
+          - { repo: langchain-core, set: frameworks, steps: 40, mutants: 2 }
+          - { repo: fastapi, set: frameworks, steps: 25, mutants: 2 }
+          # Large suites: fewer commits, each one runs minutes of tests.
+          - { repo: sphinx, set: large, steps: 15, mutants: 2 }
+          - { repo: pylint, set: large, steps: 15, mutants: 2 }
+          - { repo: pytest, set: large, steps: 12, mutants: 1 }
+          - { repo: sqlalchemy, set: large, steps: 8, mutants: 1 }
+    steps:
+      - uses: actions/checkout@v7
+      - uses: astral-sh/setup-uv@v7
+        with:
+          enable-cache: true
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.13"
+      - run: uv sync --locked --all-extras
+      - name: Replay the history
+        env:
+          STEPS: ${{ inputs.quick && '2' || matrix.steps }}
+          MUTANTS: ${{ inputs.quick && '1' || matrix.mutants }}
+        run: >
+          uv run python bench/run_benchmark.py --results-dir results
+          chain --set ${{ matrix.set }} --repo ${{ matrix.repo }}
+          --steps "$STEPS" --mutants "$MUTANTS"
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: history-${{ matrix.repo }}
+          path: results/*.jsonl
+          if-no-files-found: warn
+
+  stress:
+    name: Scale test
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@v7
+      - uses: astral-sh/setup-uv@v7
+        with:
+          enable-cache: true
+      - run: uv sync --locked --all-extras
+      - run: >
+          uv run python bench/run_benchmark.py
+          stress --tests "${{ inputs.quick && '5000' || inputs.stress-tests }}"
+          --out results/stress.json
+      - uses: actions/upload-artifact@v7
+        with:
+          name: stress
+          path: results/stress.json
+
+  report:
+    name: Report
+    needs: [history, stress]
+    if: always()
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: astral-sh/setup-uv@v7
+      - run: uv sync --locked --all-extras
+      - uses: actions/download-artifact@v8
+        with:
+          path: results
+          merge-multiple: true
+      - run: uv run python bench/run_benchmark.py history-report results | tee report.md
+      - run: cat report.md >> "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@v7
+        with:
+          name: benchmark-report
+          path: |
+            report.md
+            results/
