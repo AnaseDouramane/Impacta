@@ -39,6 +39,8 @@ class RepoSpec:
     # Where the project's own package is, in a repository of several (a monorepo).
     package_dir: str = "."
     extras: tuple[str, ...] = field(default_factory=tuple)
+    # Why testmon is not run on this project, if it is not (it runs out of memory).
+    skip_testmon: str = ""
 
 
 def load_manifest(path: Path = MANIFEST_PATH) -> list[RepoSpec]:
@@ -63,6 +65,7 @@ def load_manifest(path: Path = MANIFEST_PATH) -> list[RepoSpec]:
                 framework=bool(entry.get("framework", False)),
                 package_dir=str(entry.get("package-dir", ".")),
                 extras=tuple(entry.get("extras", [])),
+                skip_testmon=str(entry.get("skip-testmon", "")),
             )
         except KeyError as exc:
             raise ManifestError(f"{path}: repository entry is missing {exc}") from exc

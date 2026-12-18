@@ -45,6 +45,8 @@ FIXTURE_CONTEXT = "@fixture:"
 ENV_CONTEXT = "IMPACTA_CONTEXT"
 # Set to "0" to leave child processes unmeasured (measure-children = false).
 ENV_CHILDREN = "IMPACTA_MEASURE_CHILDREN"
+# "ctrace" measures with coverage.py's C tracer even where sys.monitoring exists.
+ENV_CORE = "IMPACTA_COVERAGE_CORE"
 # coverage.py's own start-up hook (a .pth file it installs) measures any Python
 # process started while this names a configuration file.
 COVERAGE_PROCESS_START = "COVERAGE_PROCESS_START"
@@ -94,12 +96,16 @@ def start() -> None:
         config_file=False,
         branch=False,
     )
-    # The sys.monitoring core (the default on Python 3.14) records each line
-    # only the first time it runs, so later tests would not see it. Per-test
-    # contexts need every execution, which the C tracer records.
-    _coverage.set_option("run:core", "ctrace")
+    # The sys.monitoring core (Python 3.12 and later) reports each line only the
+    # first time it runs, then turns that event off: far cheaper than the C
+    # tracer, which sees every execution. Turning the events back on at each
+    # switch of context (see _switch) gives every test its own first time.
+    global _sysmon
+    _sysmon = _use_sysmon()
+    _coverage.set_option("run:core", "sysmon" if _sysmon else "ctrace")
     # With pytest-xdist the main process runs no test, and has nothing to report.
-    _coverage.set_option("run:disable_warnings", ["no-data-collected"])
+    # Contexts do work with sys.monitoring here: events restart at every switch.
+    _coverage.set_option("run:disable_warnings", ["no-data-collected", "no-sysmon-context"])
     global _owner, _child_config
     _owner = os.getpid()
     if os.environ.get(ENV_CHILDREN) != "0":
@@ -171,6 +177,9 @@ def _switch(context: str) -> None:
     if _coverage is None:
         return
     _coverage.switch_context(context)
+    if _sysmon:
+        # Lines already seen were turned off: the new context must see them again.
+        sys.monitoring.restart_events()  # type: ignore[attr-defined,unused-ignore]
     if not _child_config or os.getpid() != _owner:
         return
     # Only while a test or fixture runs: processes started between tests
@@ -184,6 +193,18 @@ def _switch(context: str) -> None:
 
 
 _owner = 0  # the process that started measuring
+_sysmon = False  # measuring with sys.monitoring
+
+
+def _use_sysmon() -> bool:
+    """Whether to measure with sys.monitoring: Python 3.12+, and not turned off."""
+    if os.environ.get(ENV_CORE) == "ctrace" or not hasattr(sys, "monitoring"):
+        return False
+    try:
+        from coverage import sysmon  # noqa: F401
+    except ImportError:
+        return False
+    return True
 _fork_hook: list[bool] = []
 
 

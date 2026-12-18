@@ -227,6 +227,9 @@ install = ["pytest"]
 # The memory and call-count profiling tests measure speed, not behaviour, and take longer than the rest.
 pytest-args = ["--ignore=test/aaa_profiling"]
 timeout = 2700
+# testmon passes 5 GB of memory a quarter of the way through the suite, and
+# takes the CI machine down.
+skip-testmon = "runs out of memory (over 5 GB after 13 minutes)"
 
 [[repo]]
 name = "pylint"
