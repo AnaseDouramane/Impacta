@@ -49,3 +49,41 @@ def test_files_pytest_does_not_collect_are_never_selected(git_repo: GitRepo) -> 
     run = _run(root, "pytest", "-q", "-p", "no:cacheprovider", "--impacta")
     assert "1 passed" in run
     assert "error" not in run
+
+
+def test_a_new_file_in_a_folder_pytest_skips_is_never_selected(git_repo: GitRepo) -> None:
+    git_repo.write(".gitignore", ".impacta/\n__pycache__/\n")
+    git_repo.write(
+        "pyproject.toml",
+        "[project]\nname = 'shop'\nversion = '0'\n\n"
+        "[tool.pytest.ini_options]\ntestpaths = ['tests']\npythonpath = ['src']\n"
+        'norecursedirs = ".git tests/typing_cases"\n',
+    )
+    git_repo.write("src/shop/__init__.py", "def total(a, b):\n    return a + b\n")
+    git_repo.write(
+        "tests/test_shop.py",
+        "from shop import total\n\n\ndef test_total():\n    assert total(1, 2) == 3\n",
+    )
+    git_repo.commit("shop")
+    root = git_repo.root
+    assert "1 passed" in _run(root, "pytest", "-q", "-p", "no:cacheprovider", "--impacta")
+
+    (root / "tests/typing_cases").mkdir()
+    (root / "tests/typing_cases/test_cases.py").write_text(
+        "from shop import total\n\n\ndef test_typing():\n    total(1, 2)\n\n\nreveal_type(total)\n"
+    )
+    found = _run(root, "impacta", "select")
+    assert "test_cases.py" not in found.split("Not traced")[0]
+    run = _run(root, "pytest", "-q", "-p", "no:cacheprovider", "--impacta")
+    assert "error" not in run
+
+
+def test_folders_pytest_skips() -> None:
+    from impacta.engine import runner_skips
+
+    assert runner_skips("tests/mypy_cases/test_a.py", ("tests/mypy_cases",))
+    assert runner_skips("pkg/tests/mypy_cases/test_a.py", ("tests/mypy_cases",))
+    assert runner_skips("tests/build/test_a.py", ("build",))
+    assert runner_skips("tests/.hidden/test_a.py", (".*",))
+    assert not runner_skips("tests/test_a.py", ("build", ".*"))
+    assert not runner_skips("tests/test_a.py", ("tests",), ("tests",))  # named, so searched

@@ -40,6 +40,20 @@ class LLMSettings:
     output_cost_per_mtok: float | None = None
 
 
+# What pytest skips when looking for tests in a folder, unless configured.
+PYTEST_NORECURSEDIRS = (
+    "*.egg",
+    ".*",
+    "_darcs",
+    "build",
+    "CVS",
+    "dist",
+    "node_modules",
+    "venv",
+    "{arch}",
+)
+
+
 @dataclass(frozen=True)
 class Config:
     """Resolved settings for one project."""
@@ -49,6 +63,8 @@ class Config:
     test_paths: tuple[str, ...] = ("tests",)
     ignore: tuple[str, ...] = ()
     always_run: tuple[str, ...] = ()
+    # Folder patterns the test runner never collects from (pytest's norecursedirs).
+    skip_dirs: tuple[str, ...] = PYTEST_NORECURSEDIRS
     store_dir: str = ".impacta"
     language: str = "python"  # see impacta.languages
     # Run the whole suite when the interpreter or an installed package changed.
@@ -80,7 +96,7 @@ class Config:
         return self.store_path / name
 
 
-_LIST_KEYS = {"source_paths", "test_paths", "ignore", "always_run"}
+_LIST_KEYS = {"source_paths", "test_paths", "ignore", "always_run", "skip_dirs"}
 _STRING_KEYS = {"store_dir", "language", "environment"}
 _BOOL_KEYS = {"check_environment", "measure_children"}
 _ALLOWED_KEYS = {f.name.replace("_", "-") for f in fields(Config) if f.name != "root"}
@@ -127,6 +143,8 @@ def load_config(start: Path | None = None) -> Config:
         if testpaths:
             values["test_paths"] = testpaths
     values.setdefault("test_paths", _existing_or_root(root, language.default_test_paths))
+    if values.get("language", "python") == "python":
+        values.setdefault("skip_dirs", pytest_norecursedirs(root))
     if "environment" not in values and os.environ.get(ENV_ENVIRONMENT):
         values["environment"] = os.environ[ENV_ENVIRONMENT]
     return Config(root=root, **values)
@@ -194,32 +212,57 @@ def _existing_or_root(root: Path, defaults: tuple[str, ...]) -> tuple[str, ...]:
 def pytest_testpaths(root: Path) -> tuple[str, ...]:
     """The ``testpaths`` pytest is configured with, when they exist.
 
+    A glob pattern in ``testpaths`` is expanded.
+    """
+    return _existing_testpaths(root, pytest_setting(root, "testpaths"))
+
+
+def pytest_norecursedirs(root: Path) -> tuple[str, ...]:
+    """The folder patterns pytest does not look into for tests (``norecursedirs``)."""
+    raw = pytest_setting(root, "norecursedirs")
+    if isinstance(raw, str):
+        return tuple(raw.split())
+    if isinstance(raw, list):
+        return tuple(str(entry) for entry in raw)
+    return PYTEST_NORECURSEDIRS
+
+
+def pytest_setting(root: Path, key: str) -> object:
+    """A setting from the file pytest takes its configuration from, if set.
+
     pytest reads the first of these files that configures it: ``pytest.toml``,
     ``.pytest.toml``, ``pytest.ini``, ``.pytest.ini``, ``pyproject.toml``,
-    ``tox.ini``, ``setup.cfg``. A glob pattern in ``testpaths`` is expanded.
+    ``tox.ini``, ``setup.cfg``.
     """
-    raw: object = None
     for name in ("pytest.toml", ".pytest.toml"):
         if (root / name).is_file():
-            raw = _read_toml(root / name).get("pytest", {}).get("testpaths")
-            return _existing_testpaths(root, raw)
+            table = _read_toml(root / name).get("pytest", {})
+            return table.get(key) if isinstance(table, dict) else None
     for name in ("pytest.ini", ".pytest.ini"):
         if (root / name).is_file():
-            return _existing_testpaths(root, _ini_value(root / name, "pytest", "testpaths"))
+            return _ini_value(root / name, "pytest", key)
     pyproject = root / PYPROJECT
     if pyproject.is_file():
         tool = _read_toml(pyproject).get("tool", {})
         table = tool.get("pytest", {}) if isinstance(tool, dict) else {}
         if isinstance(table, dict) and table:
             options = table.get("ini_options", table)
-            if isinstance(options, dict):
-                return _existing_testpaths(root, options.get("testpaths"))
+            return options.get(key) if isinstance(options, dict) else None
     for name, section in (("tox.ini", "pytest"), ("setup.cfg", "tool:pytest")):
-        if (root / name).is_file():
-            value = _ini_value(root / name, section, "testpaths")
-            if value is not None:
-                return _existing_testpaths(root, value)
-    return ()
+        if (root / name).is_file() and _has_section(root / name, section):
+            return _ini_value(root / name, section, key)
+    return None
+
+
+def _has_section(path: Path, section: str) -> bool:
+    import configparser
+
+    parser = configparser.ConfigParser(interpolation=None)
+    try:
+        parser.read(path, encoding="utf-8")
+    except (configparser.Error, UnicodeDecodeError):
+        return False
+    return parser.has_section(section)
 
 
 def _ini_value(path: Path, section: str, key: str) -> str | None:

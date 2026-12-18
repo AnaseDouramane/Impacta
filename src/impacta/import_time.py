@@ -110,6 +110,15 @@ class ImportTimeTracer:
             if before is None or after is None:
                 raise Untraceable("__all__ changed in a way that is not a plain list")
             bindings.names = (bindings.names - {ALL}) | (before ^ after)
+        # A body line seen running at import: module-level code called the
+        # function, here or in a module importing it, and what that code bound
+        # may have changed.
+        names, attributes = _called_at_import(old[0], old[1] & self.store.import_time_lines(path))
+        bindings.names |= names
+        bindings.attributes |= attributes
+        if bindings.names & {"__getattr__", "__dir__"}:
+            # A module's own __getattr__ answers every attribute it lacks, by any name.
+            raise Untraceable("the module's __getattr__ changed")
         traced = TracedChange(names=bindings.names | bindings.attributes)
         for function in bindings.headers:
             body = set(range(function.body[0].lineno, (function.end_lineno or 0) + 1))
@@ -269,6 +278,33 @@ class ImportTimeTracer:
             except SyntaxError:
                 self._trees[key] = None
         return self._trees[key]
+
+
+def _called_at_import(source: str, lines: set[int]) -> tuple[set[str], set[str]]:
+    """Functions and methods with a changed body line that runs at import time.
+
+    The lines given are those seen running at import, so the function was
+    called then. Functions as names, methods as attributes.
+    """
+    try:
+        tree = ast.parse(source)
+    except SyntaxError:
+        return set(), set()
+
+    def touched(function: ast.FunctionDef | ast.AsyncFunctionDef) -> bool:
+        first = function.body[0].lineno
+        return any(first <= line <= (function.end_lineno or first) for line in lines)
+
+    names: set[str] = set()
+    attributes: set[str] = set()
+    for node in tree.body:
+        if isinstance(node, ast.FunctionDef | ast.AsyncFunctionDef) and touched(node):
+            names.add(node.name)
+        elif isinstance(node, ast.ClassDef):
+            for member in node.body:
+                if isinstance(member, ast.FunctionDef | ast.AsyncFunctionDef) and touched(member):
+                    attributes.add(member.name)
+    return names, attributes
 
 
 def _reads_in_test_file(

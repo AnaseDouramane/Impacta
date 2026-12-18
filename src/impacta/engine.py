@@ -981,6 +981,10 @@ def _drop_uncollected_test_files(
     test cases). A file added since the map, or that held no tests then, is
     kept: nothing says yet whether it belongs to the suite.
     """
+    skipped = analysis.config.skip_dirs
+    for nodeid in list(static.tests):
+        if skipped and runner_skips(nodeid.split("::", 1)[0], skipped, analysis.config.test_paths):
+            del static.tests[nodeid]
     if not store.complete:
         return
     collected = {nodeid.split("::", 1)[0] for nodeid in store.test_ids()}
@@ -997,6 +1001,29 @@ def _drop_uncollected_test_files(
             before = None
         if before is not None and analysis.language.tests_in_file(before):
             del static.tests[nodeid]
+
+
+def runner_skips(path: str, patterns: tuple[str, ...], test_paths: tuple[str, ...] = ()) -> bool:
+    """Whether ``path`` sits in a folder the test runner never looks into.
+
+    As pytest matches ``norecursedirs``: a pattern without a slash against
+    each folder's name, one with a slash against the end of its path. A test
+    path named in the configuration, and the folders above it, are searched anyway.
+    """
+    parts = PurePosixPath(path).parts[:-1]
+    named = {PurePosixPath(p) for p in test_paths}
+    for depth in range(1, len(parts) + 1):
+        folder = "/".join(parts[:depth])
+        if any(PurePosixPath(t).is_relative_to(folder) for t in named):
+            continue
+        name = parts[depth - 1]
+        for pattern in patterns:
+            if "/" in pattern:
+                if fnmatch(f"/{folder}", f"*/{pattern.strip('/')}"):
+                    return True
+            elif fnmatch(name, pattern):
+                return True
+    return False
 
 
 def _explain_fallbacks(
