@@ -23,7 +23,6 @@ install = ["pytest", "freezegun"]
 # Benchmarks of the library's own speed need extra plugins and test nothing new.
 pytest-args = [
     "--ignore=tests/test_benchmarks.py",
-    "-p", "no:doctest",
     "-W", "ignore::pytest.PytestRemovedIn10Warning",
 ]
 
