@@ -148,3 +148,38 @@ def test_module_level_change_still_falls_back(store: CoverageMap) -> None:
     assert selection.fallback == {
         "src/shop/discounts.py": "changes code that runs at import time (line 1)"
     }
+
+
+def test_file_imported_before_measuring_began(tmp_path: Path) -> None:
+    # A module the test runner or a plugin loads first has no recorded import:
+    # its signatures and module-level lines still run at import.
+    project = copy_sample_project(tmp_path / "sample_project")
+    run = run_with_coverage(load_config(project))
+    coverage_map = CoverageMap(project / ".impacta" / "map.sqlite")
+    coverage_map.replace_all(read_coverage_data(run.data_file, project), project)
+    coverage_map.connection.execute(
+        "DELETE FROM import_time WHERE file_id = (SELECT id FROM file WHERE path = ?)",
+        ("src/shop/discounts.py",),
+    )
+    assert coverage_map.import_time_lines("src/shop/discounts.py") == set()
+    source = (project / "src/shop/discounts.py").read_text()
+
+    def select(lines: set[int]):  # type: ignore[no-untyped-def]
+        return select_by_coverage(
+            coverage_map,
+            [_change("src/shop/discounts.py", lines)],
+            read_source=lambda _: source,
+            spans=function_spans,
+        )
+
+    signature = select({8})
+    assert signature.fallback == {}
+    assert signature.tests == {
+        "tests/test_discounts.py::test_apply_fixed_never_negative": [
+            "calls apply_fixed(), whose signature changed (line 8)"
+        ]
+    }
+    assert select({1}).fallback == {
+        "src/shop/discounts.py": "changes code that runs at import time (line 1)"
+    }
+    assert select({9}).fallback == {}

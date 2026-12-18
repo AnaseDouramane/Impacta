@@ -69,6 +69,21 @@ _OTHER_TOOLS = {
     "pyupgrade",
     "repo-review",
     "impacta",
+    "tox",
+    "ty",
+    "basedpyright",
+    "pyrefly",
+    "typos",
+    "vulture",
+    "bandit",
+    "deptry",
+    "cibuildwheel",
+    "check-manifest",
+    "pyproject-fmt",
+    "semantic_release",
+    "autopep8",
+    "yapf",
+    "mdformat",
 }
 
 # What only says which packages to install: with the installed packages

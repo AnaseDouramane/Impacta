@@ -35,6 +35,7 @@ from typing import Any
 
 from impacta.coverage import read_results
 from impacta.coverage_plugin import ENV_REPORT
+from impacta.results import CoverageRunError
 from impacta_bench.env import DISABLE_TOOLS, RepoEnv, checkout, git, prepare
 from impacta_bench.manifest import RepoSpec
 from impacta_bench.runner import (
@@ -189,9 +190,12 @@ def _testmon_update(env: RepoEnv) -> tuple[dict[str, Any], set[str]]:
         seconds = time.perf_counter() - started
         ran = set(read_results(report)) if report.is_file() else set()
     if result is None:
-        return {"ok": False, "seconds": round(seconds, 3)}, set()
+        return {"ok": False, "seconds": round(seconds, 3), "error": "timed out"}, set()
     ok = result.returncode in (0, 1, 5)
-    return {"ok": ok, "seconds": round(seconds, 3), "ran": len(ran)}, ran
+    record: dict[str, Any] = {"ok": ok, "seconds": round(seconds, 3), "ran": len(ran)}
+    if not ok:
+        record["error"] = (result.stdout + result.stderr).strip()[-1500:]
+    return record, ran
 
 
 def _outcome_changes(before: SuiteRun | None, now: SuiteRun) -> dict[str, list[str]]:
@@ -291,21 +295,52 @@ def run_chain(
     history = _history(env, steps)
     if not history:
         return path
-    checkout(env.root, history[0].parent)
-    emit({"type": "start", "commit": history[0].parent, "map": _record_full(env)})
+    # Older commits may not run with today's tools (a pytest internal they
+    # import, a conftest layout): the chain starts at the first that does.
+    while history:
+        checkout(env.root, history[0].parent)
+        try:
+            start = _record_full(env)
+        except CoverageRunError as exc:
+            log(f"[{spec.name}] {history[0].parent[:10]} does not run, starting later: {exc}"[:600])
+            history = history[1:]
+            continue
+        emit({"type": "start", "commit": history[0].parent, "map": start})
+        break
+    if not history:
+        return path
     previous: SuiteRun | None = run_suite(env)
     testmon = build_testmon(env)
+    if not testmon.ok:
+        log(f"[{spec.name}] testmon could not build its map: {testmon}"[:1600])
     incremental = build_incremental(env)
     log(f"[{spec.name}] chain of {len(history)} commits from {history[0].parent[:10]}")
     for step, commit in enumerate(history, 1):
         checkout(env.root, commit.sha)
-        update, impacta_ran = _update(env)
+        try:
+            update, impacta_ran = _update(env)
+        except CoverageRunError as exc:
+            # The suite does not even run at this commit: nothing to compare.
+            log(f"[{spec.name}] step {step} {commit.sha[:10]} does not run: {exc}"[:600])
+            emit({"type": "skipped", "step": step, "commit": commit.sha, "reason": str(exc)[:2000]})
+            continue
         tm, testmon_ran = _testmon_update(env) if testmon.ok else ({"ok": False}, set())
+        if "error" in tm:
+            log(f"[{spec.name}] step {step}: testmon failed: {tm['error']}"[:1600])
         inc = update_incremental(env) if incremental.ok else ToolBuild(False, 0.0)
         baseline = run_suite(env)
         changes = _outcome_changes(previous, baseline)
         previous = baseline
         changed = changes["broke"] + changes["fixed"]
+        log(
+            f"[{spec.name}] step {step} {commit.sha[:10]}: impacta ran {update['ran']}"
+            f" in {update['run_seconds']}s (full={update['full_suite']}, {update['action']}),"
+            f" testmon ran {len(testmon_ran)} in {tm.get('seconds', '-')}s,"
+            f" suite {len(baseline.results)} in {baseline.seconds:.1f}s,"
+            f" broke {len(changes['broke'])}, fixed {len(changes['fixed'])},"
+            f" missed {len(_missed(changed, impacta_ran))}/"
+            f"{len(_missed(changed, testmon_ran)) if tm['ok'] else '-'}"
+        )
         emit(
             {
                 "type": "update",
