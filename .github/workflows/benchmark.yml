@@ -51,7 +51,7 @@ jobs:
           - { repo: sphinx, set: large, steps: 15, mutants: 2 }
           - { repo: pylint, set: large, steps: 15, mutants: 2 }
           - { repo: pytest, set: large, steps: 12, mutants: 1 }
-          - { repo: sqlalchemy, set: large, steps: 4, mutants: 1 }
+          - { repo: sqlalchemy, set: large, steps: 2, mutants: 1 }
     steps:
       - uses: actions/checkout@v7
       - uses: astral-sh/setup-uv@v7

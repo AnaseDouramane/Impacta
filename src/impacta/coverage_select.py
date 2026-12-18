@@ -74,10 +74,19 @@ def select_by_coverage(
             else:
                 selection.fallback[change.old_path] = "not in the coverage map"
             continue
-        at_import = change.old_lines & store.import_time_lines(change.old_path)
-        source = read_source(change.old_path) if at_import and read_source and spans else None
-        for span in spans(source) if spans and source else []:
-            touched = at_import & span.signature
+        recorded = store.import_time_lines(change.old_path)
+        at_import = change.old_lines & recorded
+        source = read_source(change.old_path) if read_source and spans else None
+        found = spans(source) if spans and source else []
+        if not recorded and found:
+            # No import of the file was measured: it was loaded before measuring
+            # began (by the test runner or a plugin), or first inside a test.
+            # Either way every changed line outside the functions runs at import.
+            inside = set().union(*(span.body | span.signature for span in found))
+            at_import |= change.old_lines - inside
+        for span in found:
+            # A signature runs at import, recorded or not: every call sees the change.
+            touched = change.old_lines & span.signature
             if not touched:
                 continue
             at_import -= touched

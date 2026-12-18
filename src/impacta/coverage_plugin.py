@@ -273,7 +273,9 @@ def _arg_nodeid(config: pytest.Config, arg: str) -> str:
 
 
 def pytest_deselected(items: Sequence[pytest.Item]) -> None:
-    _items.update(project_nodeid(item.nodeid) for item in items)
+    # Some plugins pass stand-ins without a node id (testmon, for the tests it skips).
+    nodeids = (getattr(item, "nodeid", None) for item in items)
+    _items.update(project_nodeid(nodeid) for nodeid in nodeids if isinstance(nodeid, str))
 
 
 def pytest_collection_finish(session: pytest.Session) -> None:

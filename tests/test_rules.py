@@ -95,6 +95,7 @@ addopts = "-q"
         (BEFORE.replace('"1.0"', '"1.1"'), False),
         (BEFORE.replace("100", "120"), False),
         (BEFORE + "\n[tool.mypy]\nstrict = true\n", False),
+        (BEFORE + '\n[tool.tox]\nenv_list = ["py3.13"]\n', False),
         (BEFORE.replace('["attrs"]', '["attrs", "httpx"]'), True),
         (BEFORE.replace('"-q"', '"-x"'), True),
         (BEFORE + '\n[project.entry-points.pytest11]\nshop = "shop.plugin"\n', True),
