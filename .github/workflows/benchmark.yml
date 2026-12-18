@@ -15,6 +15,9 @@ on:
       stress-tests:
         description: "Tests in the generated project of the scale test"
         default: "100000"
+      only:
+        description: "Only these projects, comma-separated (empty: all)"
+        default: ""
 
 permissions:
   contents: read
@@ -62,13 +65,19 @@ jobs:
           python-version: "3.13"
       - run: uv sync --locked --all-extras
       - name: Replay the history
+        if: inputs.only == '' || contains(format(',{0},', inputs.only), format(',{0},', matrix.repo))
         env:
           STEPS: ${{ inputs.quick && '2' || matrix.steps }}
           MUTANTS: ${{ inputs.quick && '1' || matrix.mutants }}
-        run: >
-          uv run python bench/run_benchmark.py --results-dir results
-          chain --set ${{ matrix.set }} --repo ${{ matrix.repo }}
-          --steps "$STEPS" --mutants "$MUTANTS"
+        run: |
+          # Memory use once a minute: a runner short of memory stops answering.
+          (while sleep 60; do
+            echo "memory: $(free -m | awk '/Mem:/ {print $3 " MB used of " $2}');" \
+              "largest: $(ps -eo rss=,comm= --sort=-rss | head -1)"
+          done) &
+          uv run python bench/run_benchmark.py --results-dir results \
+            chain --set ${{ matrix.set }} --repo ${{ matrix.repo }} \
+            --steps "$STEPS" --mutants "$MUTANTS"
       - name: Summary of this project
         if: always()
         run: uv run python bench/run_benchmark.py history-report results
@@ -81,6 +90,7 @@ jobs:
 
   stress:
     name: Scale test
+    if: inputs.only == ''
     runs-on: ubuntu-latest
     timeout-minutes: 120
     steps:
