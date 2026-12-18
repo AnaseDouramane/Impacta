@@ -51,7 +51,7 @@ jobs:
           - { repo: sphinx, set: large, steps: 15, mutants: 2 }
           - { repo: pylint, set: large, steps: 15, mutants: 2 }
           - { repo: pytest, set: large, steps: 12, mutants: 1 }
-          - { repo: sqlalchemy, set: large, steps: 8, mutants: 1 }
+          - { repo: sqlalchemy, set: large, steps: 4, mutants: 1 }
     steps:
       - uses: actions/checkout@v7
       - uses: astral-sh/setup-uv@v7
@@ -69,6 +69,9 @@ jobs:
           uv run python bench/run_benchmark.py --results-dir results
           chain --set ${{ matrix.set }} --repo ${{ matrix.repo }}
           --steps "$STEPS" --mutants "$MUTANTS"
+      - name: Summary of this project
+        if: always()
+        run: uv run python bench/run_benchmark.py history-report results
       - uses: actions/upload-artifact@v7
         if: always()
         with:
@@ -90,6 +93,7 @@ jobs:
           uv run python bench/run_benchmark.py
           stress --tests "${{ inputs.quick && '5000' || inputs.stress-tests }}"
           --out results/stress.json
+      - run: cat results/stress.json
       - uses: actions/upload-artifact@v7
         with:
           name: stress
