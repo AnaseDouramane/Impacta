@@ -38,6 +38,11 @@ version can change behaviour or configuration.
 
 ### Changed
 
+- On Python 3.12 and later, tests are measured with `sys.monitoring`, which
+  reports each line once per test instead of every time it runs: a recording run
+  of rich takes 6.0 s instead of 7.0 s (4.5 s without measuring), with the same
+  map. `IMPACTA_COVERAGE_CORE=ctrace` keeps coverage.py's C tracer.
+
 - Changes are found by comparing the files on disk with the copy of the project the
   map keeps, so git is optional, uncommitted work counts, and the map stays usable
   on any branch or after a rebase. `--base` still narrows the changes to those since

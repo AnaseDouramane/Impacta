@@ -310,7 +310,9 @@ def run_chain(
     if not history:
         return path
     previous: SuiteRun | None = run_suite(env)
-    testmon = build_testmon(env)
+    testmon = (
+        build_testmon(env) if not spec.skip_testmon else ToolBuild(False, 0.0, spec.skip_testmon)
+    )
     if not testmon.ok:
         log(f"[{spec.name}] testmon could not build its map: {testmon}"[:1600])
     incremental = build_incremental(env)
