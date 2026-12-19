@@ -39,7 +39,7 @@ def _python_files(root: Path, directories: tuple[str, ...]) -> list[PurePosixPat
             inside = os.path.relpath(folder, top).replace(os.sep, "/")
             at = prefix if inside == "." else f"{prefix}{inside}/"
             found.update(at + name for name in files if name.endswith(".py"))
-    return sorted(PurePosixPath(path) for path in found)
+    return [PurePosixPath(path) for path in sorted(found)]  # strings sort faster
 
 
 def find_references(

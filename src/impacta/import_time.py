@@ -44,6 +44,7 @@ from impacta.bindings import (
 from impacta.discovery import is_test_file
 from impacta.graph import DependencyGraph
 from impacta.imports import ImportStatement, absolute_module
+from impacta.outlines import Outline, OutlineCache, outline_of
 from impacta.parsing import parse
 from impacta.rules import is_in_scope
 from impacta.store import CoverageMap
@@ -109,6 +110,10 @@ class ImportTimeTracer:
     # every round of following names asks again, mostly with the same matcher.
     _uses: dict[tuple[object, ...], ModuleUse | Untraceable] = field(default_factory=dict)
     _dotted: dict[PurePosixPath, str] = field(default_factory=dict)
+    # Outlines kept on disk by content: a file is parsed only when it may read
+    # a changed binding. None works each one out from the parsed file.
+    outlines: OutlineCache | None = None
+    _outlined: dict[tuple[str, bool], Outline | None] = field(default_factory=dict)
 
     def trace(
         self,
@@ -172,11 +177,12 @@ class ImportTimeTracer:
         for _ in range(MAX_ROUNDS):
             before = state.size()
             for name in modules:
-                tree = self._source_tree(name)
-                matcher, imported = self._visible(tree, name, state)
-                if not matcher.may_match(tree):
+                outline = self._source_outline(name)
+                matcher, imported = self._visible(outline, name, state)
+                if not matcher.may_match_reads(outline.reads):
                     use = ModuleUse()  # it names none of them anywhere
                 else:
+                    tree = self._source_tree(name)
                     try:
                         use = self._uses_of(("module", name), tree, matcher)
                     except Untraceable as exc:
@@ -190,10 +196,11 @@ class ImportTimeTracer:
         shown = _show(state)
         traced.names = {n for names in state.names.values() for n in names} | state.attributes
         for name in modules:
-            tree = self._source_tree(name)
-            matcher, _ = self._visible(tree, name, state)
-            if not matcher.may_match(tree):
+            outline = self._source_outline(name)
+            matcher, _ = self._visible(outline, name, state)
+            if not matcher.may_match_reads(outline.reads):
                 continue
+            tree = self._source_tree(name)
             path = str(self.graph.modules[name].path)
             for reader in self._uses_of(("module", name), tree, matcher).readers:
                 # Only a test that ran a line reading the binding saw its new value.
@@ -224,7 +231,7 @@ class ImportTimeTracer:
             raise known
         return known
 
-    def _visible(self, tree: ast.Module, module: str, state: _State) -> tuple[Matcher, set[str]]:
+    def _visible(self, outline: Outline, module: str, state: _State) -> tuple[Matcher, set[str]]:
         """How code in ``module`` can read rebound bindings, and the names it imports."""
         info = self.graph.modules.get(module)
         is_package = info.is_package if info is not None else False
@@ -232,7 +239,7 @@ class ImportTimeTracer:
         # and both are made by code that names the class: the class name is enough.
         matcher = Matcher(names=set(state.names.get(module, ())))
         imported: set[str] = set()
-        for base, aliases in _imports(tree, module, is_package):
+        for base, aliases in _placed_imports(outline, module, is_package):
             if base is not None:  # from base import name [as local]
                 rebound = state.names.get(base, set())
                 for name, local in aliases:
@@ -269,19 +276,21 @@ class ImportTimeTracer:
         if not self._dotted:
             self._dotted = {f: ".".join(f.with_suffix("").parts) for f in self.test_files}
         files = self._dotted
-        trees = {f: t for f in files if (t := self._tree(str(f), current=True)) is not None}
+        outlines = {f: o for f in files if (o := self._outline(str(f), current=True)) is not None}
         fixtures: set[str] = set()
         autouse: set[PurePosixPath] = set()  # files whose autouse fixture is affected
         for _ in range(MAX_ROUNDS):
             before = (state.size(), len(fixtures), len(autouse))
-            for file, tree in trees.items():
+            for file, outline in outlines.items():
                 name = files[file]
-                matcher, imported = self._visible(tree, name, state)
+                matcher, imported = self._visible(outline, name, state)
                 own = state.names.setdefault(name, set())
                 state.add(name, imported)
                 if not (matcher or fixtures):
                     continue
-                if matcher.may_match(tree):
+                if matcher.may_match_reads(outline.reads):
+                    tree = self._tree(str(file), current=True)
+                    assert tree is not None  # it has an outline: it parses
                     use = self._uses_of(("file", file), tree, matcher, strict=False)
                     state.add(name, use.names)
                     state.add(
@@ -292,32 +301,54 @@ class ImportTimeTracer:
                             if reader.owner is None and not reader.name.startswith("test")
                         ),
                     )
-                for function, is_autouse in _fixtures(tree):
-                    requested = set(_parameters(function)) & fixtures
-                    if requested or function.name in own or matcher.matches(function):
-                        fixtures.add(function.name)
-                        if is_autouse:
+                for fixture in outline.fixtures:
+                    requested = set(fixture.parameters) & fixtures
+                    if requested or fixture.name in own or matcher.matches_reads(fixture.reads):
+                        fixtures.add(fixture.name)
+                        if fixture.autouse:
                             autouse.add(file)
             if (state.size(), len(fixtures), len(autouse)) == before:
                 break
         else:
             raise Untraceable("the changed names keep spreading through the tests")
         scopes = [f.parent for f in autouse if f.name == "conftest.py"]
-        for file, tree in trees.items():
+        for file, outline in outlines.items():
             if not is_test_file(file):
                 continue
             path = str(file)
             if file in autouse or any(is_in_scope(path, directory) for directory in scopes):
                 traced.add(path, f"an autouse fixture uses {shown}")
                 continue
-            matcher, _ = self._visible(tree, files[file], state)
-            if not fixtures and not matcher.may_match(tree):
+            matcher, _ = self._visible(outline, files[file], state)
+            if not matcher.may_match_reads(outline.reads) and not outline.requests & fixtures:
                 continue  # it reads none of them, and requests no affected fixture
+            tree = self._tree(path, current=True)
+            assert tree is not None
             everything, tests = _reads_in_test_file(tree, matcher, fixtures)
             if everything:
                 traced.add(path, f"uses {shown}, changed at import time")
             for test in sorted(tests):
                 traced.add(f"{path}::{test}", f"uses {shown}, changed at import time")
+
+    def _source_outline(self, module: str) -> Outline:
+        path = str(self.graph.modules[module].path)
+        outline = self._outline(path)
+        if outline is None:
+            raise Untraceable(f"cannot read {path}")
+        return outline
+
+    def _outline(self, path: str, *, current: bool = False) -> Outline | None:
+        key = (path, current)
+        if key not in self._outlined:
+            source = (self.read_current if current else self.read_source)(path)
+            if source is None:
+                self._outlined[key] = None
+            elif self.outlines is not None:
+                self._outlined[key] = self.outlines.get(source)
+            else:
+                tree = self._tree(path, current=current)
+                self._outlined[key] = outline_of(tree) if tree is not None else None
+        return self._outlined[key]
 
     def _source_tree(self, module: str) -> ast.Module:
         path = str(self.graph.modules[module].path)
@@ -444,6 +475,25 @@ def _affected(
 
 
 _Imports = list[tuple[str | None, tuple[tuple[str, str], ...]]]
+
+
+def _placed_imports(outline: Outline, module: str, is_package: bool) -> _Imports:
+    """``_imports``, from a file's outline."""
+    key = ("placed", module, is_package)
+    cached = outline.worked_out.get(key)
+    if cached is not None:
+        return cast(_Imports, cached)
+    found: _Imports = []
+    for base, level, names in outline.imports:
+        if base is None:
+            found.append((None, names))
+            continue
+        statement = ImportStatement(module=base, names=tuple(n for n, _ in names), level=level)
+        placed = absolute_module(statement, module, is_package=is_package)
+        if placed is not None:
+            found.append((placed, names))
+    outline.worked_out[key] = found
+    return found
 
 
 def _imports(tree: ast.Module, module: str, is_package: bool) -> _Imports:
