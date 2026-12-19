@@ -23,7 +23,7 @@ import subprocess
 import sys
 import tomllib
 from collections.abc import Mapping
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 
 # Runs in the tests' interpreter, which may not have Impacta installed.
@@ -131,10 +131,27 @@ def probe(executable: str | None = None, project: str | None = None) -> Environm
 
 
 def _same_interpreter(executable: str) -> bool:
+    """Whether ``executable`` is this interpreter, with these packages.
+
+    A virtual environment's ``python`` is usually a link to an interpreter
+    that other environments link to as well: the packages differ all the same,
+    so the environment it belongs to has to be this one too.
+    """
     try:
-        return Path(executable).samefile(sys.executable)
+        if not Path(executable).samefile(sys.executable):
+            return False
     except OSError:
         return False
+    return _environment_of(executable) == _environment_of(sys.executable)
+
+
+def _environment_of(executable: str) -> Path | None:
+    """The virtual environment ``executable`` runs in (the folder with pyvenv.cfg), if any."""
+    path = Path(executable).absolute()
+    for folder in (path.parent, path.parent.parent):
+        if (folder / "pyvenv.cfg").is_file():
+            return folder.resolve()
+    return None
 
 
 def key_unchanged(recorded: Environment) -> bool:
@@ -150,13 +167,29 @@ def key_unchanged(recorded: Environment) -> bool:
 
 def changes_since(recorded: Environment, project: str | None = None) -> list[str]:
     """How the tests' environment differs from the recorded one, one line per difference."""
+    return check(recorded, project)[0]
+
+
+def check(
+    recorded: Environment, project: str | None = None
+) -> tuple[list[str], Environment | None]:
+    """The differences, as ``changes_since``, and a fresher record when there are none.
+
+    The second is the recorded environment with the key read just now, when
+    the key changed but nothing it stands for did (a file written next to the
+    packages): kept in place of the old one, it spares the next selections
+    reading every package again.
+    """
     if key_unchanged(recorded):
-        return []
+        return [], None
     try:
         now = probe(recorded.executable, project)
     except ProbeError as exc:
-        return [f"cannot read the test environment ({exc})"]
-    return describe_differences(recorded, now)
+        return [f"cannot read the test environment ({exc})"], None
+    differences = describe_differences(recorded, now)
+    if differences or not now.key:
+        return differences, None
+    return [], replace(recorded, key=now.key)
 
 
 def describe_differences(old: Environment, new: Environment) -> list[str]:

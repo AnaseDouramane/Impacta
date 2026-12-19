@@ -67,7 +67,9 @@ def test_selection_runs_everything_when_the_environment_changed(
     config = load_config(repo.root)
     with CoverageMap.open(config) as store:
         store.set_environment(Environment("python", "CPython 3.13", {}, [("/x", 1)]))
-    monkeypatch.setattr(engine, "changes_since", lambda recorded, project: ["six 1 -> 2"])
+    monkeypatch.setattr(
+        engine, "check_environment", lambda recorded, project: (["six 1 -> 2"], None)
+    )
     selection = engine.select(config)
     assert selection.full_suite_reasons == ["the test environment changed: six 1 -> 2"]
 
@@ -82,7 +84,9 @@ def test_the_check_can_be_turned_off(git_repo: GitRepo, monkeypatch: pytest.Monk
     config = load_config(repo.root)
     with CoverageMap.open(config) as store:
         store.set_environment(Environment("python", "CPython 3.13", {}, [("/x", 1)]))
-    monkeypatch.setattr(engine, "changes_since", lambda recorded, project: ["six 1 -> 2"])
+    monkeypatch.setattr(
+        engine, "check_environment", lambda recorded, project: (["six 1 -> 2"], None)
+    )
     assert not any("environment" in r for r in engine.select(config).full_suite_reasons)
 
 
@@ -92,3 +96,31 @@ def test_watch_tells_edits_from_files_tests_write() -> None:
     assert _edited_during_run(before, {**before, "src/a.py": (2, 2)})
     assert _edited_during_run(before, {**before, "src/b.py": (1, 1)})
     assert _edited_during_run(before, {"src/a.py": (1, 1)})
+
+
+def test_a_virtual_environment_is_not_this_one_because_its_python_links_here(
+    tmp_path: Path,
+) -> None:
+    from impacta.environment import _same_interpreter
+
+    venv = tmp_path / "venv"
+    (venv / "bin").mkdir(parents=True)
+    (venv / "pyvenv.cfg").write_text("home = /usr/bin\n")
+    python = venv / "bin" / "python"
+    try:
+        python.symlink_to(Path(sys.executable).resolve())
+    except OSError:
+        pytest.skip("no links here")
+    assert not _same_interpreter(str(python))  # its own packages, not ours
+    assert _same_interpreter(sys.executable)
+
+
+def test_a_key_that_moved_with_the_same_packages_is_kept_fresh(tmp_path: Path) -> None:
+    from impacta.environment import check, probe
+
+    now = probe()
+    stale = Environment(now.executable, now.python, now.packages, [(str(tmp_path), 1)])
+    differences, fresher = check(stale)
+    assert differences == []
+    assert fresher is not None and fresher.key == now.key and fresher.packages == now.packages
+    assert check(fresher) == ([], None)  # the next selection reads nothing
