@@ -477,3 +477,78 @@ def test_a_pool_of_forked_workers_stopped_by_terminate_does_not_hang(plain: Path
             check=False,
         )
         assert "12 passed" in done.stdout, done.stdout
+
+
+@pytest.mark.skipif(not hasattr(sys, "monitoring"), reason="needs sys.monitoring")
+@pytest.mark.skipif(os.name == "nt", reason="no fork on Windows")
+def test_a_fork_that_starts_another_program_counts_what_the_program_runs(plain: Path) -> None:
+    # pexpect forks, then starts the program: the test runs what that program
+    # runs (measured on its own), not every line its process had loaded.
+    (plain / "src/shop/tool.py").write_text(
+        "def hello():\n    return 'hi'\n\n\ndef unused():\n    return 0\n", encoding="utf-8"
+    )
+    library = plain.parent / "library"  # outside the project, like pexpect
+    library.mkdir()
+    (library / "spawner.py").write_text(
+        "import os\nimport sys\n\n\ndef spawn(code):\n    pid = os.fork()\n    if pid == 0:\n"
+        "        os.execv(sys.executable, [sys.executable, '-c', code])\n"
+        "    os.waitpid(pid, 0)\n",
+        encoding="utf-8",
+    )
+    (plain / "tests/test_spawn.py").write_text(
+        "import sys\nfrom pathlib import Path\n\n"
+        "import shop.tool  # loaded here too: the fork copies it\n\n"
+        f"sys.path.insert(0, {str(library)!r})\n"
+        "import spawner  # noqa: E402\n\n"
+        "SOURCE = str(Path(__file__).parents[1] / 'src')\n\n\n"
+        "def test_spawns():\n"
+        "    spawner.spawn(f'import sys; sys.path.insert(0, {SOURCE!r}); "
+        "import shop.tool; shop.tool.hello()')\n",
+        encoding="utf-8",
+    )
+    assert "12 passed" in _run(plain, "--impacta").stdout
+    _edit(plain / "src/shop/tool.py", "return 0", "return 10")
+    untouched = _run(plain, "--impacta", "-vv")
+    assert "1 file(s) changed" in untouched.stdout, untouched.stdout
+    assert "test_spawns" not in untouched.stdout, untouched.stdout
+    _edit(plain / "src/shop/tool.py", "return 'hi'", "return 'hello'")
+    run = _run(plain, "--impacta", "-vv")
+    assert "test_spawns PASSED" in run.stdout, run.stdout
+
+
+@pytest.mark.skipif(not hasattr(sys, "monitoring"), reason="needs sys.monitoring")
+@pytest.mark.skipif(os.name == "nt", reason="no fork on Windows")
+@pytest.mark.parametrize(
+    "child",
+    [
+        "spawner.spawn_failing(shop.tool.hello)",  # the start fails, project code runs
+        "subprocess.run([sys.executable, '-c', 'pass'], preexec_fn=shop.tool.hello)",
+    ],
+)
+def test_a_fork_that_runs_project_code_before_its_program_counts_every_line(
+    plain: Path, child: str
+) -> None:
+    (plain / "src/shop/tool.py").write_text(
+        "def hello():\n    return 'hi'\n\n\ndef unused():\n    return 0\n", encoding="utf-8"
+    )
+    library = plain.parent / "library"
+    library.mkdir()
+    (library / "spawner.py").write_text(
+        "import os\n\n\ndef spawn_failing(then):\n    pid = os.fork()\n    if pid == 0:\n"
+        "        try:\n            os.execv('/nonexistent/program', ['x'])\n"
+        "        except OSError:\n            then()\n        os._exit(0)\n"
+        "    os.waitpid(pid, 0)\n",
+        encoding="utf-8",
+    )
+    (plain / "tests/test_spawn.py").write_text(
+        "import subprocess\nimport sys\n\nimport shop.tool\n\n"
+        f"sys.path.insert(0, {str(library)!r})\n"
+        "import spawner  # noqa: E402\n\n\n"
+        f"def test_spawns():\n    {child}\n",
+        encoding="utf-8",
+    )
+    assert "12 passed" in _run(plain, "--impacta").stdout
+    # Not run in the parent: only the every-line rule selects the test.
+    _edit(plain / "src/shop/tool.py", "return 0", "return 10")
+    run = _run(plain, "--impacta", "-vv")
+    assert "test_spawns PASSED" in run.stdout, run.stdout
