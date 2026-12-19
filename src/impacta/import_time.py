@@ -27,11 +27,13 @@ import ast
 from collections.abc import Callable
 from dataclasses import dataclass, field
 from pathlib import PurePosixPath
+from typing import cast
 
 from impacta.bindings import (
     ALL,
     Bindings,
     Matcher,
+    ModuleUse,
     Untraceable,
     bound_names,
     changed_bindings,
@@ -149,10 +151,13 @@ class ImportTimeTracer:
             for name in modules:
                 tree = self._source_tree(name)
                 matcher, imported = self._visible(tree, name, state)
-                try:
-                    use = uses(tree, matcher)
-                except Untraceable as exc:
-                    raise Untraceable(f"{self.graph.modules[name].path}: {exc}") from exc
+                if not matcher.may_match(tree):
+                    use = ModuleUse()  # it names none of them anywhere
+                else:
+                    try:
+                        use = uses(tree, matcher)
+                    except Untraceable as exc:
+                        raise Untraceable(f"{self.graph.modules[name].path}: {exc}") from exc
                 own = state.names.setdefault(name, set())
                 own |= use.names | imported  # re-exported names belong to this module too
                 state.attributes |= use.attributes
@@ -165,9 +170,12 @@ class ImportTimeTracer:
         for name in modules:
             tree = self._source_tree(name)
             matcher, _ = self._visible(tree, name, state)
+            if not matcher.may_match(tree):
+                continue
             path = str(self.graph.modules[name].path)
             for reader in uses(tree, matcher).readers:
-                for nodeid in self.store.tests_covering(path, set(reader.body)):
+                # Only a test that ran a line reading the binding saw its new value.
+                for nodeid in self.store.tests_covering(path, set(reader.reads or reader.body)):
                     traced.add(nodeid, f"runs {reader.name}(), which uses {shown}")
         self._test_files(module, state, shown, traced)
 
@@ -179,43 +187,34 @@ class ImportTimeTracer:
         # and both are made by code that names the class: the class name is enough.
         matcher = Matcher(names=set(state.names.get(module, ())))
         imported: set[str] = set()
-        for node in ast.walk(tree):
-            if isinstance(node, ast.ImportFrom):
-                statement = ImportStatement(
-                    module=node.module or "",
-                    names=tuple(a.name for a in node.names),
-                    level=node.level,
-                )
-                base = absolute_module(statement, module, is_package=is_package)
-                if base is None:
-                    continue
+        for base, aliases in _imports(tree, module, is_package):
+            if base is not None:  # from base import name [as local]
                 rebound = state.names.get(base, set())
-                for alias in node.names:
-                    local = alias.asname or alias.name
-                    if alias.name == "*":
+                for name, local in aliases:
+                    if name == "*":
                         imported |= {n for n in rebound if not n.startswith("_")}
-                    elif alias.name in rebound:
+                    elif name in rebound:
                         imported.add(local)
-                    submodule = state.names.get(f"{base}.{alias.name}")
+                    submodule = state.names.get(f"{base}.{name}")
                     if submodule:
                         matcher.modules.add(local)
                         matcher.module_attributes |= submodule
-            elif isinstance(node, ast.Import):
-                for alias in node.names:
-                    if alias.asname:
-                        rebound = state.names.get(alias.name, set())
-                        local = alias.asname
-                    else:
-                        local = alias.name.split(".")[0]
-                        rebound = {
-                            n
-                            for m, names in state.names.items()
-                            if m == local or m.startswith(f"{local}.")
-                            for n in names
-                        }
-                    if rebound:
-                        matcher.modules.add(local)
-                        matcher.module_attributes |= rebound
+                continue
+            for name, alias in aliases:  # import name [as alias]
+                if alias:
+                    rebound = state.names.get(name, set())
+                    local = alias
+                else:
+                    local = name.split(".")[0]
+                    rebound = {
+                        n
+                        for m, names in state.names.items()
+                        if m == local or m.startswith(f"{local}.")
+                        for n in names
+                    }
+                if rebound:
+                    matcher.modules.add(local)
+                    matcher.module_attributes |= rebound
         matcher.names |= imported
         return matcher, imported
 
@@ -240,11 +239,12 @@ class ImportTimeTracer:
                 own |= imported
                 if not (matcher or fixtures):
                     continue
-                use = uses(tree, matcher, strict=False)
-                own |= use.names
-                for reader in use.readers:
-                    if reader.owner is None and not reader.name.startswith("test"):
-                        own.add(reader.name)  # a helper function of the file
+                if matcher.may_match(tree):
+                    use = uses(tree, matcher, strict=False)
+                    own |= use.names
+                    for reader in use.readers:
+                        if reader.owner is None and not reader.name.startswith("test"):
+                            own.add(reader.name)  # a helper function of the file
                 for function, is_autouse in _fixtures(tree):
                     requested = set(_parameters(function)) & fixtures
                     if requested or function.name in own or matcher.matches(function):
@@ -264,6 +264,8 @@ class ImportTimeTracer:
                 traced.add(path, f"an autouse fixture uses {shown}")
                 continue
             matcher, _ = self._visible(tree, files[file], state)
+            if not fixtures and not matcher.may_match(tree):
+                continue  # it reads none of them, and requests no affected fixture
             everything, tests = _reads_in_test_file(tree, matcher, fixtures)
             if everything:
                 traced.add(path, f"uses {shown}, changed at import time")
@@ -394,8 +396,41 @@ def _affected(
     )
 
 
+_Imports = list[tuple[str | None, tuple[tuple[str, str], ...]]]
+
+
+def _imports(tree: ast.Module, module: str, is_package: bool) -> _Imports:
+    """The imports anywhere in ``tree``, listed once and kept on it.
+
+    ``(base, ((name, local), ...))`` for ``from base import name as local``;
+    ``(None, ((name, alias or ""), ...))`` for ``import name as alias``. An
+    import whose module cannot be placed is left out.
+    """
+    cached = getattr(tree, "_impacta_imports", None)
+    if cached is not None and cached[0] == (module, is_package):
+        return cast(_Imports, cached[1])
+    found: _Imports = []
+    for node in ast.walk(tree):
+        if isinstance(node, ast.ImportFrom):
+            statement = ImportStatement(
+                module=node.module or "",
+                names=tuple(a.name for a in node.names),
+                level=node.level,
+            )
+            base = absolute_module(statement, module, is_package=is_package)
+            if base is not None:
+                found.append((base, tuple((a.name, a.asname or a.name) for a in node.names)))
+        elif isinstance(node, ast.Import):
+            found.append((None, tuple((a.name, a.asname or "") for a in node.names)))
+    tree._impacta_imports = ((module, is_package), found)  # type: ignore[attr-defined]
+    return found
+
+
 def _fixtures(tree: ast.Module) -> list[tuple[ast.FunctionDef | ast.AsyncFunctionDef, bool]]:
     """Fixture functions of a module or its classes, with whether each is autouse."""
+    cached = getattr(tree, "_impacta_fixtures", None)
+    if cached is not None:
+        return cast(list[tuple[ast.FunctionDef | ast.AsyncFunctionDef, bool]], cached)
     found = []
     for node in ast.walk(tree):
         if not isinstance(node, ast.FunctionDef | ast.AsyncFunctionDef):
@@ -412,6 +447,7 @@ def _fixtures(tree: ast.Module) -> list[tuple[ast.FunctionDef | ast.AsyncFunctio
                 )
                 found.append((node, autouse))
                 break
+    tree._impacta_fixtures = found  # type: ignore[attr-defined]
     return found
 
 

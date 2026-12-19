@@ -18,6 +18,7 @@ import ast
 from collections.abc import Collection, Iterable, Iterator
 from contextlib import suppress
 from dataclasses import dataclass, field
+from typing import cast
 
 # Names whose change affects a module in ways that name lookups do not show.
 _OPAQUE_NAMES = {"__getattr__", "__dir__", "__path__", "__builtins__"}
@@ -265,26 +266,100 @@ class Matcher:
 
     def matches(self, node: ast.AST) -> bool:
         """Whether ``node`` reads a changed binding."""
-        for child in ast.walk(node):
-            if isinstance(child, ast.Name) and child.id in self.names:
-                if not isinstance(child.ctx, ast.Store):
-                    return True
-            elif isinstance(child, ast.Attribute):
-                if child.attr in self.attributes:
-                    return True
-                if child.attr in self.module_attributes and _root_name(child) in self.modules:
-                    return True
-        return False
+        names, attributes = reads(node)
+        if not self.names.isdisjoint(names) or not self.attributes.isdisjoint(attributes):
+            return True
+        return any(
+            not self.modules.isdisjoint(attributes[attribute])
+            for attribute in self.module_attributes & attributes.keys()
+        )
+
+    def may_match(self, tree: ast.AST) -> bool:
+        """False when nothing in ``tree`` can read a changed binding: no need to look closer."""
+        names, attributes = reads(tree)
+        return not (
+            self.names.isdisjoint(names)
+            and self.attributes.isdisjoint(attributes)
+            and self.module_attributes.isdisjoint(attributes)
+        )
+
+
+def read_lines(statements: list[ast.stmt], matcher: Matcher) -> set[int]:
+    """Lines where ``statements`` read a changed binding.
+
+    For each read, the line of the statement that holds it and the lines of
+    the read itself: a multi-line statement reports at least its first line
+    as run, and a read inside a header (an ``if`` test) reports its own. The
+    body of a block counts as its own statements.
+    """
+    lines: set[int] = set()
+
+    def visit(node: ast.AST, statement: ast.stmt) -> None:
+        for child in ast.iter_child_nodes(node):
+            if isinstance(child, ast.stmt):
+                visit(child, child)
+                continue
+            if _reads_changed(child, matcher):
+                start: int = getattr(child, "lineno", None) or statement.lineno
+                end: int = getattr(child, "end_lineno", None) or start
+                lines.add(statement.lineno)
+                lines.update(range(start, end + 1))
+            visit(child, statement)
+
+    for statement in statements:
+        visit(statement, statement)
+    return lines
+
+
+def _reads_changed(node: ast.AST, matcher: Matcher) -> bool:
+    if isinstance(node, ast.Name):
+        return node.id in matcher.names and not isinstance(node.ctx, ast.Store)
+    if isinstance(node, ast.Attribute):
+        return node.attr in matcher.attributes or (
+            node.attr in matcher.module_attributes and _root_name(node) in matcher.modules
+        )
+    return False
+
+
+_READS = "_impacta_reads"
+
+
+def reads(node: ast.AST) -> tuple[frozenset[str], dict[str, frozenset[str | None]]]:
+    """The names ``node`` reads, and its attributes with the name each is read from.
+
+    Worked out once per node and kept on it: the tracer asks again for every
+    changed file and every round of following names.
+    """
+    cached = getattr(node, _READS, None)
+    if cached is not None:
+        return cast(tuple[frozenset[str], dict[str, frozenset[str | None]]], cached)
+    names: set[str] = set()
+    attributes: dict[str, set[str | None]] = {}
+    for child in ast.walk(node):
+        if isinstance(child, ast.Name):
+            if not isinstance(child.ctx, ast.Store):
+                names.add(child.id)
+        elif isinstance(child, ast.Attribute):
+            attributes.setdefault(child.attr, set()).add(_root_name(child))
+    result = (frozenset(names), {k: frozenset(v) for k, v in attributes.items()})
+    setattr(node, _READS, result)
+    return result
 
 
 @dataclass
 class Reader:
-    """A function that reads a changed binding, and the lines of its body."""
+    """A function that reads a changed binding, and the lines of its body.
+
+    ``reads`` are the lines where it does: the statement holding each read.
+    A test can only see the changed value through this function if it ran
+    one of them.
+    """
 
     name: str
     body: frozenset[int]
     node: ast.FunctionDef | ast.AsyncFunctionDef
     owner: str | None
+    reads: frozenset[int] = frozenset()
 
 
 @dataclass
@@ -334,7 +409,8 @@ def _uses_in_block(
                 _rebind(use, _function_names(statement, owner), owner)
             body = _body_lines(statement)
             if body and any(matcher.matches(child) for child in statement.body):
-                use.readers.append(Reader(statement.name, body, statement, owner))
+                reads = frozenset(read_lines(statement.body, matcher))
+                use.readers.append(Reader(statement.name, body, statement, owner, reads))
             continue
         if isinstance(statement, ast.ClassDef):
             header = [*statement.decorator_list, *statement.bases, *statement.keywords]

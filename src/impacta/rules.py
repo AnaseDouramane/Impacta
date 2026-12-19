@@ -18,7 +18,6 @@ FULL_SUITE_PATTERNS = (
     "setup.cfg",
     "tox.ini",
     "pytest.ini",
-    "noxfile.py",
     ".python-version",
     "uv.lock",
     "poetry.lock",
@@ -139,9 +138,189 @@ def full_suite_reasons(
                 and not pyproject_affects_tests(*contents(path), installs_checked=installs_checked)
             ):
                 break
+            if (
+                name in _INI_FILES
+                and contents is not None
+                and not ini_affects_tests(name, *contents(path), installs_checked=installs_checked)
+            ):
+                break
+            if (
+                name == "setup.py"
+                and contents is not None
+                and not setup_py_affects_tests(*contents(path), installs_checked=installs_checked)
+            ):
+                break
             reasons.append(f"{path} changed and can affect every test")
             break
     return reasons
+
+
+# Sections of setup.cfg and tox.ini that tests can see: pytest's own, and the
+# package's options (what it is made of, its entry points). tox.ini's tox sections
+# say how tox runs pytest, not what a run of pytest does.
+_INI_FILES = {"setup.cfg", "tox.ini"}
+_SETUP_CFG_UNSEEN = {
+    "metadata",
+    "flake8",
+    "pycodestyle",
+    "pep8",
+    "pydocstyle",
+    "isort",
+    "mypy",
+    "bdist_wheel",
+    "sdist",
+    "egg_info",
+    "aliases",
+    "codespell",
+    "check-manifest",
+    "darglint",
+    "doc8",
+    "bumpversion",
+    "pylint",
+    "yapf",
+    "zest.releaser",
+}
+_SETUP_CFG_UNSEEN_PREFIXES = ("mypy-", "coverage:", "bumpversion:", "pylint.", "flake8:")
+_SETUP_CFG_DEPENDENCIES = {"install_requires", "python_requires", "setup_requires"}
+
+
+def ini_affects_tests(
+    name: str, before: str | None, after: str | None, *, installs_checked: bool = False
+) -> bool:
+    """Whether a setup.cfg or tox.ini change touches what tests can see.
+
+    tox.ini counts only for its ``[pytest]`` section. setup.cfg counts for
+    ``[tool:pytest]`` and the package's options, not for package metadata or
+    other tools' sections; with ``installs_checked``, not for declared
+    dependencies either. When either version cannot be read, it is assumed that
+    it can.
+    """
+    if before is None or after is None:
+        return True
+    old, new = _ini_sections(before), _ini_sections(after)
+    if old is None or new is None:
+        return True
+    return _ini_relevant(name, old, installs_checked) != _ini_relevant(name, new, installs_checked)
+
+
+def _ini_sections(text: str) -> dict[str, dict[str, str]] | None:
+    import configparser
+
+    parser = configparser.ConfigParser(interpolation=None, strict=False)
+    try:
+        parser.read_string(text)
+    except configparser.Error:
+        return None
+    return {section: dict(parser.items(section, raw=True)) for section in parser.sections()}
+
+
+def _ini_relevant(
+    name: str, sections: dict[str, dict[str, str]], installs_checked: bool
+) -> dict[str, dict[str, str]]:
+    if name == "tox.ini":
+        return {k: v for k, v in sections.items() if k == "pytest"}
+    relevant = {}
+    for section, values in sections.items():
+        if section in _SETUP_CFG_UNSEEN or section.startswith(_SETUP_CFG_UNSEEN_PREFIXES):
+            continue
+        if section.startswith("options") and installs_checked:
+            values = {
+                k: v
+                for k, v in values.items()
+                if k not in _SETUP_CFG_DEPENDENCIES and section != "options.extras_require"
+            }
+        relevant[section] = values
+    return relevant
+
+
+# setup() arguments tests cannot see: what package indexes show.
+_SETUP_METADATA = {
+    "version",
+    "description",
+    "long_description",
+    "long_description_content_type",
+    "author",
+    "author_email",
+    "maintainer",
+    "maintainer_email",
+    "url",
+    "download_url",
+    "project_urls",
+    "classifiers",
+    "keywords",
+    "license",
+    "license_files",
+    "platforms",
+}
+_SETUP_DEPENDENCIES = {
+    "install_requires",
+    "python_requires",
+    "extras_require",
+    "tests_require",
+    "setup_requires",
+}
+
+
+def setup_py_affects_tests(
+    before: str | None, after: str | None, *, installs_checked: bool = False
+) -> bool:
+    """Whether a setup.py change touches what tests can see.
+
+    The arguments of ``setup()`` that are package metadata do not count, nor,
+    with ``installs_checked``, the declared dependencies; neither does module
+    code that only computes them (reading the version from a file). Anything
+    else does, and so does a file that cannot be parsed.
+    """
+    if before is None or after is None:
+        return True
+    old, new = _setup_shape(before, installs_checked), _setup_shape(after, installs_checked)
+    return old is None or new is None or old != new
+
+
+def _setup_shape(source: str, installs_checked: bool) -> str | None:
+    import ast
+
+    try:
+        tree = ast.parse(source)
+    except SyntaxError:
+        return None
+    unseen = _SETUP_METADATA | (_SETUP_DEPENDENCIES if installs_checked else set())
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Call):
+            called = node.func.attr if isinstance(node.func, ast.Attribute) else None
+            called = called or (node.func.id if isinstance(node.func, ast.Name) else None)
+            if called == "setup":
+                node.keywords = [k for k in node.keywords if k.arg not in unseen]
+    body = list(tree.body)
+    if body and isinstance(body[0], ast.Expr) and isinstance(body[0].value, ast.Constant):
+        body = body[1:]  # the module docstring
+    # Module code whose only use was a dropped argument (a version read from a
+    # file, a list of requirements) is dropped with it.
+    while True:
+        read = {
+            n.id
+            for statement in body
+            for n in ast.walk(statement)
+            if isinstance(n, ast.Name) and not isinstance(n.ctx, ast.Store)
+        }
+        kept = [statement for statement in body if not _binds_only_unread(statement, read)]
+        if len(kept) == len(body):
+            break
+        body = kept
+    return "\n".join(ast.dump(statement, include_attributes=False) for statement in body)
+
+
+def _binds_only_unread(statement: object, read: set[str]) -> bool:
+    import ast
+
+    if isinstance(statement, ast.FunctionDef | ast.AsyncFunctionDef):
+        return statement.name not in read
+    if isinstance(statement, ast.Assign | ast.AnnAssign):
+        targets = statement.targets if isinstance(statement, ast.Assign) else [statement.target]
+        if not all(isinstance(t, ast.Name) for t in targets):
+            return False
+        return all(t.id not in read for t in targets if isinstance(t, ast.Name))
+    return False
 
 
 def pyproject_affects_tests(

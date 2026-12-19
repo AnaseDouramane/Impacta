@@ -63,6 +63,31 @@ def changed_files(root: Path, base: str, head: str = "HEAD") -> list[ChangedFile
     return sorted(_in_project(root, parse_name_status(output)), key=lambda change: change.path)
 
 
+def head_state(root: Path) -> tuple[str, bool]:
+    """The commit checked out (empty before the first one), and whether anything differs.
+
+    One ``git status`` instead of a diff and a listing of untracked files: the
+    map stamps this after every run.
+    """
+    output = run_git(
+        root,
+        "--no-optional-locks",
+        "status",
+        "--porcelain=v2",
+        "-z",
+        "--branch",
+        "--untracked-files=normal",
+    )
+    commit, dirty = "", False
+    for record in output.split("\0"):
+        if record.startswith("# branch.oid "):
+            oid = record.split()[2]
+            commit = "" if oid == "(initial)" else oid
+        elif record and not record.startswith("#"):
+            dirty = True
+    return commit, dirty
+
+
 def working_tree_changes(root: Path, base: str = "HEAD") -> list[ChangedFile]:
     """List changes between ``base`` and the working tree, sorted by path.
 

@@ -7,6 +7,7 @@ import os
 import shutil
 import subprocess
 import sys
+import time
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
@@ -69,8 +70,21 @@ def run(
     return result.stdout
 
 
+# git commands that may fetch from the network (a partial clone fetches file
+# contents on checkout): GitHub sometimes refuses one for a moment.
+_FETCHING = {"clone", "checkout", "fetch", "show", "diff", "log", "cat-file"}
+
+
 def git(root: Path, *args: str) -> str:
-    return run(["git", *args], cwd=root)
+    attempts = 4 if args and args[0] in _FETCHING else 1
+    for attempt in range(attempts):
+        try:
+            return run(["git", *args], cwd=root)
+        except BenchError:
+            if attempt == attempts - 1:
+                raise
+            time.sleep(5 * 3**attempt)
+    raise AssertionError("unreachable")
 
 
 def venv_python(venv: Path) -> Path:
@@ -83,7 +97,15 @@ def prepare(spec: RepoSpec, work_dir: Path) -> RepoEnv:
     root = base / "repo"
     if not (root / ".git").is_dir():
         base.mkdir(parents=True, exist_ok=True)
-        run(["git", "clone", "--quiet", "--filter=blob:none", spec.url, root])
+        for attempt in range(4):
+            try:
+                run(["git", "clone", "--quiet", "--filter=blob:none", spec.url, root])
+                break
+            except BenchError:
+                shutil.rmtree(root, ignore_errors=True)
+                if attempt == 3:
+                    raise
+                time.sleep(5 * 3**attempt)
     try:
         git(root, "cat-file", "-e", f"{spec.ref}^{{commit}}")
     except BenchError:

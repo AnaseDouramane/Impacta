@@ -38,6 +38,19 @@ version can change behaviour or configuration.
 
 ### Changed
 
+- Faster selection on big changes: following import-time changes through the
+  modules reads each module once (rich's typing update: 133 s to 9 s), and the
+  map's coverage of a file is read once per selection.
+- More precise selection, as safe:
+  - a changed constant (a version string) selects the tests that ran a line
+    reading it, not every test that ran the function holding that line;
+  - a line added at the top of a function body selects the tests that ran the
+    body, not those that only defined the function (FastAPI's request handler:
+    3,993 tests instead of 5,082);
+  - tox.ini counts only for its `[pytest]` section, setup.cfg and setup.py not
+    for package metadata, and `noxfile.py` no longer runs the full suite;
+- The map records its commit with one `git status` after every run.
+
 - On Python 3.12 and later, tests are measured with `sys.monitoring`, which
   reports each line once per test instead of every time it runs: a recording run
   of rich takes 6.0 s instead of 7.0 s (4.5 s without measuring), with the same

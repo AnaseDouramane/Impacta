@@ -28,7 +28,7 @@ from impacta.baseline import (
 )
 from impacta.config import Config
 from impacta.environment import Environment
-from impacta.git import GitError, run_git, working_tree_changes
+from impacta.git import GitError, head_state
 from impacta.log import event, get_logger
 from impacta.results import TestResult
 
@@ -255,6 +255,16 @@ def file_sha(path: Path) -> str:
         return ""
 
 
+def _bit_positions(bits: int) -> set[int]:
+    """The positions of the set bits of ``bits``: line numbers, for a numbits mask."""
+    positions = set()
+    while bits:
+        low = bits & -bits
+        positions.add(low.bit_length() - 1)
+        bits ^= low
+    return positions
+
+
 class CoverageMap:
     """Read and write the coverage map stored in a SQLite file."""
 
@@ -271,6 +281,9 @@ class CoverageMap:
         self.connection.execute("PRAGMA synchronous = NORMAL")
         register_sqlite_functions(self.connection)
         self._ensure_schema()
+        # Each file's coverage, read once while the map does not change (see _file_coverage).
+        self._coverage_cache: dict[str, tuple[dict[int, int], dict[int, list[str]]]] = {}
+        self._cache_changes = -1
 
     @classmethod
     def open(cls, config: Config) -> CoverageMap:
@@ -367,8 +380,7 @@ class CoverageMap:
     def stamp_commit(self, root: Path) -> None:
         """Record the commit (if any) and the time of the map's latest update."""
         try:
-            commit = run_git(root, "rev-parse", "HEAD").strip()
-            dirty = bool(working_tree_changes(root))
+            commit, dirty = head_state(root)
         except GitError:
             commit, dirty = "", False
         self.set_meta("commit", commit)
@@ -806,25 +818,50 @@ class CoverageMap:
         """Tests that execute any of ``lines`` in ``path``, with the lines each one runs."""
         if not lines:
             return {}
-        sets = {
-            int(lines_id): set(numbits_to_nums(numbits)) & lines
+        masks, tests = self._file_coverage(path)
+        wanted = 0
+        for line in lines:
+            if line >= 0:
+                wanted |= 1 << line
+        found: dict[str, set[int]] = {}
+        for lines_id, mask in masks.items():
+            common = mask & wanted
+            if not common:
+                continue
+            hit = _bit_positions(common)
+            for nodeid in tests.get(lines_id, ()):
+                found[nodeid] = set(hit)
+        return found
+
+    def _file_coverage(self, path: str) -> tuple[dict[int, int], dict[int, list[str]]]:
+        """The distinct line sets recorded for ``path``, as integer bit sets, and their tests.
+
+        Selection asks about the same files many times; reading each once, while
+        the map is unchanged, saves a query and an unpacking per question.
+        """
+        if self._cache_changes != self.connection.total_changes:
+            self._coverage_cache.clear()
+            self._cache_changes = self.connection.total_changes
+        cached = self._coverage_cache.get(path)
+        if cached is not None:
+            return cached
+        row = self.connection.execute("SELECT id FROM file WHERE path = ?", (path,)).fetchone()
+        masks: dict[int, int] = {}
+        tests: dict[int, list[str]] = {}
+        if row is not None:
+            file_id = int(row[0])
             for lines_id, numbits in self.connection.execute(
-                "SELECT lines.id, lines.numbits FROM lines "
-                "JOIN file ON file.id = lines.file_id "
-                "WHERE file.path = ? AND numbits_any_intersection(lines.numbits, ?)",
-                (path, nums_to_numbits(lines)),
-            )
-        }
-        if not sets:
-            return {}
-        rows = self.connection.execute(
-            "SELECT test.nodeid, coverage.lines_id FROM coverage "
-            "JOIN test ON test.id = coverage.test_id "
-            "WHERE coverage.file_id = (SELECT id FROM file WHERE path = ?) "
-            "AND coverage.lines_id IN (SELECT value FROM json_each(?))",
-            (path, json.dumps(sorted(sets))),
-        )
-        return {str(nodeid): set(sets[int(lines_id)]) for nodeid, lines_id in rows}
+                "SELECT id, numbits FROM lines WHERE file_id = ?", (file_id,)
+            ):
+                masks[int(lines_id)] = int.from_bytes(bytes(numbits), "little")
+            for nodeid, lines_id in self.connection.execute(
+                "SELECT test.nodeid, coverage.lines_id FROM coverage "
+                "JOIN test ON test.id = coverage.test_id WHERE coverage.file_id = ?",
+                (file_id,),
+            ):
+                tests.setdefault(int(lines_id), []).append(str(nodeid))
+        self._coverage_cache[path] = (masks, tests)
+        return masks, tests
 
     def import_time_lines(self, path: str) -> set[int]:
         """Lines of ``path`` that run when it is imported, outside any test."""

@@ -231,3 +231,56 @@ def test_code_turned_into_a_comment_is_a_change() -> None:
     new = "def f():\n    # return 1\n    return 2\n"
     change = line_changes("m.py", old, new, old_size=len(old), new_size=len(new))
     assert change.old_lines == {2}
+
+
+def _old_lines(old: str, new: str) -> set[int]:
+    from impacta.baseline import line_changes
+
+    return line_changes("m.py", old, new, old_size=len(old), new_size=len(new)).old_lines
+
+
+NESTED = '''def handler(app):
+    """Build the request handler."""
+    setting = app.setting
+
+    async def serve(request):
+        answer = request.upper()
+        return answer
+
+    return serve
+
+
+def other():
+    return 2
+'''
+
+
+def test_code_inserted_at_the_top_of_a_body_runs_with_its_first_statement() -> None:
+    # A line added at the start of FastAPI's request handler runs on requests,
+    # not when routes are set up: the nested def line runs then.
+    added = NESTED.replace(
+        "    async def serve(request):\n", "    async def serve(request):\n        log(request)\n"
+    )
+    assert _old_lines(NESTED, added) == {6}
+    # After a docstring: the first statement below it.
+    added = NESTED.replace(
+        '"""Build the request handler."""\n', '"""Build the request handler."""\n    check(app)\n'
+    )
+    assert 3 in _old_lines(NESTED, added)
+    assert 1 not in _old_lines(NESTED, added)
+    # A new parameter line counts for the same lines: the function's callers.
+    multi = NESTED.replace("def handler(app):", "def handler(\n    app,\n):")
+    added = multi.replace("    app,\n", "    app,\n    debug=False,\n")
+    assert _old_lines(multi, added) == {5}
+
+
+def test_code_inserted_at_the_end_of_a_block_is_not_the_next_definition() -> None:
+    added = NESTED.replace("    return serve\n", "    return serve\n    cleanup()\n")
+    assert 9 in _old_lines(NESTED, added)
+    assert 12 not in _old_lines(NESTED, added)
+    tight = NESTED.replace("    return serve\n\n\ndef other", "    return serve\ndef other")
+    added = tight.replace("    return serve\n", "    return serve\n    cleanup()\n")
+    assert _old_lines(tight, added) == {9}
+    # Inside nothing: both neighbours, as before.
+    added = NESTED.replace("def other():", "VALUE = 1\n\n\ndef other():")
+    assert 12 in _old_lines(NESTED, added)
