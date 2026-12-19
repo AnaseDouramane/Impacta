@@ -23,7 +23,7 @@ from dataclasses import dataclass
 from pathlib import Path, PurePosixPath
 
 from impacta.git import ChangedFile, FileLineChanges, GitError, run_git
-from impacta.parsing import parse
+from impacta.parsing import definitions, parse
 
 # Directories that never hold project files worth tracking.
 SKIPPED_DIRS = frozenset(
@@ -369,9 +369,7 @@ def _blocks(text: str) -> _Blocks | None:
         return None
     body_start: dict[int, set[int]] = {}
     definition: dict[int, int] = {}
-    for node in ast.walk(tree):
-        if not isinstance(node, ast.FunctionDef | ast.AsyncFunctionDef | ast.ClassDef):
-            continue
+    for node in definitions(tree):
         first = min([node.lineno, *(d.lineno for d in node.decorator_list)])
         definition[first] = node.col_offset
         if isinstance(node, ast.ClassDef) or node.body[0].lineno <= node.lineno:

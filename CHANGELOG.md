@@ -130,6 +130,9 @@ version can change behaviour or configuration.
 - Tests the import-time tracer finds by name are left out when their file is
   one the suite does not collect (`--ignore`, `norecursedirs`): click's stress
   tests, kept out with `--ignore`, ran for hours.
+- A setup.py that reads its README in a `with` block, then with
+  `Path.read_text`, changed only metadata: it no longer runs every test
+  (cookiecutter). A deleted tox.ini counts only for its `[pytest]` section.
 - `if sys.platform != "win32" and __name__ == "__main__":` is a main guard too:
   its body never runs on import (rich's change to `console.py` ran all 977
   tests, now 442). The `else` branch of a main guard does run on import, and
