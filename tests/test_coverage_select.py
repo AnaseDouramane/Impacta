@@ -204,7 +204,10 @@ def test_a_signature_change_that_runs_nothing_new_when_defined() -> None:
         postponed, postponed.replace("abs=False", "abs: Flag = True"), {5}
     ) == {5}
     # Methods are matched by class.
-    method = "class A:\n    def f(self, x=1):\n        return x\n\n\nclass B:\n    def f(self, x=1):\n        return x\n"
+    method = (
+        "class A:\n    def f(self, x=1):\n        return x\n\n\n"
+        "class B:\n    def f(self, x=1):\n        return x\n"
+    )
     assert inert_signature_lines(
         method,
         method.replace(

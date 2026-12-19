@@ -19,7 +19,6 @@ import json
 import os
 import random
 import re
-import resource
 import subprocess
 import sys
 import time
@@ -60,10 +59,19 @@ def generate(root: Path, tests: int, seed: int = 0) -> None:
     subprocess.run(["git", "init", "-q"], cwd=root, check=True)
 
 
+def _children_peak_kb() -> int:
+    """The largest memory any finished child process used so far (0 on Windows)."""
+    try:
+        import resource
+    except ImportError:  # Windows
+        return 0
+    return int(resource.getrusage(resource.RUSAGE_CHILDREN).ru_maxrss)
+
+
 def _timed(root: Path, *args: str) -> dict[str, Any]:
     env = {k: v for k, v in os.environ.items() if not k.startswith("IMPACTA_")}
     started = time.perf_counter()
-    before = resource.getrusage(resource.RUSAGE_CHILDREN).ru_maxrss
+    before = _children_peak_kb()
     done = subprocess.run(
         [sys.executable, "-m", "pytest", "-q", "-p", "no:cacheprovider", *args],
         cwd=root,
@@ -72,7 +80,7 @@ def _timed(root: Path, *args: str) -> dict[str, Any]:
         env=env,
         check=False,
     )
-    peak = resource.getrusage(resource.RUSAGE_CHILDREN).ru_maxrss
+    peak = _children_peak_kb()
     lines = [line for line in done.stdout.splitlines() if line.strip()]
     return {
         "seconds": round(time.perf_counter() - started, 2),
