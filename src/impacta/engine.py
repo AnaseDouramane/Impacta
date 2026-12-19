@@ -2,8 +2,10 @@
 
 from __future__ import annotations
 
+import contextlib
 import inspect
 import re
+import sqlite3
 from collections.abc import Callable, Collection, Sequence
 from dataclasses import dataclass, field
 from fnmatch import fnmatch
@@ -13,7 +15,9 @@ from impacta.baseline import Manifest, decode, diff_many, find_renames, line_cha
 from impacta.baseline import changed_files as manifest_changes
 from impacta.budget import apply_budget
 from impacta.config import Config
-from impacta.environment import changes_since, project_name
+from impacta.discovery import walks_kept
+from impacta.environment import check as check_environment
+from impacta.environment import project_name
 from impacta.git import (
     ChangedFile,
     FileLineChanges,
@@ -115,6 +119,32 @@ class EngineSelection:
 
 
 def select(
+    config: Config,
+    base: str | None = None,
+    *,
+    use_map: bool = True,
+    budget_seconds: float | None = None,
+    llm: LLMClient | None = None,
+    llm_prices: Prices | None = None,
+    llm_note: str | None = None,
+) -> EngineSelection:
+    """Select the tests affected by changes, and say why each one was chosen.
+
+    See ``_select``; the project's folders are walked once for the whole selection.
+    """
+    with walks_kept():
+        return _select(
+            config,
+            base,
+            use_map=use_map,
+            budget_seconds=budget_seconds,
+            llm=llm,
+            llm_prices=llm_prices,
+            llm_note=llm_note,
+        )
+
+
+def _select(
     config: Config,
     base: str | None = None,
     *,
@@ -433,7 +463,10 @@ def _check_environment(selection: EngineSelection, store: CoverageMap, config: C
     recorded = store.environment()
     if recorded is None:
         return
-    differences = changes_since(recorded, project_name(config.root))
+    differences, fresher = check_environment(recorded, project_name(config.root))
+    if fresher is not None:
+        with contextlib.suppress(sqlite3.Error):  # a read-only map: ask again next time
+            store.set_environment(fresher)
     if not differences:
         return
     shown = "; ".join(differences[:3])
