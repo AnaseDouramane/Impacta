@@ -10,6 +10,7 @@ not a repository, or changes that were never committed, work the same way.
 
 from __future__ import annotations
 
+import ast
 import difflib
 import hashlib
 import os
@@ -295,8 +296,10 @@ def line_changes(
     if opcodes is None:
         opcodes = diff_many([(old_text, new_text)])[0]
     old_trivia = new_trivia = None
+    blocks: _Blocks | None = None
     if path.endswith((".py", ".pyi")):
         old_trivia, new_trivia = python_trivia(old_text), python_trivia(new_text)
+        blocks = _blocks(old_text)
     for tag, i1, i2, j1, j2 in opcodes:
         if tag == "equal":
             continue
@@ -309,10 +312,86 @@ def line_changes(
             continue  # only comments and blank lines: nothing runs differently
         if i2 > i1:
             change.old_lines.update(range(i1 + 1, i2 + 1))
-        else:  # pure insertion after old line i1
+        elif blocks is not None:  # pure insertion after old line i1
+            change.old_lines.update(blocks.around(i1, _indent_of(new_text, j1 + 1)))
+        else:
             change.old_lines.update(n for n in (i1, i1 + 1) if n > 0)
         change.new_lines.update(range(j1 + 1, j2 + 1))
     return change
+
+
+def _indent_of(text: str, number: int) -> int | None:
+    """The indentation of line ``number`` (1-based) of ``text``, None past its end."""
+    lines = text.splitlines()
+    if not 1 <= number <= len(lines):
+        return None
+    line = lines[number - 1]
+    return len(line) - len(line.lstrip())
+
+
+@dataclass
+class _Blocks:
+    """Where function bodies start and definitions begin, in a Python file.
+
+    Lines of code inserted between two old lines run when the code around
+    them runs; the old lines on both sides stand in for them. Two of those
+    neighbours do not: a ``def`` header (it runs when the function is
+    defined, the new code when it is called) and the first line of the next
+    definition (the new code ends the block before it).
+    """
+
+    # A line of a function's header -> lines of its first statement, docstring aside.
+    body_start: dict[int, set[int]]
+    # First line of a definition (decorators included) -> its indentation.
+    definition: dict[int, int]
+
+    def around(self, after: int, indent: int | None) -> set[int]:
+        lines = {n for n in (after, after + 1) if n > 0}
+        if after in self.body_start:
+            return self.body_start[after]
+        column = self.definition.get(after + 1)
+        if column is not None and indent is not None and indent > column:
+            lines.discard(after + 1)
+        return lines or {n for n in (after, after + 1) if n > 0}
+
+
+def _blocks(text: str) -> _Blocks | None:
+    try:
+        tree = ast.parse(text)
+    except (SyntaxError, ValueError):
+        return None
+    body_start: dict[int, set[int]] = {}
+    definition: dict[int, int] = {}
+    for node in ast.walk(tree):
+        if not isinstance(node, ast.FunctionDef | ast.AsyncFunctionDef | ast.ClassDef):
+            continue
+        first = min([node.lineno, *(d.lineno for d in node.decorator_list)])
+        definition[first] = node.col_offset
+        if isinstance(node, ast.ClassDef) or node.body[0].lineno <= node.lineno:
+            continue  # a class body runs at import; a one-line def has no header line of its own
+        body = node.body
+        if _is_docstring(body[0]):
+            body = body[1:]
+        if not body:
+            continue  # only a docstring: keep both neighbours
+        statement = body[0]
+        start = min(
+            [statement.lineno, *(d.lineno for d in getattr(statement, "decorator_list", []))]
+        )
+        # Anything inserted before the first statement is new body code, run
+        # exactly when that statement is (a new parameter line too: the tests
+        # that run the function are its callers).
+        for line in range(node.lineno, node.body[0].lineno):
+            body_start[line] = set(range(start, statement.lineno + 1))
+    return _Blocks(body_start, definition)
+
+
+def _is_docstring(statement: ast.stmt) -> bool:
+    return (
+        isinstance(statement, ast.Expr)
+        and isinstance(statement.value, ast.Constant)
+        and isinstance(statement.value.value, str)
+    )
 
 
 def _every_line(text: str | None, size: int) -> set[int]:

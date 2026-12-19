@@ -249,7 +249,7 @@ def pytest_collection_modifyitems(
     wanted = _wanted()
     if wanted is None:
         return
-    from impacta.coverage_plugin import missing, project_nodeid, selected
+    from impacta.coverage_plugin import Wanted, missing, project_nodeid
     from impacta.recording import covers
 
     ids = {id(item): project_nodeid(item.nodeid, config.rootpath) for item in items}
@@ -260,8 +260,9 @@ def pytest_collection_modifyitems(
             state.missing = missing(chosen, list(ids.values()))
         keep: list[pytest.Item] = []
         drop: list[pytest.Item] = []
+        asked = Wanted(chosen)
         for item in items:
-            (keep if selected(ids[id(item)], chosen) else drop).append(item)
+            (keep if asked.selects(ids[id(item)]) else drop).append(item)
         if state is not None:
             state.kept = len(keep)
         if drop:

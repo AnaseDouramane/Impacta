@@ -9,8 +9,10 @@ from impacta.git import ChangedFile
 from impacta.rules import (
     conftest_scopes,
     full_suite_reasons,
+    ini_affects_tests,
     is_in_scope,
     pyproject_affects_tests,
+    setup_py_affects_tests,
 )
 
 
@@ -212,3 +214,97 @@ def test_poetry_metadata_does_not_affect_tests(
 def test_adding_a_marker_affects_no_test(before: str, after: str, affects: bool) -> None:
     # pylint registered a marker for its new benchmarks.
     assert pyproject_affects_tests(before, after) is affects
+
+
+TOX = """[tox]
+envlist = py312
+
+[testenv]
+commands = pytest {posargs}
+"""
+
+
+@pytest.mark.parametrize(
+    ("name", "before", "after", "affects"),
+    [
+        ("tox.ini", TOX, TOX.replace("py312", "py313"), False),
+        ("tox.ini", TOX, TOX + "\n[pytest]\naddopts = -q\n", True),
+        ("tox.ini", TOX + "\n[pytest]\naddopts = -q\n", TOX + "\n[pytest]\naddopts = -x\n", True),
+        ("setup.cfg", "[metadata]\nversion = 1\n", "[metadata]\nversion = 2\n", False),
+        (
+            "setup.cfg",
+            "[flake8]\nmax-line-length = 88\n",
+            "[flake8]\nmax-line-length = 99\n",
+            False,
+        ),
+        ("setup.cfg", "[tool:pytest]\naddopts = -q\n", "[tool:pytest]\naddopts = -x\n", True),
+        ("setup.cfg", "[options]\npackages = a\n", "[options]\npackages = b\n", True),
+        (
+            "setup.cfg",
+            "[options]\ninstall_requires = a\n",
+            "[options]\ninstall_requires = b\n",
+            True,
+        ),
+        ("setup.cfg", "[unknown]\nx = 1\n", "[unknown]\nx = 2\n", True),
+        ("setup.cfg", "[tool:pytest\n", "[tool:pytest]\n", True),
+    ],
+)
+def test_ini_files_count_for_what_tests_see(
+    name: str, before: str, after: str, affects: bool
+) -> None:
+    # rich's tox.ini only lists tox environments.
+    assert ini_affects_tests(name, before, after) is affects
+
+
+def test_ini_dependencies_with_installs_checked() -> None:
+    before, after = "[options]\ninstall_requires = a\n", "[options]\ninstall_requires = b\n"
+    assert ini_affects_tests("setup.cfg", before, after, installs_checked=True) is False
+
+
+SETUP = '''"""The project's distutils configuration."""
+
+from pathlib import Path
+
+from setuptools import setup
+
+
+def _get_version():
+    return Path("pkg/VERSION.txt").read_text().strip()
+
+
+version = _get_version()
+requirements = ["click>=7.0"]
+
+setup(
+    name="pkg",
+    version=version,
+    author="Ann",
+    packages=["pkg"],
+    entry_points={"console_scripts": ["pkg = pkg.__main__:main"]},
+    python_requires=">=3.8",
+    install_requires=requirements,
+)
+'''
+
+
+@pytest.mark.parametrize(
+    ("after", "installs_checked", "affects"),
+    [
+        (SETUP.replace('author="Ann"', 'author="Bob"'), False, False),
+        (SETUP.replace("VERSION.txt", "version.txt"), False, False),
+        (SETUP.replace(">=3.8", ">=3.9"), False, True),
+        (SETUP.replace(">=3.8", ">=3.9"), True, False),
+        (SETUP.replace("click>=7.0", "click>=8.0"), True, False),
+        (SETUP.replace("click>=7.0", "click>=8.0"), False, True),
+        (SETUP.replace('packages=["pkg"]', 'packages=["pkg", "pkg.sub"]'), True, True),
+        (SETUP.replace("pkg.__main__:main", "pkg.cli:main"), True, True),
+        (SETUP + "\nprint('built')\n", True, True),
+        (SETUP.replace("setup(", "setup(\n"), True, False),
+        ("setup(", True, True),
+    ],
+)
+def test_setup_py_counts_for_what_tests_see(
+    after: str, installs_checked: bool, affects: bool
+) -> None:
+    # cookiecutter changed its author and its oldest Python in setup.py.
+    assert setup_py_affects_tests(SETUP, after, installs_checked=installs_checked) is affects

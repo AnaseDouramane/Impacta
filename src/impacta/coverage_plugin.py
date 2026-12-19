@@ -179,6 +179,9 @@ def _switch(context: str) -> None:
     _coverage.switch_context(context)
     if _sysmon:
         # Lines already seen were turned off: the new context must see them again.
+        # (Turning the events of just the code that ran off and on again costs
+        # more: each object is instrumented twice, in Python, against once,
+        # lazily, in C.)
         sys.monitoring.restart_events()  # type: ignore[attr-defined,unused-ignore]
     if not _child_config or os.getpid() != _owner:
         return
@@ -205,6 +208,8 @@ def _use_sysmon() -> bool:
     except ImportError:
         return False
     return True
+
+
 _fork_hook: list[bool] = []
 
 
@@ -308,18 +313,34 @@ def pytest_collection_finish(session: pytest.Session) -> None:
 
 def selected(nodeid: str, wanted: set[str]) -> bool:
     """Whether a test is part of what ``wanted`` names: itself, a class, a file or a folder."""
-    names = {nodeid, nodeid.split("[", 1)[0]}
-    file, _, rest = nodeid.partition("::")
-    names.add(file)
-    parts = rest.split("::")
-    for index in range(1, len(parts)):
-        names.add("::".join([file, *parts[:index]]))
-    if names & wanted:
-        return True
-    return any(
-        "::" not in name and (name in (".", "") or file.startswith(f"{name.rstrip('/')}/"))
-        for name in wanted
-    )
+    return Wanted(wanted).selects(nodeid)
+
+
+class Wanted:
+    """What a run was asked for, ready to be matched against every collected test.
+
+    A test is part of an id that is itself, its parametrized function, its
+    class, its file or a folder above the file.
+    """
+
+    def __init__(self, wanted: set[str]) -> None:
+        self.ids = wanted
+        paths = [name.rstrip("/") for name in wanted if "::" not in name]
+        self.everything = any(name in (".", "") for name in paths)
+        self.folders = set(paths)
+
+    def selects(self, nodeid: str) -> bool:
+        if self.everything or nodeid in self.ids or nodeid.split("[", 1)[0] in self.ids:
+            return True
+        file, _, rest = nodeid.partition("::")
+        if file in self.ids:
+            return True
+        parts = rest.split("::")
+        for index in range(1, len(parts)):
+            if "::".join([file, *parts[:index]]) in self.ids:
+                return True
+        folders = file.split("/")
+        return any("/".join(folders[:depth]) in self.folders for depth in range(1, len(folders)))
 
 
 @pytest.hookimpl(trylast=True)
@@ -336,8 +357,9 @@ def pytest_collection_modifyitems(
     keep: list[pytest.Item] = []
     drop: list[pytest.Item] = []
     ids = [project_nodeid(item.nodeid) for item in items]
+    asked = Wanted(wanted)
     for item, nodeid in zip(items, ids, strict=True):
-        (keep if selected(nodeid, wanted) else drop).append(item)
+        (keep if asked.selects(nodeid) else drop).append(item)
     _missing[:] = missing(wanted, ids)
     if drop:
         config.hook.pytest_deselected(items=drop)
