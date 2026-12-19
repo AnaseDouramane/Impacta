@@ -236,16 +236,19 @@ def _drift(env: RepoEnv) -> dict[str, Any]:
 
     config = bench_config(env)
 
-    def snapshot() -> dict[tuple[str, str], frozenset[int]]:
-        from coverage.numbits import numbits_to_nums
-
+    def snapshot() -> dict[tuple[str, str], int]:
+        # Lines as one integer bit set per pair: a set of ints per pair does
+        # not fit in memory for SQLAlchemy's 29,000 tests.
         with CoverageMap.open(config) as store:
             rows = store.connection.execute(
                 "SELECT test.nodeid, file.path, lines.numbits FROM coverage "
                 "JOIN test ON test.id = coverage.test_id JOIN file ON file.id = coverage.file_id "
                 "JOIN lines ON lines.id = coverage.lines_id"
             )
-            return {(str(t), str(f)): frozenset(numbits_to_nums(n)) for t, f, n in rows}
+            return {(str(t), str(f)): int.from_bytes(n, "little") for t, f, n in rows}
+
+    def lines(bits: int) -> list[int]:
+        return [i for i in range(bits.bit_length()) if bits >> i & 1]
 
     updated = snapshot()
     _record_full(env)
@@ -253,16 +256,16 @@ def _drift(env: RepoEnv) -> dict[str, Any]:
     pairs = updated.keys() | fresh.keys()
     same = sum(1 for pair in pairs if updated.get(pair) == fresh.get(pair))
     missing = [pair for pair in fresh if pair not in updated]  # fresh knows, updated does not
-    lines_missing = sum(len(fresh[p] - updated.get(p, frozenset())) for p in fresh)
-    lines_total = sum(len(lines) for lines in fresh.values())
+    lines_missing = sum((fresh[p] & ~updated.get(p, 0)).bit_count() for p in fresh)
+    lines_total = sum(bits.bit_count() for bits in fresh.values())
     examples = [
         {
             "test": test,
             "file": file,
-            "lines": sorted(fresh[(test, file)] - updated.get((test, file), frozenset()))[:20],
+            "lines": lines(fresh[(test, file)] & ~updated.get((test, file), 0))[:20],
         }
         for (test, file) in sorted(fresh)
-        if fresh[(test, file)] - updated.get((test, file), frozenset())
+        if fresh[(test, file)] & ~updated.get((test, file), 0)
     ][:20]
     return {
         "pairs": len(pairs),
