@@ -48,6 +48,7 @@ def select_by_coverage(
     spans: SpanFinder | None = None,
     read_current: SourceReader | None = None,
     inert: Callable[[str, str, set[int]], set[int]] | None = None,
+    docstrings: Callable[[str], set[int]] | None = None,
 ) -> CoverageSelection:
     """Pick the tests that execute at least one changed line.
 
@@ -100,6 +101,15 @@ def select_by_coverage(
                 f"changes code that runs at import time (line {_format_lines(at_import)})"
             )
         lines = change.old_lines
+        documented = docstrings(source) & lines if docstrings is not None and source else set()
+        if documented:
+            # A docstring is run by no test, except the doctests collected from
+            # it: the items the file itself holds. Code that imports the file
+            # in a child process records its docstring lines; they are not code.
+            lines = lines - documented
+            if is_source is None or is_source(change.old_path):
+                for nodeid in store.tests_in_file(change.old_path):
+                    selection.add(nodeid, f"a docstring of {change.old_path} changed")
         if inert is not None and read_current is not None and source is not None:
             current = read_current(change.new_path)
             if current is not None:
