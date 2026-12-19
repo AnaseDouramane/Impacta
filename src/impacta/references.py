@@ -2,8 +2,10 @@
 
 from __future__ import annotations
 
+import ast
 import re
 from collections.abc import Iterable
+from fnmatch import fnmatch
 from pathlib import Path, PurePosixPath
 
 _SKIPPED = {"__pycache__", "node_modules", ".git", ".venv", "venv"}
@@ -70,12 +72,124 @@ def find_references(
         found = mentioning(path, names) if names else []
         # Every folder counts: code that walks a parent folder (pylint's
         # functional tests) reaches the files of all the folders below it.
-        # Code that names the file itself is enough.
+        # Code that names the file itself is enough. A path that goes on into
+        # another folder below (functional/a/arguments.py) names that file,
+        # not this one.
         if folders and not found:
             every = [name for folder in folders for name in folder]
-            found += [f for f in mentioning(path, every) if f not in found]
+            for mentioner in mentioning(path, every):
+                if mentioner not in found and _names_folder_of(
+                    root / mentioner, texts[PurePosixPath(mentioner)], file
+                ):
+                    found.append(mentioner)
         references[path] = found
     return references
+
+
+def _names_folder_of(candidate: Path, text: str, file: PurePosixPath) -> bool:
+    """Whether a path in ``text`` can lead to ``file`` through a folder it sits in.
+
+    Paths are read from the code: ``join(HERE, "functional", "a", "x.py")``,
+    ``HERE / "functional" / "toml"``, ``"functional/a/x.py"``, f-strings.
+    Anything not a literal can be any part of a path. A folder name alone (a
+    fixture root, ``testroot='footnotes'``) leads to every file below it. When
+    the code cannot be read, it counts.
+    """
+    if not candidate.name.endswith(".py"):
+        return True
+    try:
+        tree = ast.parse(text)
+    except (SyntaxError, ValueError):
+        return True
+    parts = file.parts
+    folders = {
+        index: _directory_aliases(part)
+        for index, part in enumerate(parts[:-1])
+        if _directory_names(part)
+    }
+    for path in _paths(tree):
+        for k, piece in enumerate(path):
+            if piece is None:
+                continue
+            for index, aliases in folders.items():
+                if piece in aliases and _continues(path[k + 1 :], parts[index + 1 :]):
+                    return True
+    return False
+
+
+def _directory_aliases(part: str) -> set[str]:
+    aliases = {part}
+    for prefix in _ROOT_PREFIXES:
+        rest = part.removeprefix(prefix)
+        if rest != part and len(rest) >= 3:
+            aliases.add(rest)
+    return aliases
+
+
+def _continues(rest: list[str | None], below: tuple[str, ...]) -> bool:
+    """Whether path pieces after a folder can go on to the parts of a file below it."""
+    if not rest:
+        return True  # the folder itself
+    piece = rest[0]
+    if piece is None:
+        return True  # anything: it may well be the rest of the path
+    if not below:
+        return False
+    return fnmatch(below[0], piece) and _continues(rest[1:], below[1:])
+
+
+def _paths(tree: ast.AST) -> list[list[str | None]]:
+    """Paths the code builds, as pieces: a string, or None for what is not a literal.
+
+    The pieces of one path are those of a ``join``/``Path``/``joinpath`` call,
+    a chain of ``/``, or a single string holding slashes. A string anywhere
+    else is a path of its own.
+    """
+    found: list[list[str | None]] = []
+    inside: set[int] = set()  # strings already read as part of a bigger path
+
+    def pieces(node: ast.AST) -> list[str | None]:
+        if isinstance(node, ast.Constant) and isinstance(node.value, str):
+            inside.add(id(node))
+            return [piece for piece in node.value.split("/") if piece] or [None]
+        if isinstance(node, ast.BinOp) and isinstance(node.op, ast.Div):
+            inside.add(id(node))  # a piece of a longer chain: not a path of its own
+            return pieces(node.left) + pieces(node.right)
+        if isinstance(node, ast.JoinedStr):
+            template = ""
+            for value in node.values:
+                if isinstance(value, ast.Constant) and isinstance(value.value, str):
+                    inside.add(id(value))
+                    template += value.value
+                else:
+                    template += "\0"  # a value only known at run time
+            return [None if "\0" in piece else piece for piece in template.split("/") if piece] or [
+                None
+            ]
+        return [None]
+
+    for node in ast.walk(tree):  # outer nodes come first
+        if isinstance(node, ast.BinOp) and isinstance(node.op, ast.Div):
+            if id(node) not in inside:
+                found.append(pieces(node))
+        elif isinstance(node, ast.Call):
+            callee = node.func
+            name = callee.attr if isinstance(callee, ast.Attribute) else getattr(callee, "id", "")
+            if name in ("join", "Path", "PurePath", "PurePosixPath", "joinpath"):
+                path: list[str | None] = []
+                if name == "joinpath" and isinstance(callee, ast.Attribute):
+                    path += pieces(callee.value)
+                for arg in node.args:
+                    path += pieces(arg)
+                found.append(path)
+    for node in ast.walk(tree):
+        if (
+            isinstance(node, ast.Constant)
+            and isinstance(node.value, str)
+            and id(node) not in inside
+        ):
+            found.append([piece for piece in node.value.split("/") if piece] or [None])
+    return found
 
 
 def mentions(text: str, name: str) -> bool:

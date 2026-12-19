@@ -47,6 +47,9 @@ version can change behaviour or configuration.
   - a line added at the top of a function body selects the tests that ran the
     body, not those that only defined the function (FastAPI's request handler:
     3,993 tests instead of 5,082);
+  - a test file that names a folder on the way to another file
+    (`join(HERE, "functional", "a", "arguments.py")`) no longer counts as
+    reading every file in that folder (pylint: 68 tests instead of 199);
   - tox.ini counts only for its `[pytest]` section, setup.cfg and setup.py not
     for package metadata, and `noxfile.py` no longer runs the full suite;
 - The map records its commit with one `git status` after every run.

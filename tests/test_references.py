@@ -149,3 +149,34 @@ def test_a_data_file_named_inside_a_function_selects_the_tests_running_that_line
     selection = select(load_config(repo.root))
     # Not every test importing shop.money: only the one running the line.
     assert selection.nodeids == ["tests/test_vat.py::test_vat"]
+
+
+def test_a_path_into_another_folder_names_that_folder_not_this_one(tmp_path: Path) -> None:
+    # pylint's test_self.py lints functional/a/arguments.py: a change to another
+    # functional test is not for it; test_functional.py walks the whole folder.
+    for name, text in {
+        "tests/test_self.py": (
+            "from os.path import join\nHERE = 'x'\n\n\ndef test_a():\n"
+            "    lint(join(HERE, 'functional', 'a', 'arguments.py'))\n"
+        ),
+        "tests/test_config.py": "HERE = 'x'\n\n\ndef test_b():\n    load(HERE / 'functional' / 'toml' / 'a.toml')\n",
+        "tests/test_functional.py": "from pathlib import Path\nDIR = Path(__file__).parent / 'functional'\n",
+        "tests/test_fstring.py": "def test_c(name):\n    open(f'{HERE}/functional/ext/{name}.py')\n",
+    }.items():
+        (tmp_path / name).parent.mkdir(parents=True, exist_ok=True)
+        (tmp_path / name).write_text(text)
+    candidates = [
+        PurePosixPath(n)
+        for n in (
+            "tests/test_self.py",
+            "tests/test_config.py",
+            "tests/test_functional.py",
+            "tests/test_fstring.py",
+        )
+    ]
+    changed = "tests/functional/ext/for_any_all/for_any_all.py"
+    found = find_references(tmp_path, [changed], candidates, ["tests"])
+    assert sorted(found[changed]) == ["tests/test_fstring.py", "tests/test_functional.py"]
+    other = "tests/functional/a/arguments.py"
+    found = find_references(tmp_path, [other], candidates, ["tests"])
+    assert "tests/test_self.py" in found[other]
