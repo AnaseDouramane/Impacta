@@ -1,8 +1,7 @@
 """Load Impacta settings.
 
 They come from ``impacta.toml`` at the project root when it exists, otherwise
-from the ``[tool.impacta]`` table of ``pyproject.toml``. A project with a
-``go.mod`` and no ``pyproject.toml`` is a Go project unless it says otherwise.
+from the ``[tool.impacta]`` table of ``pyproject.toml``.
 """
 
 from __future__ import annotations
@@ -17,9 +16,8 @@ from impacta import languages
 
 PYPROJECT = "pyproject.toml"
 IMPACTA_TOML = "impacta.toml"
-GO_MOD = "go.mod"
 # Files that mark the root of a project, the closest one first.
-_ROOT_MARKERS = (IMPACTA_TOML, PYPROJECT, GO_MOD)
+_ROOT_MARKERS = (IMPACTA_TOML, PYPROJECT)
 
 
 class ConfigError(ValueError):
@@ -111,7 +109,7 @@ _LLM_KEYS = {f.name.replace("_", "-"): f.name for f in fields(LLMSettings)}
 
 def find_project_root(start: Path) -> Path:
     """Return the closest directory at or above ``start`` that holds an impacta.toml,
-    a pyproject.toml or a go.mod.
+    or a pyproject.toml.
 
     Falls back to ``start`` itself when there is none.
     """
@@ -134,8 +132,6 @@ def load_config(start: Path | None = None) -> Config:
         if not isinstance(table, dict):
             raise ConfigError(f"{pyproject}: [tool.impacta] must be a table")
         values = _parse_table(table, pyproject)
-    if "language" not in values and (root / GO_MOD).is_file() and not pyproject.is_file():
-        values["language"] = "go"
     language = languages.get_language(values.get("language", "python"))
     if "source_paths" not in values:
         defaults = _existing_or_root(root, language.default_source_paths)

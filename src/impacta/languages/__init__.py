@@ -119,8 +119,8 @@ class Language(ABC):
     ) -> CoverageRun:
         """Run ``tests`` (all when empty) and record the lines each one executes.
 
-        ``runner`` is what runs them (for Python, the interpreter; for Go, the
-        go command), the language's own default when None. ``args`` go to the
+        ``runner`` is what runs them (for Python, the interpreter), the
+        language's own default when None. ``args`` go to the
         test runner unchanged.
         """
 
@@ -248,14 +248,7 @@ def _python() -> Language:
     return PythonLanguage()
 
 
-def _go() -> Language:
-    from impacta.languages.go import GoLanguage
-
-    return GoLanguage()
-
-
 _LANGUAGES["python"] = _python
-_LANGUAGES["go"] = _go
 
 
 def register(name: str, factory: Callable[[], Language]) -> None:

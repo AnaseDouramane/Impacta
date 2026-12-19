@@ -90,7 +90,7 @@ def main(
 @app.command()
 def graph(
     target: Annotated[
-        str, typer.Argument(help="Module name (shop.money, or a Go import path) or file path.")
+        str, typer.Argument(help="Module name (shop.money) or file path.")
     ],
     project: ProjectOption = Path(),
     as_json: Annotated[bool, typer.Option("--json", help="Print machine-readable JSON.")] = False,
@@ -120,7 +120,7 @@ def graph(
 
 def _resolve_target(target: str, config: Config, dependency_graph: DependencyGraph) -> str:
     module: str | None = target
-    if target.endswith((".py", ".go")) or "/" in target or "\\" in target:
+    if target.endswith(".py") or "/" in target or "\\" in target:
         path = Path(target)
         if path.is_absolute() or (Path.cwd() / path).exists():
             path = (Path.cwd() / path).resolve()
@@ -171,7 +171,7 @@ def map_build(
         typer.Option(
             "--python",
             "--runner",
-            help="What runs the tests: the Python interpreter, or the go command for Go.",
+            help="The Python interpreter that runs the tests.",
             show_default=False,
         ),
     ] = None,
@@ -392,7 +392,7 @@ def run(
         typer.Option(
             "--python",
             "--runner",
-            help="What runs the tests: the Python interpreter, or the go command for Go.",
+            help="The Python interpreter that runs the tests.",
             show_default=False,
         ),
     ] = None,
