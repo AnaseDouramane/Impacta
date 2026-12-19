@@ -110,3 +110,35 @@ def test_test_files_named_by_python_files(tmp_path: Path) -> None:
     finally:
         discovery.use_test_files(())
     assert discovery.is_test_file(Path("tests/api_test.py"))
+
+
+def test_tests_found_by_name_in_a_file_the_suite_leaves_out_are_not_selected(
+    git_repo: GitRepo,
+) -> None:
+    # click leaves its 30,000-iteration stress tests out with --ignore; a
+    # changed constant, followed by name, reached them all the same.
+    git_repo.write(".gitignore", ".impacta/\n__pycache__/\n")
+    git_repo.write(
+        "pyproject.toml",
+        "[project]\nname = 'shop'\nversion = '0'\n\n"
+        "[tool.pytest.ini_options]\ntestpaths = ['tests']\npythonpath = ['src']\n"
+        "addopts = '--ignore=tests/test_stress.py'\n",
+    )
+    git_repo.write("src/shop/__init__.py", "RATE = 2\n\n\ndef total(a):\n    return a * RATE\n")
+    git_repo.write(
+        "tests/test_shop.py",
+        "from shop import RATE, total\n\n\ndef test_total():\n    assert total(1) == RATE\n",
+    )
+    git_repo.write(
+        "tests/test_stress.py",
+        "from shop import RATE\n\n\ndef test_stress():\n    assert RATE\n",
+    )
+    git_repo.commit("shop")
+    root = git_repo.root
+    assert "1 passed" in _run(root, "pytest", "-q", "-p", "no:cacheprovider", "--impacta")
+
+    source = root / "src/shop/__init__.py"
+    source.write_text(source.read_text().replace("RATE = 2", "RATE = 3"))
+    found = _run(root, "impacta", "select")
+    assert "tests/test_shop.py::test_total" in found
+    assert "test_stress" not in found

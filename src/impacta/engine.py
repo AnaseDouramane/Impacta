@@ -237,7 +237,9 @@ def _select(
             _add_users_of_changed_test_modules(
                 static, store, line_changes, coverage, analysis, read_before
             )
-            _drop_uncollected_test_files(static, store, analysis, since_map, read_before)
+            # Tests the tracer found by name, too: they may sit in a file the suite leaves out.
+            for found in (static, coverage):
+                _drop_uncollected_test_files(found, store, analysis, since_map, read_before)
             _merge(selection, static, coverage=coverage)
             _check_environment(selection, store, config)
         selection.changed_files = sorted({change.path for change in changes})
