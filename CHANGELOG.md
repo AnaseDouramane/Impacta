@@ -55,6 +55,13 @@ version can change behaviour or configuration.
     reading every file in that folder (pylint: 68 tests instead of 199);
   - tox.ini counts only for its `[pytest]` section, setup.cfg and setup.py not
     for package metadata, and `noxfile.py` no longer runs the full suite;
+  - a changed docstring selects the doctests of its file, not every test that
+    imported the module or ran the function;
+  - a test that forks and then starts another program (pexpect, `pty.spawn`,
+    `subprocess` with `preexec_fn`) counts what that program runs, measured on
+    its own, instead of every line of the project modules it had loaded, when
+    the fork ran no project code first (pytest's debugger tests: a docstring
+    change in the skipping plugin runs 26 tests instead of 65);
 - The map records its commit with one `git status` after every run.
 
 - On Python 3.12 and later, tests are measured with `sys.monitoring`, which

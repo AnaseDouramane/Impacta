@@ -113,7 +113,9 @@ def start() -> None:
     if os.name == "nt" and not _fork_hook:
         _note_multiprocessing_children()
     if hasattr(os, "register_at_fork") and not _fork_hook:
-        os.register_at_fork(after_in_child=_measure_forked_child, after_in_parent=_note_fork)
+        os.register_at_fork(
+            before=_count_fork, after_in_child=_measure_forked_child, after_in_parent=_note_forked
+        )
         _fork_hook.append(True)
     _coverage.start()
 
@@ -213,12 +215,18 @@ def _use_sysmon() -> bool:
 _fork_hook: list[bool] = []
 
 
-def _note_fork() -> None:
+def _note_forked() -> None:
+    _note_fork(_forks[0])
+
+
+def _note_fork(number: int = -1) -> None:
     """Remember the project files loaded when the running test forked.
 
     The forked child is not measured (see ``_measure_forked_child``), so the
     test is taken to run every line of every project module it had loaded: any
-    change to them selects it. Wide for that test, never a miss.
+    change to them selects it. Wide for that test, never a miss, unless the
+    child turns out to run no project code at all (see ``_watch_for_exec``):
+    ``number`` names the fork for that check, -1 when there is no fork to check.
     """
     if _coverage is None or os.getpid() != _owner or not _current:
         return
@@ -234,6 +242,9 @@ def _note_fork() -> None:
         if any(path.is_relative_to(root) for root in roots):
             files.add(str(path))
     entry["forked"] = sorted(files)
+    forks = entry.setdefault("forks", [])
+    if isinstance(forks, list):
+        forks.append(number)
 
 
 def _note_multiprocessing_children() -> None:
@@ -272,6 +283,119 @@ def _measure_forked_child() -> None:
     with contextlib.suppress(Exception):
         measuring._auto_save = False  # the parent's data is not the child's to save
         measuring.stop()
+    with contextlib.suppress(Exception):
+        _watch_for_exec()
+
+
+# Forks so far, counted before each one: parent and child both see the number.
+_forks = [0]
+
+
+# In a forked child being watched: what to call if it forks again.
+_forking_again: list[Any] = []
+
+
+def _count_fork() -> None:
+    _forks[0] += 1
+    for dirty in _forking_again:
+        dirty()  # a fork of the child is measured by nobody
+
+
+def _exec_marker(number: int, owner: int) -> Path | None:
+    data_file = os.environ.get(ENV_DATA_FILE)
+    if not data_file:
+        return None
+    return Path(data_file).parent / f"fork-exec-{owner}-{number}"
+
+
+def _watch_for_exec() -> None:
+    """In a forked child: leave a mark if it starts another program before any project code.
+
+    pexpect, and anything else that forks to start a program, forks and then
+    calls ``os.exec*``: the program it starts is measured on its own (coverage
+    starts in any Python started under a test), and the fork ran none of the
+    project. The parent then need not count every project line for the test.
+    Project code the child runs first (a function starting or resuming, or a
+    line of a project function the fork left on the stack), a failed start
+    followed by project code, or a fork of the child: no mark. A child of
+    subprocess with ``preexec_fn`` is marked at once, as it starts its program
+    right after that function, without a Python call to watch. Needs
+    sys.monitoring (Python 3.12+); without it, no mark is ever left.
+    """
+    monitoring = getattr(sys, "monitoring", None)
+    marker = _exec_marker(_forks[0], _owner)
+    if monitoring is None or marker is None:
+        return
+    tool = next((t for t in (4, 3, 2) if monitoring.get_tool(t) is None), None)
+    if tool is None:
+        return
+    roots = [str(Path(source)) + os.sep for source in _sources]
+    own = str(Path(__file__).resolve())
+    ran: list[bool] = []
+    events = monitoring.events
+
+    def in_project(filename: str) -> bool:
+        return filename != own and any(filename.startswith(root) for root in roots)
+
+    def dirty() -> None:
+        if not ran:
+            ran.append(True)
+            monitoring.set_events(tool, 0)
+            with contextlib.suppress(OSError):
+                marker.unlink(missing_ok=True)
+
+    def on_start(code: Any, offset: int, *exception: object) -> object:
+        if in_project(code.co_filename):
+            dirty()
+        return monitoring.DISABLE
+
+    def on_line(code: Any, line: int) -> object:
+        dirty()
+        return monitoring.DISABLE
+
+    monitoring.use_tool_id(tool, "impacta-fork")
+    for event in (events.PY_START, events.PY_RESUME, events.PY_THROW):
+        monitoring.register_callback(tool, event, on_start)
+    monitoring.register_callback(tool, events.LINE, on_line)
+    monitoring.set_events(tool, events.PY_START | events.PY_RESUME | events.PY_THROW)
+    forked_from: Any = sys._getframe(2)  # past this function and the fork hook
+    frame = forked_from
+    while frame is not None:
+        if in_project(frame.f_code.co_filename):
+            monitoring.set_local_events(tool, frame.f_code, events.LINE)
+        frame = frame.f_back
+    _forking_again[:] = [dirty]
+
+    code = getattr(forked_from, "f_code", None)
+    if code is not None and (code.co_name, Path(code.co_filename).name) == (
+        "_execute_child",
+        "subprocess.py",
+    ):
+        with contextlib.suppress(OSError):
+            marker.touch()  # removed again if preexec_fn runs project code
+        return
+
+    def marking(original: Any) -> Any:
+        def exec_after_marking(*args: Any, **kwargs: Any) -> Any:
+            if not ran:
+                with contextlib.suppress(OSError):
+                    marker.touch()  # removed again if the start fails and project code runs
+            return original(*args, **kwargs)
+
+        return exec_after_marking
+
+    for name in ("execv", "execve", "execvp", "execvpe", "execl", "execle", "execlp", "execlpe"):
+        original = getattr(os, name, None)
+        if original is not None:
+            setattr(os, name, marking(original))
+
+
+def _forks_that_exec(forks: object) -> bool:
+    """Whether every fork a test made ran another program before any project code."""
+    if not isinstance(forks, list) or not forks:
+        return False
+    markers = [_exec_marker(number, _owner) for number in forks]
+    return all(marker is not None and marker.exists() for marker in markers)
 
 
 @pytest.hookimpl(tryfirst=True)
@@ -488,6 +612,11 @@ def finish() -> None:
     pid = os.getpid()
     report_path = os.environ.get(ENV_REPORT)
     if report_path and _results:
+        for entry in _results.values():
+            if _forks_that_exec(entry.pop("forks", None)):
+                # Every fork started another program, which was measured: the
+                # test need not count every line of what it had loaded.
+                entry.pop("forked", None)
         # With pytest-xdist, the controller and every worker write their own file.
         target = Path(f"{report_path}.{pid}")
         target.write_text(json.dumps(_results, sort_keys=True), encoding="utf-8")

@@ -200,6 +200,7 @@ def clear_work_dir(work_dir: Path) -> None:
         *work_dir.glob("results.json*"),
         *work_dir.glob("collection.json*"),
         *work_dir.glob("run-only.json"),
+        *work_dir.glob("fork-exec-*"),
     ]:
         leftover.unlink()
 
