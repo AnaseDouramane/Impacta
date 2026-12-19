@@ -66,8 +66,6 @@ version can change behaviour or configuration.
     module's uses once (median step: rich 76 to about 40 ms, langchain-core
     178 to about 90 ms); once the package directories change with the same
     packages, the new key is kept so the next selections need not read them;
-  - a child process the tests start is measured with sys.monitoring too, on
-    Python 3.12+ (same lines; FastAPI's telemetry tests about 10% faster);
   - a data file added for a test parametrized over data files runs the new
     case named after it, found at collection, instead of every case (pylint's
     new `bad_dunder_name_py39`: 161 tests instead of 1,210); with no case of
