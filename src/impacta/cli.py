@@ -292,6 +292,7 @@ def _select_or_exit(
     budget: float | None = None,
     llm: bool | None = None,
     offline: bool = False,
+    runner: str | None = None,
 ) -> EngineSelection:
     from impacta.llm.setup import llm_from_config
 
@@ -304,6 +305,7 @@ def _select_or_exit(
             llm=setup.client,
             llm_prices=setup.prices,
             llm_note=setup.note if (llm or config.llm.enabled) else None,
+            runner=runner,
         )
     except GitError as exc:
         raise typer.BadParameter(str(exc)) from exc
@@ -401,7 +403,7 @@ def run(
     """
     config = _load(project)
     console = Console(highlight=False, soft_wrap=True)
-    selection = _select_or_exit(config, base, budget, llm, offline)
+    selection = _select_or_exit(config, base, budget, llm, offline, runner=python or sys.executable)
     if not selection.needs_full_suite and not selection.tests:
         console.print(f"No tests affected by changes since {selection.since}.")
         return

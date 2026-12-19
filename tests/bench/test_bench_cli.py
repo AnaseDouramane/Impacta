@@ -1,5 +1,7 @@
 from pathlib import Path
 
+import pytest
+
 from impacta_bench.cli import build_parser, main
 
 
@@ -11,6 +13,7 @@ def test_parser_defaults() -> None:
 
 
 def test_main_creates_directories(tmp_path: Path) -> None:
+    pytest.importorskip("matplotlib")  # the report draws charts
     work, results = tmp_path / "work", tmp_path / "results"
     assert main(["--work-dir", str(work), "--results-dir", str(results), "report"]) == 0
     assert (results / "summary.json").is_file()

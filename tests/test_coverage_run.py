@@ -156,3 +156,33 @@ def test_node_ids_are_relative_to_the_project(sample_project: Path, tmp_path: Pa
 )
 def test_runs_whole_suite(args: list[str], whole: bool) -> None:
     assert runs_whole_suite(args) is whole
+
+
+def test_each_run_works_in_a_folder_of_its_own(tmp_path: Path) -> None:
+    import os
+    import subprocess
+    import sys
+
+    from impacta.coverage import session_dir
+
+    base = tmp_path / "work"
+    # A run still going in another process keeps its folder.
+    other = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(30)"])
+    try:
+        (base / f"{other.pid}-1").mkdir(parents=True)
+        (base / f"{other.pid}-1" / "selection.json").write_text("[]")
+        # A run that ended loses it.
+        finished = subprocess.run(
+            [sys.executable, "-c", "import os; print(os.getpid())"],
+            capture_output=True,
+            text=True,
+            check=True,
+        )
+        (base / f"{finished.stdout.strip()}-1").mkdir()
+        mine = session_dir(base)
+        assert mine.parent == base and mine.name.startswith(f"{os.getpid()}-")
+        assert (base / f"{other.pid}-1" / "selection.json").exists()
+        assert not (base / f"{finished.stdout.strip()}-1").exists()
+    finally:
+        other.kill()
+        other.wait()

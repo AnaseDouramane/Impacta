@@ -283,3 +283,15 @@ def test_replace_all_records_whether_the_whole_suite_ran(tmp_path: Path) -> None
     assert store.complete
     store.replace_all(CoverageSnapshot({}, {}), tmp_path)
     assert not store.complete
+
+
+def test_a_damaged_map_is_put_aside_and_replaced(tmp_path: Path) -> None:
+    path = tmp_path / "map.sqlite"
+    path.write_bytes(b"garbage" * 200)
+    store = CoverageMap(path)
+    try:
+        assert store.damaged == tmp_path / "map.sqlite.damaged"
+        assert store.damaged.read_bytes().startswith(b"garbage")
+        assert store.commit is None
+    finally:
+        store.close()

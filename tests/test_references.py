@@ -29,6 +29,7 @@ def test_data_file_change_selects_tests_through_the_reading_module(git_repo: Git
     ]
     assert selection.explain("tests/test_checkout.py::test_receipt") == (
         "runs the lines of src/shop/config.py that name src/shop/data/tax_rates.json",
+        "read src/shop/data/tax_rates.json while running",
     )
     assert selection.untraced_changes == []
 

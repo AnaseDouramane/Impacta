@@ -3,19 +3,21 @@
 from __future__ import annotations
 
 import ast
+import re
 import sys
 import threading
 from collections.abc import Callable, Iterable, Sequence
 from pathlib import Path, PurePosixPath
 
 from impacta import discovery, rules
-from impacta.bindings import Untraceable
+from impacta.bindings import Untraceable, state_writes
 from impacta.cache import ImportCache
 from impacta.config import Config
 from impacta.coverage import read_coverage_data
 from impacta.coverage import run_with_coverage as run_pytest
 from impacta.coverage import runs_whole_suite as pytest_runs_whole_suite
 from impacta.coverage_select import FunctionSpan
+from impacta.discovery import kept
 from impacta.git import ChangedFile, FileLineChanges
 from impacta.graph import DependencyGraph, Parser, resolve_import
 from impacta.import_time import ImportTimeTracer, helper_importers
@@ -35,14 +37,21 @@ from impacta.test_changes import (
 )
 
 
-def docstring_lines(source: str) -> set[int]:
-    """The lines of the module's, its classes' and its functions' docstrings."""
+def docstring_lines(source: str, *, read_only: bool = False) -> set[int]:
+    """The lines of the module's, its classes' and its functions' docstrings.
+
+    With ``read_only``, only the docstrings of decorated definitions: a
+    decorator may read the docstring when it runs (click and typer make it
+    the command's help), so the text is behaviour, not documentation.
+    """
     try:
         tree = parse(source)
     except SyntaxError:
         return set()
     lines: set[int] = set()
     for node in [tree, *definitions(tree)]:
+        if read_only and not getattr(node, "decorator_list", None):
+            continue
         first = node.body[0] if node.body else None
         if (
             isinstance(first, ast.Expr)
@@ -51,6 +60,27 @@ def docstring_lines(source: str) -> set[int]:
         ):
             lines.update(range(first.lineno, (first.end_lineno or first.lineno) + 1))
     return lines
+
+
+# Text that shows a project reads docstrings at run time: directly, through
+# inspect or pydoc, or through a library that turns docstrings into help.
+_DOC_READERS = re.compile(
+    r"__doc__|\bgetdoc\b|\bcleandoc\b|\bpydoc\b|\bdocopt\b"
+    r"|^\s*(?:import|from)\s+(?:typer|fire|docopt)\b",
+    re.MULTILINE,
+)
+
+
+def _reads_docstrings(config: Config) -> bool:
+    """Whether any project or test file may read docstrings while the tests run."""
+    for path in python_files(config.root, [*config.source_paths, *config.test_paths]):
+        try:
+            text = (config.root / path).read_text(encoding="utf-8")
+        except (OSError, UnicodeDecodeError):
+            continue
+        if _DOC_READERS.search(text):
+            return True
+    return False
 
 
 def inert_signature_lines(old: str, new: str, lines: set[int]) -> set[int]:
@@ -225,6 +255,10 @@ class PythonLanguage(Language):
     def docstring_lines(self, source: str) -> set[int]:
         return docstring_lines(source)
 
+    def read_docstring_lines(self, config: Config) -> Callable[[str], set[int]]:
+        everything = kept(("reads-docstrings", str(config.root)), lambda: _reads_docstrings(config))
+        return lambda source: docstring_lines(source, read_only=not everything)
+
     def analyze(self, config: Config, *, cache: bool = True) -> PythonAnalysis:
         return PythonAnalysis(self, config, cache=cache)
 
@@ -373,6 +407,55 @@ class PythonAnalysis(Analysis):
             for nodeid, reasons in traced.tests.items():
                 kept = selected.setdefault(nodeid, [])
                 kept.extend(reason for reason in reasons if reason not in kept)
+        return selected
+
+    def trace_state_writes(
+        self, store: CoverageMap, line_changes: Sequence[FileLineChanges]
+    ) -> dict[str, list[str]]:
+        """Tests that read module state a changed function modifies in place.
+
+        Such a test can see the change without calling the function: another
+        test, or a fixture, calls it first and leaves the state behind.
+        """
+        config = self.config
+        root = config.root
+        writes: dict[str, tuple[str, set[str]]] = {}
+        for change in line_changes:
+            path = change.new_path
+            if path is None or not path.endswith(".py") or not change.new_lines:
+                continue
+            try:
+                source = (root / path).read_text(encoding="utf-8")
+            except (OSError, UnicodeDecodeError):
+                continue
+            names = state_writes(source, change.new_lines)
+            module = self.language.module_for_path(path, config) if names else None
+            if module is not None:
+                writes[path] = (module, names)
+        if not writes:
+            return {}
+
+        def read_current(path: str) -> str | None:
+            try:
+                return (root / path).read_text(encoding="utf-8")
+            except (OSError, UnicodeDecodeError):
+                return None
+
+        tracer = ImportTimeTracer(
+            graph=self.graph,
+            store=store,
+            read_source=read_current,
+            read_current=read_current,
+            test_files=python_files(root, config.test_paths),
+            outlines=self._outlines,
+        )
+        selected: dict[str, list[str]] = {}
+        for path, (module, names) in sorted(writes.items()):
+            shown = ", ".join(sorted(names))
+            for nodeid in tracer.trace_names(module, names).tests:
+                selected.setdefault(nodeid, []).append(
+                    f"reads {shown} of {path}, which a changed function modifies"
+                )
         return selected
 
     def function_body_lines(self, source: str) -> set[int] | None:

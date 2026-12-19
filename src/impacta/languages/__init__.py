@@ -89,6 +89,10 @@ class Language(ABC):
         except doctests, which are collected from them."""
         return set()
 
+    def read_docstring_lines(self, config: Config) -> Callable[[str], set[int]]:
+        """For a source, the docstring lines whose text something may read at run time."""
+        return lambda source: set()
+
     def inert_signature_lines(self, old: str, new: str, lines: set[int]) -> set[int]:
         """Of the changed ``lines`` of ``old``, the signature lines whose change runs
         nothing new when the function is defined: only its callers can see it."""
@@ -185,6 +189,12 @@ class Analysis(ABC):
         followed here is removed from it; one that cannot be gets the reason
         appended. Returns the tests selected, with their reasons.
         """
+        return {}
+
+    def trace_state_writes(
+        self, store: CoverageMap, line_changes: Sequence[FileLineChanges]
+    ) -> dict[str, list[str]]:
+        """Tests that read state a changed function modifies, with their reasons."""
         return {}
 
     def function_body_lines(self, source: str) -> set[int] | None:

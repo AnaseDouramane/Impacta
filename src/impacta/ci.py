@@ -4,6 +4,8 @@ from __future__ import annotations
 
 import json
 import os
+import sqlite3
+import sys
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -34,6 +36,11 @@ class CIResult:
     sharded: bool = False
 
     @property
+    def checked(self) -> bool:
+        """A full run compared its failures with what a selection would have picked."""
+        return self.mode == "full" and self.would_select is not None
+
+    @property
     def exit_code(self) -> int:
         return self.report.exit_code if self.report else 0
 
@@ -55,7 +62,8 @@ class CIResult:
             "ran": str(report.ran if report else 0),
             "failed": str(report.failed if report else 0),
             "map-rebuilt": "true" if self.map_rebuilt else "false",
-            "misses": str(len(self.misses)),
+            # Empty when nothing was checked: "0" would claim a check that never ran.
+            "misses": str(len(self.misses)) if self.checked else "",
         }
 
 
@@ -163,13 +171,15 @@ def _run_shard(
 ) -> CIResult:
     """Run one shard. A sharded run updates the map but never replaces it."""
     files = [str(p) for p in language_for(config).test_files(config.root, config.test_paths)]
+    if mode != "full" and not _has_usable_map(config):
+        mode = "full"  # without a map, a selection could pass having checked nothing
     if mode == "full":
         selection = EngineSelection(
             base=base, tests=[SelectedTest(f, ("full suite, sharded",)) for f in files]
         )
         notes = ["sharded full runs do not refresh the cached map; keep one unsharded full job"]
     else:
-        selection = select(config, base=base)
+        selection = select(config, base=base, runner=sys.executable)
         notes = []
         if selection.needs_full_suite:
             reasons = tuple(selection.full_suite_reasons)
@@ -195,7 +205,9 @@ def _run_shard(
 def _run_full(config: Config, base: str, pytest_args: Sequence[str], why: str) -> CIResult:
     # Before running everything, ask what a selected run would have picked, so
     # the full run can check that selection against reality.
-    would_select = select(config, base=base) if _has_usable_map(config) else None
+    would_select = (
+        select(config, base=base, runner=sys.executable) if _has_usable_map(config) else None
+    )
     selection = EngineSelection(base=base, full_suite_reasons=[f"{why} runs the full suite"])
     try:
         report = run_selection(config, selection, pytest_args=pytest_args)
@@ -241,12 +253,20 @@ def save_misses(config: Config, result: CIResult) -> None:
 def _has_usable_map(config: Config) -> bool:
     if not config.map_path.is_file():
         return False
-    with CoverageMap.open(config) as store:
-        return map_status(store, config.root).usable
+    try:
+        with CoverageMap.open(config) as store:
+            return map_status(store, config.root).usable
+    except sqlite3.DatabaseError:
+        return False  # a damaged map is no map: the full run rebuilds it
 
 
 def _run(config: Config, base: str, pytest_args: Sequence[str]) -> CIResult:
-    selection = select(config, base=base)
+    if not _has_usable_map(config):
+        # Without a map only the import graph speaks, and it cannot see dynamic
+        # imports, data files or plugins: an empty answer would be a pass that
+        # checked nothing. Run everything, which also builds the map.
+        return _run_full(config, base, pytest_args, "without a usable coverage map, CI")
+    selection = select(config, base=base, runner=sys.executable)
     if not selection.needs_full_suite and not selection.tests:
         return CIResult("selected", base, selection, None, [f"no tests affected since {base}"])
     try:

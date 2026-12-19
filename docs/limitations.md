@@ -8,13 +8,14 @@ known to cause one, what Impacta does about each, and what you can do.
 
 | Case | Example | What Impacta does | What you can do |
 | --- | --- | --- | --- |
-| Dynamic imports | `importlib.import_module(f"plugins.{name}")` | Not in the import graph; caught by coverage only if a test ran that path when the map was built | Rebuild the map; add the test to `always-run` |
-| Data read through computed paths | `open(f"{kind}.json")` | No file names it, so it is reported as untraced | Enable the [model layer](llm.md); `always-run` |
+| Dynamic imports | `importlib.import_module(f"plugins.{name}")` | Not in the import graph; caught by coverage only if a test ran that path when the map was built. Renaming or deleting such a module runs the full suite | Rebuild the map; add the test to `always-run` |
+| Files read by another process | A test starts a script that opens a data file | Files a test reads are recorded in the test's own process only; a child process's reads are not | `always-run` for those tests; full runs in CI catch it |
 | Code no test ran when it was recorded | A new branch inside an existing function, reached only by a new test | The new test file is selected because it changed; an old test reaching the branch only through new code is not until it runs again | `pytest --impacta-all` now and then; full runs in CI catch it |
 | State outside the code | Environment variables, databases, network services | Invisible | `always-run` for those tests, or the full suite |
-| A test that depends on another one | A test passes only because an earlier test left a global, a cache entry or a row behind | Coverage cannot see shared state. A run points out a failure nothing in the change explains, and `impacta check-order TEST` finds the test it depends on by halving the tests before it; from then on selecting either runs both | Run `impacta check-order` when Impacta points one out; full runs in CI find the rest |
+| A test that depends on another one | A test passes only because an earlier test left a global, a cache entry or a row behind | A change to a function that modifies module state in place (appends to a module's list, fills its dict, rebinds a `global`) selects the tests that read that state. Other shared state (caches inside objects, databases) is not seen: a run points out a failure nothing in the change explains, and `impacta check-order TEST` finds the test it depends on; from then on selecting either runs both | Run `impacta check-order` when Impacta points one out; full runs in CI find the rest |
 | Side effects at import time | Registering handlers when a module is imported | Changes are followed by the names they rebind; code run for its effect goes to the import graph, which is conservative | Usually covered; check `explain_selection` |
-| Names reached by strings | `getattr(module, "LIMIT")`, a registry keyed by name | Following a rebound name finds code that reads it as a name or an attribute, not as a string | Add the test to `always-run`; full runs in CI catch it |
+| Names reached by strings built elsewhere | A registry keyed by name, `operator.attrgetter(name)` | `getattr(obj, name)`, `hasattr`, `vars(obj)` and `obj.__dict__` count as reading every attribute of `obj`; other ways of turning a string into a name are not followed | Add the test to `always-run`; full runs in CI catch it |
+| Docstrings read through a library | A docstring a framework reads without any decorator or mention of `__doc__` | Docstrings of decorated definitions count as code (click and typer build help from them), and so do all docstrings when the project mentions `__doc__`, `getdoc`, `pydoc`, typer, fire or docopt; otherwise a docstring change runs only its doctests | `always-run`; full runs in CI catch it |
 
 ## What Impacta does to stay on the safe side
 
@@ -35,11 +36,24 @@ known to cause one, what Impacta does about each, and what you can do.
 - In a monorepo, a package tracks the sibling packages installed in editable mode
   (a uv workspace, `pip install -e ../core`): a change there selects the tests that
   run it.
+- Every file a test opens to read, and every folder it lists, while it runs (in its
+  fixtures and while its file is collected too) is recorded: a change to the file, or
+  a file added to or removed from the folder, selects the test, however the path was
+  built. A renamed file counts as gone from its old path.
 - The map compares file contents, not commits, so it stays correct on any branch and
-  after a rebase. Tests a change affected that did not run stay pending until they
+  after a rebase. An edit is noticed even when it keeps the file's size and puts its
+  modification time back. Tests a change affected that did not run stay pending until they
   run and pass, and a new Python or package version runs the full suite once.
 - In CI, every full run checks what selection would have skipped and reports any
-  failing test it would have missed.
+  failing test it would have missed. A pull request without a usable map (none
+  cached yet, or a damaged one) runs the full suite rather than a selection the
+  import graph alone would make.
+- The environment is that of the interpreter running the tests: running them with
+  another Python or virtual environment than the one the map was made with runs the
+  full suite if anything differs.
+- A damaged map is put aside (`map.sqlite.damaged`) and the next run tests
+  everything to record a new one. Runs side by side on the same project each work
+  in a folder of their own.
 
 ## What is measured
 

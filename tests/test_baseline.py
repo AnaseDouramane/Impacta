@@ -284,3 +284,18 @@ def test_code_inserted_at_the_end_of_a_block_is_not_the_next_definition() -> Non
     # Inside nothing: both neighbours, as before.
     added = NESTED.replace("def other():", "VALUE = 1\n\n\ndef other():")
     assert 12 in _old_lines(NESTED, added)
+
+
+def test_an_edit_that_keeps_size_and_modification_time_is_seen(tmp_path: Path) -> None:
+    import os
+
+    from impacta.baseline import scan
+
+    target = tmp_path / "calc.py"
+    target.write_text("def f():\n    return 3\n")
+    before = scan(tmp_path)
+    stat = target.stat()
+    target.write_text("def f():\n    return 4\n")  # same size
+    os.utime(target, ns=(stat.st_atime_ns, stat.st_mtime_ns))  # and the old mtime back
+    after = scan(tmp_path, before)
+    assert after["calc.py"].sha != before["calc.py"].sha

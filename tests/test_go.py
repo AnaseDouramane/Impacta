@@ -1,4 +1,5 @@
 import shutil
+import subprocess
 from pathlib import Path, PurePosixPath
 
 import pytest
@@ -12,7 +13,19 @@ from impacta.languages.go import GoLanguage, _plan, module_path
 from impacta.runs import run_selection
 from impacta.store import CoverageMap
 
-pytestmark = pytest.mark.skipif(shutil.which("go") is None, reason="needs the go command")
+
+def _has_go() -> bool:
+    """The Go toolchain, not just any program named go."""
+    if shutil.which("go") is None:
+        return False
+    try:
+        out = subprocess.run(["go", "version"], capture_output=True, text=True, timeout=30)
+    except (OSError, subprocess.TimeoutExpired):
+        return False
+    return out.stdout.startswith("go version go")
+
+
+pytestmark = pytest.mark.skipif(not _has_go(), reason="needs the Go toolchain")
 
 GO_PROJECT = Path(__file__).parent / "fixtures" / "go_project"
 ALL_TESTS = {

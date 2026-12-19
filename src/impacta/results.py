@@ -24,6 +24,11 @@ class TestResult:
     # Project files loaded when the test forked a process (multiprocessing with
     # fork): the child can run any of their lines, unmeasured.
     forked: tuple[str, ...] = ()
+    # Project files the test opened to read, and folders it listed, while it
+    # ran (its fixtures and its file's collection included): data the coverage
+    # of code cannot show.
+    reads: tuple[str, ...] = ()
+    lists: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True)

@@ -49,6 +49,7 @@ def select_by_coverage(
     read_current: SourceReader | None = None,
     inert: Callable[[str, str, set[int]], set[int]] | None = None,
     docstrings: Callable[[str], set[int]] | None = None,
+    read_docstrings: Callable[[str], set[int]] | None = None,
 ) -> CoverageSelection:
     """Pick the tests that execute at least one changed line.
 
@@ -96,12 +97,17 @@ def select_by_coverage(
             reason = f"calls {span.name}(), whose signature changed (line {_format_lines(touched)})"
             for nodeid in sorted(store.tests_covering(change.old_path, set(span.body))):
                 selection.add(nodeid, reason)
+        lines = change.old_lines
+        documented = docstrings(source) & lines if docstrings is not None and source else set()
+        if documented and read_docstrings is not None and source:
+            # A docstring something reads (a decorator building a command's
+            # help, a test comparing __doc__) is a value, bound with its
+            # definition: follow it as the definition's import-time change.
+            at_import |= read_docstrings(source) & documented
         if at_import:
             selection.fallback[change.old_path] = (
                 f"changes code that runs at import time (line {_format_lines(at_import)})"
             )
-        lines = change.old_lines
-        documented = docstrings(source) & lines if docstrings is not None and source else set()
         if documented:
             # A docstring is run by no test, except the doctests collected from
             # it: the items the file itself holds. Code that imports the file

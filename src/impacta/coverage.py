@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import os
+import shutil
 import sqlite3
 import subprocess
 import sys
@@ -58,15 +59,21 @@ def read_results(path: Path) -> dict[str, TestResult]:
             earlier = results.get(nodeid)
             fixtures = {str(name) for name in item.get("fixtures", ())}
             forked = {str(file) for file in item.get("forked", ())}
+            reads = {str(file) for file in item.get("reads", ())}
+            lists = {str(folder) for folder in item.get("lists", ())}
             if earlier is not None:
                 fixtures |= set(earlier.fixtures)
                 forked |= set(earlier.forked)
+                reads |= set(earlier.reads)
+                lists |= set(earlier.lists)
             results[nodeid] = TestResult(
                 outcome=str(item["outcome"]),
                 duration=float(item["duration"]),
                 message=str(item.get("message", "")) or (earlier.message if earlier else ""),
                 fixtures=tuple(sorted(fixtures)),
                 forked=tuple(sorted(forked)),
+                reads=tuple(sorted(reads)),
+                lists=tuple(sorted(lists)),
             )
     return results
 
@@ -137,9 +144,7 @@ def run_with_coverage(
     The run is stopped, and ``CoverageRunError`` raised, after ``timeout``
     seconds or as soon as ``cancel`` is set.
     """
-    work_dir = config.store_path / "coverage"
-    work_dir.mkdir(parents=True, exist_ok=True)
-    clear_work_dir(work_dir)
+    work_dir = session_dir(config.store_path / "coverage")
     data_file = work_dir / ".coverage"
     report_file = work_dir / "results.json"
     collection_file = work_dir / "collection.json"
@@ -191,6 +196,41 @@ def run_with_coverage(
         results=read_results(report_file),
         collection=read_collection(collection_file),
     )
+
+
+def session_dir(base: Path) -> Path:
+    """A work folder of this run's own under ``base``, so runs side by side never mix.
+
+    Two runs on the same project at once (two terminals, an editor and an
+    agent) would otherwise read each other's selection, results and coverage.
+    Folders of runs that ended are removed; this run's folder stays until the
+    next run, so its files can still be read once the tests are done.
+    """
+    base.mkdir(parents=True, exist_ok=True)
+    clear_work_dir(base)  # files of the shared folder older versions used
+    mine = f"{os.getpid()}-{threading.get_ident()}"
+    for entry in base.iterdir():
+        owner = entry.name.split("-", 1)[0]
+        if entry.is_dir() and entry.name != mine and owner.isdigit() and not _alive(int(owner)):
+            shutil.rmtree(entry, ignore_errors=True)
+    folder = base / mine
+    folder.mkdir(exist_ok=True)
+    clear_work_dir(folder)
+    return folder
+
+
+def _alive(pid: int) -> bool:
+    if pid == os.getpid():
+        return True
+    if os.name == "nt":
+        return True  # no safe way to ask without psutil; the folder just stays
+    try:
+        os.kill(pid, 0)
+    except ProcessLookupError:
+        return False
+    except OSError:
+        return True  # exists, owned by someone else
+    return True
 
 
 def clear_work_dir(work_dir: Path) -> None:
