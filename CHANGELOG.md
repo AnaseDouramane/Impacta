@@ -47,6 +47,9 @@ version can change behaviour or configuration.
   - a line added at the top of a function body selects the tests that ran the
     body, not those that only defined the function (FastAPI's request handler:
     3,993 tests instead of 5,082);
+  - a signature change that runs nothing new when the function is defined
+    (a new literal default) selects the tests that call the function, not those
+    that only imported its module (pytest: 223 tests instead of 451);
   - a test file that names a folder on the way to another file
     (`join(HERE, "functional", "a", "arguments.py")`) no longer counts as
     reading every file in that folder (pylint: 68 tests instead of 199);

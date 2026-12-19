@@ -126,8 +126,20 @@ class CoverageSelector:
         def is_source(path: str) -> bool:
             return context.language.is_source_file(path, config)
 
+        def read_current(path: str) -> str | None:
+            try:
+                return (config.root / path).read_text(encoding="utf-8")
+            except (OSError, UnicodeDecodeError):
+                return None
+
         coverage = select_by_coverage(
-            store, context.line_changes, read_source, is_source, context.language.function_spans
+            store,
+            context.line_changes,
+            read_source,
+            is_source,
+            context.language.function_spans,
+            read_current,
+            context.language.inert_signature_lines,
         )
         for nodeid, reasons in coverage.tests.items():
             for reason in reasons:

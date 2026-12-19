@@ -84,6 +84,11 @@ class Language(ABC):
         """
         return []
 
+    def inert_signature_lines(self, old: str, new: str, lines: set[int]) -> set[int]:
+        """Of the changed ``lines`` of ``old``, the signature lines whose change runs
+        nothing new when the function is defined: only its callers can see it."""
+        return set()
+
     # Static analysis -------------------------------------------------------
 
     @abstractmethod

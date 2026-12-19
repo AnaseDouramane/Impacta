@@ -46,6 +46,8 @@ def select_by_coverage(
     read_source: SourceReader | None = None,
     is_source: Callable[[str], bool] | None = None,
     spans: SpanFinder | None = None,
+    read_current: SourceReader | None = None,
+    inert: Callable[[str, str, set[int]], set[int]] | None = None,
 ) -> CoverageSelection:
     """Pick the tests that execute at least one changed line.
 
@@ -97,7 +99,14 @@ def select_by_coverage(
             selection.fallback[change.old_path] = (
                 f"changes code that runs at import time (line {_format_lines(at_import)})"
             )
-        hits = store.tests_covering(change.old_path, change.old_lines)
+        lines = change.old_lines
+        if inert is not None and read_current is not None and source is not None:
+            current = read_current(change.new_path)
+            if current is not None:
+                # Tests that only defined the function (imported its module) cannot
+                # see a signature change that runs nothing new when defining it.
+                lines = lines - inert(source, current, set(lines))
+        hits = store.tests_covering(change.old_path, lines)
         for nodeid, lines in sorted(hits.items()):
             selection.add(nodeid, f"runs {change.old_path}:{_format_lines(lines)}")
     return selection
