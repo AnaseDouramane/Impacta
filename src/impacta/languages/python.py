@@ -33,6 +33,96 @@ from impacta.test_changes import (
 )
 
 
+def inert_signature_lines(old: str, new: str, lines: set[int]) -> set[int]:
+    """Changed signature lines whose new version runs nothing new at definition time.
+
+    A ``def`` line runs when the function is defined: it evaluates the
+    decorators, the default values and, unless annotations are postponed, the
+    annotations. A change that keeps the name and decorators, gives literal
+    defaults, and leaves annotations alone (or postponed) evaluates nothing
+    that can fail or differ there: only calls see it, and the tests that call
+    the function are selected for that. The tests that merely defined it (an
+    import in a child process) are not.
+    """
+    try:
+        before, after = ast.parse(old), ast.parse(new)
+    except SyntaxError:
+        return set()
+    postponed = any(
+        isinstance(node, ast.ImportFrom)
+        and node.module == "__future__"
+        and any(alias.name == "annotations" for alias in node.names)
+        for node in after.body
+    )
+    now = _functions(after)
+    inert: set[int] = set()
+    for name, function in _functions(before).items():
+        signature = set(range(function.lineno, function.body[0].lineno))
+        touched = lines & signature
+        if not touched or function.body[0].lineno <= function.lineno:
+            continue
+        other = now.get(name)
+        if other is None or type(other) is not type(function):
+            continue
+        if _dump(function.decorator_list) != _dump(other.decorator_list):
+            continue
+        defaults = [*other.args.defaults, *(d for d in other.args.kw_defaults if d is not None)]
+        if not all(_literal(value) for value in defaults):
+            continue
+        if not postponed and _dump(_annotations(function)) != _dump(_annotations(other)):
+            continue
+        inert |= touched
+    return inert
+
+
+def _functions(tree: ast.Module) -> dict[str, ast.FunctionDef | ast.AsyncFunctionDef]:
+    """Every function and method by qualified name (``Class.method``, ``outer.inner``)."""
+    found: dict[str, ast.FunctionDef | ast.AsyncFunctionDef] = {}
+
+    def visit(statements: list[ast.stmt], prefix: str) -> None:
+        for statement in statements:
+            if isinstance(statement, ast.FunctionDef | ast.AsyncFunctionDef):
+                found.setdefault(prefix + statement.name, statement)
+                visit(statement.body, f"{prefix}{statement.name}.")
+            elif isinstance(statement, ast.ClassDef):
+                visit(statement.body, f"{prefix}{statement.name}.")
+            elif isinstance(statement, ast.If | ast.Try | ast.With | ast.For | ast.While):
+                for field in ("body", "orelse", "finalbody", "handlers"):
+                    for part in getattr(statement, field, []):
+                        visit(part.body if isinstance(part, ast.ExceptHandler) else [part], prefix)
+
+    visit(tree.body, "")
+    return found
+
+
+def _annotations(function: ast.FunctionDef | ast.AsyncFunctionDef) -> list[ast.AST]:
+    args = function.args
+    every = [*args.posonlyargs, *args.args, *args.kwonlyargs, args.vararg, args.kwarg]
+    found: list[ast.AST] = [a.annotation for a in every if a is not None and a.annotation]
+    if function.returns is not None:
+        found.append(function.returns)
+    return found
+
+
+def _dump(nodes: Sequence[ast.AST]) -> str:
+    return "|".join(ast.dump(node, include_attributes=False) for node in nodes)
+
+
+def _literal(node: ast.AST) -> bool:
+    """A value that evaluates the same and cannot fail: constants and containers of them."""
+    if isinstance(node, ast.Constant):
+        return True
+    if isinstance(node, ast.UnaryOp) and isinstance(node.op, ast.USub | ast.UAdd | ast.Not):
+        return _literal(node.operand)
+    if isinstance(node, ast.Tuple | ast.List | ast.Set):
+        return all(_literal(element) for element in node.elts)
+    if isinstance(node, ast.Dict):
+        return all(k is not None and _literal(k) for k in node.keys) and all(
+            _literal(v) for v in node.values
+        )
+    return False
+
+
 def function_spans(source: str) -> list[FunctionSpan]:
     """Signature and body lines of every function in ``source``."""
     try:
@@ -108,6 +198,9 @@ class PythonLanguage(Language):
 
     def function_spans(self, source: str) -> list[FunctionSpan]:
         return function_spans(source)
+
+    def inert_signature_lines(self, old: str, new: str, lines: set[int]) -> set[int]:
+        return inert_signature_lines(old, new, lines)
 
     def analyze(self, config: Config, *, cache: bool = True) -> PythonAnalysis:
         return PythonAnalysis(self, config, cache=cache)

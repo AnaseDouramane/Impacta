@@ -183,3 +183,32 @@ def test_file_imported_before_measuring_began(tmp_path: Path) -> None:
         "src/shop/discounts.py": "changes code that runs at import time (line 1)"
     }
     assert select({9}).fallback == {}
+
+
+def test_a_signature_change_that_runs_nothing_new_when_defined() -> None:
+    # pytest's join(abs=False) -> join(abs=True): tests that only imported the
+    # module in a child process (test_meta) cannot see it; its callers can.
+    from impacta.languages.python import inert_signature_lines
+
+    old = "import os\n\n\ndef join(*args, abs=False):\n    return os.path.join(*args)\n"
+    assert inert_signature_lines(old, old.replace("abs=False", "abs=True"), {4}) == {4}
+    assert inert_signature_lines(old, old.replace("abs=False", "abs=(1, -2)"), {4}) == {4}
+    # A default that is computed, a new decorator, an annotation: definition can differ.
+    assert inert_signature_lines(old, old.replace("abs=False", "abs=os.sep"), {4}) == set()
+    decorated = old.replace("def join", "@cache\ndef join")
+    assert inert_signature_lines(old, decorated, {4}) == set()
+    annotated = old.replace("abs=False", "abs: Flag = False")
+    assert inert_signature_lines(old, annotated, {4}) == set()
+    postponed = "from __future__ import annotations\n" + old
+    assert inert_signature_lines(
+        postponed, postponed.replace("abs=False", "abs: Flag = True"), {5}
+    ) == {5}
+    # Methods are matched by class.
+    method = "class A:\n    def f(self, x=1):\n        return x\n\n\nclass B:\n    def f(self, x=1):\n        return x\n"
+    assert inert_signature_lines(
+        method,
+        method.replace(
+            "x=1):\n        return x\n\n\nclass B", "x=2):\n        return x\n\n\nclass B"
+        ),
+        {2},
+    ) == {2}
