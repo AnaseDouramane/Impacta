@@ -108,9 +108,6 @@ version can change behaviour or configuration.
 - What depends on the language sits behind one interface, `impacta.languages`, with
   Python as its first implementation, chosen by a new `language` setting. Selection
   is unchanged.
-- Go modules, as a preview: per-test coverage from `go test` binaries, the package
-  graph from a small helper built with the local Go toolchain, and settings in
-  `impacta.toml`. Not yet measured on a benchmark.
 
 - The coverage map measures test code too: helpers, fixtures and `conftest.py`.
   A change there selects the tests that ran it, instead of a whole file or

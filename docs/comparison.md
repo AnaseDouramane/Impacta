@@ -37,7 +37,7 @@ is how the two compare as pytest plugins. The testmon column comes from its
 | Data files, templates | traced to the code that names them; optional model layer | |
 | CI | GitHub Action; full runs check what selection would have missed | carry `.testmondata` between jobs, or testmon.net |
 | Coding agents | MCP server | |
-| Languages | Python; Go as a preview | Python |
+| Languages | Python | Python |
 
 Blank cells are features the testmon documentation does not describe; tell us if it
 has them.

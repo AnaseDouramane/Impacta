@@ -202,7 +202,6 @@ check-environment = true              # a new package version runs every test on
 measure-children = true               # code tests run in subprocesses counts too
 skip-dirs = ["tests/typing_cases"]    # never collected; default: pytest's norecursedirs
 test-files = ["test_*.py", "check_*.py"]  # default: pytest's python_files
-language = "python"                   # or "go" (preview)
 
 [tool.impacta.llm]                    # optional, see docs/llm.md
 enabled = false
@@ -230,7 +229,7 @@ enabled = false
 
 ## Limits
 
-- Python with pytest, and Go with `go test` as an unmeasured [preview](docs/go.md).
+- Python with pytest only.
 - Imports done dynamically (`importlib.import_module`, plugins loaded by name)
   are not traced.
 - Non-Python files are traced when a test reads them in its own process or code names
