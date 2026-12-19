@@ -552,3 +552,17 @@ def test_a_fork_that_runs_project_code_before_its_program_counts_every_line(
     _edit(plain / "src/shop/tool.py", "return 0", "return 10")
     run = _run(plain, "--impacta", "-vv")
     assert "test_spawns PASSED" in run.stdout, run.stdout
+
+
+@pytest.mark.skipif(not hasattr(sys, "monitoring"), reason="needs sys.monitoring")
+def test_a_child_is_not_measured_with_sys_monitoring(plain: Path) -> None:
+    # It moves where pdb stops in the child: pytest's own debugger tests time out.
+    (plain / "tests/test_child.py").write_text(
+        "import subprocess\nimport sys\n\n\ndef test_child():\n"
+        "    out = subprocess.run([sys.executable, '-c', 'import sys; "
+        "print(sys.monitoring.get_tool(sys.monitoring.COVERAGE_ID))'],"
+        " capture_output=True, text=True, check=True).stdout\n"
+        "    assert out.strip() == 'None', out\n",
+        encoding="utf-8",
+    )
+    assert "12 passed" in _run(plain, "--impacta").stdout

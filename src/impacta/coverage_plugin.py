@@ -157,9 +157,9 @@ def _write_child_config(data_file: Path, sources: Sequence[str]) -> str:
         f"data_file = {data_file}",
         "parallel = true",
         "branch = false",
-        # A child runs under one test: sys.monitoring reports each line once and
-        # then stays out of the way (FastAPI's telemetry tests: 26.4 s, now 23.6 s).
-        f"core = {'sysmon' if _use_sysmon() else 'ctrace'}",
+        # Not sys.monitoring: in a child it changes where pdb stops (pytest's own
+        # debugger tests time out), and a child is measured for one test anyway.
+        "core = ctrace",
         f"context = ${{{ENV_CONTEXT}}}",
         f"patch = {', '.join(patches)}",
         # Makes the save at exit safe from a SIGTERM arriving during it.
