@@ -21,6 +21,7 @@ import tempfile
 from collections.abc import Callable, Iterable, Iterator, Mapping
 from dataclasses import dataclass
 from pathlib import Path, PurePosixPath
+from typing import cast
 
 from impacta.git import ChangedFile, FileLineChanges, GitError, run_git
 from impacta.parsing import definitions, parse
@@ -302,34 +303,46 @@ def line_changes(
         return change
     if opcodes is None:
         opcodes = diff_many([(old_text, new_text)])[0]
-    old_trivia = new_trivia = None
-    blocks: _Blocks | None = None
-    if path.endswith((".py", ".pyi")):
-        old_trivia, new_trivia = python_trivia(old_text), python_trivia(new_text)
-        blocks = _blocks(old_text)
+    python = path.endswith((".py", ".pyi"))
+    blocks = _blocks(old_text) if python else None
+    trivia: dict[str, set[int] | None] = {}  # worked out once some change looks like it
+
+    split: dict[str, list[str]] = {}
+
+    def only_trivia(text: str, start: int, end: int) -> bool:
+        if not python:
+            return False
+        key = "old" if text is old_text else "new"
+        if key not in split:
+            split[key] = _lines(text)
+        lines = split[key]
+        if not all(_maybe_trivia(lines, n) for n in range(start, end)):
+            return False  # most changes: code, seen without parsing anything
+        if key not in trivia:
+            trivia[key] = python_trivia(text)
+        known = trivia[key]
+        return known is not None and all(n in known for n in range(start, end))
+
+    new_lines: list[str] | None = None
     for tag, i1, i2, j1, j2 in opcodes:
         if tag == "equal":
             continue
-        if (
-            old_trivia is not None
-            and new_trivia is not None
-            and all(n in old_trivia for n in range(i1 + 1, i2 + 1))
-            and all(n in new_trivia for n in range(j1 + 1, j2 + 1))
-        ):
+        if only_trivia(old_text, i1 + 1, i2 + 1) and only_trivia(new_text, j1 + 1, j2 + 1):
             continue  # only comments and blank lines: nothing runs differently
         if i2 > i1:
             change.old_lines.update(range(i1 + 1, i2 + 1))
         elif blocks is not None:  # pure insertion after old line i1
-            change.old_lines.update(blocks.around(i1, _indent_of(new_text, j1 + 1)))
+            if new_lines is None:
+                new_lines = new_text.splitlines()
+            change.old_lines.update(blocks.around(i1, _indent_of(new_lines, j1 + 1)))
         else:
             change.old_lines.update(n for n in (i1, i1 + 1) if n > 0)
         change.new_lines.update(range(j1 + 1, j2 + 1))
     return change
 
 
-def _indent_of(text: str, number: int) -> int | None:
-    """The indentation of line ``number`` (1-based) of ``text``, None past its end."""
-    lines = text.splitlines()
+def _indent_of(lines: list[str], number: int) -> int | None:
+    """The indentation of line ``number`` (1-based) of ``lines``, None past the end."""
     if not 1 <= number <= len(lines):
         return None
     line = lines[number - 1]
@@ -541,18 +554,27 @@ def python_trivia(text: str) -> set[int] | None:
     starting with "#": it is part of the string's value. Nor is an encoding
     declaration, which changes how the file reads.
     """
+    lines = _lines(text)
+    candidates = {number for number in range(1, len(lines) + 1) if _maybe_trivia(lines, number)}
+    if not candidates:
+        return candidates
+    try:
+        tree = parse(text)
+    except (SyntaxError, ValueError):
+        return _trivia_by_tokens(text, candidates)  # syntax newer than this Python's
+    # Strings over several lines, from the parse each selection shares (an
+    # implicit concatenation counts whole: a comment between its parts too).
+    for node in _strings(tree):
+        end = node.end_lineno or node.lineno
+        if end > node.lineno:
+            candidates.difference_update(range(node.lineno, end + 1))
+    return candidates
+
+
+def _trivia_by_tokens(text: str, candidates: set[int]) -> set[int] | None:
     import io
     import tokenize
 
-    lines = _lines(text)
-    candidates = {
-        number
-        for number, line in enumerate(lines, start=1)
-        if not line.strip()
-        or (line.lstrip().startswith("#") and not (number <= 2 and _CODING.match(line)))
-    }
-    if not candidates:
-        return candidates
     try:
         # newline=None reads "\r" and "\r\n" as line ends, as Python does.
         for token in tokenize.generate_tokens(io.StringIO(text, newline=None).readline):
@@ -562,3 +584,29 @@ def python_trivia(text: str) -> set[int] | None:
     except (tokenize.TokenError, SyntaxError, IndentationError):
         return None
     return candidates
+
+
+def _maybe_trivia(lines: list[str], number: int) -> bool:
+    """Whether line ``number`` reads blank or as a comment, before strings are known."""
+    if not 1 <= number <= len(lines):
+        return False
+    line = lines[number - 1]
+    if not line.strip():
+        return True
+    return line.lstrip().startswith("#") and not (number <= 2 and _CODING.match(line))
+
+
+def _strings(tree: ast.AST) -> list[ast.expr]:
+    found = getattr(tree, "_impacta_strings", None)
+    if found is None:
+        kinds = tuple(
+            k for k in (ast.Constant, ast.JoinedStr, getattr(ast, "TemplateStr", None)) if k
+        )
+        found = [
+            node
+            for node in ast.walk(tree)
+            if isinstance(node, kinds)
+            and (not isinstance(node, ast.Constant) or isinstance(node.value, str | bytes))
+        ]
+        tree._impacta_strings = found  # type: ignore[attr-defined]
+    return cast(list[ast.expr], found)

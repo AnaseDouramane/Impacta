@@ -339,7 +339,8 @@ def run_chain(
         changed = changes["broke"] + changes["fixed"]
         log(
             f"[{spec.name}] step {step} {commit.sha[:10]}: impacta ran {update['ran']}"
-            f" in {update['run_seconds']}s (full={update['full_suite']}, {update['action']}),"
+            f" in {update['run_seconds']}s after {update['select_seconds']}s selecting"
+            f" (full={update['full_suite']}, {update['action']}),"
             f" testmon ran {len(testmon_ran)} in {tm.get('seconds', '-')}s,"
             f" suite {len(baseline.results)} in {baseline.seconds:.1f}s,"
             f" broke {len(changes['broke'])}, fixed {len(changes['fixed'])},"
