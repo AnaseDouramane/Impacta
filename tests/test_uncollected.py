@@ -142,3 +142,31 @@ def test_tests_found_by_name_in_a_file_the_suite_leaves_out_are_not_selected(
     found = _run(root, "impacta", "select")
     assert "tests/test_shop.py::test_total" in found
     assert "test_stress" not in found
+
+
+def test_a_new_data_file_runs_its_new_case_only(git_repo: GitRepo) -> None:
+    # pylint's functional tests: one case per data file, named after it.
+    git_repo.write(".gitignore", ".impacta/\n__pycache__/\n")
+    git_repo.write(
+        "pyproject.toml",
+        "[project]\nname = 'shop'\nversion = '0'\n\n"
+        "[tool.pytest.ini_options]\ntestpaths = ['tests']\npythonpath = ['src']\n",
+    )
+    git_repo.write("src/shop/__init__.py", "def size(text):\n    return len(text)\n")
+    git_repo.write(
+        "tests/test_cases.py",
+        "from pathlib import Path\n\nimport pytest\n\nfrom shop import size\n\n"
+        "CASES = sorted((Path(__file__).parent / 'cases').glob('*.txt'))\n\n\n"
+        "@pytest.mark.parametrize('case', CASES, ids=[c.stem for c in CASES])\n"
+        "def test_case(case):\n    assert size(case.read_text()) >= 0\n",
+    )
+    for name in ("alpha", "beta", "gamma"):
+        git_repo.write(f"tests/cases/{name}.txt", name)
+    git_repo.commit("shop")
+    root = git_repo.root
+    assert "3 passed" in _run(root, "pytest", "-q", "-p", "no:cacheprovider", "--impacta")
+
+    (root / "tests/cases/delta_new.txt").write_text("delta")
+    run = _run(root, "pytest", "-v", "-p", "no:cacheprovider", "--impacta")
+    assert "test_case[delta_new] PASSED" in run
+    assert "1 passed" in run, run

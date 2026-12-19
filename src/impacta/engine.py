@@ -641,6 +641,11 @@ def _tests_for_data_file(test_file: str, changed: str, known: list[str]) -> list
     chosen: list[str] = []
     for function, ids in by_function.items():
         cases = [nodeid for nodeid in ids if _names_case(nodeid, stem)]
+        if not cases and any("[" in nodeid for nodeid in ids):
+            # A new case, most likely (a data file added): the run looks for it
+            # by name, and takes the whole function if it finds none (see
+            # cases_found).
+            cases = [f"{function}[{stem}]"]
         chosen.extend(cases if cases else [function])
     return chosen
 

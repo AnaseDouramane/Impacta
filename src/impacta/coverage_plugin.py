@@ -20,8 +20,9 @@ from __future__ import annotations
 import contextlib
 import json
 import os
+import re
 import sys
-from collections.abc import Sequence
+from collections.abc import Iterable, Sequence
 from pathlib import Path
 from typing import Any
 
@@ -437,6 +438,36 @@ def pytest_collection_finish(session: pytest.Session) -> None:
     _items.update(project_nodeid(item.nodeid) for item in session.items)
 
 
+def cases_found(wanted: set[str], collected: Iterable[str]) -> set[str]:
+    """``wanted``, with each case it guessed replaced by what pytest collected for it.
+
+    A data file added for a test parametrized over data files is a new case:
+    the map cannot know its id, so selection names the likeliest one,
+    ``test_functional[bad_dunder_name_py39]``. When no test has that id, the
+    cases of the function that name the file are taken instead, and when none
+    does, the whole function: never fewer tests than it may need.
+    """
+    present = set(collected)
+    guesses = [name for name in wanted if "[" in name and name not in present]
+    if not guesses:
+        return wanted
+    by_function: dict[str, list[str]] = {}
+    for nodeid in present:
+        if "[" in nodeid:
+            by_function.setdefault(nodeid.split("[", 1)[0], []).append(nodeid)
+    found = set(wanted) - set(guesses)
+    for guess in guesses:
+        function, _, case = guess.partition("[")
+        stem = case.rstrip("]")
+        named = [
+            nodeid
+            for nodeid in by_function.get(function, ())
+            if stem in re.split(r"[\[\]\-/\\.]+", nodeid.partition("[")[2].rstrip("]"))
+        ]
+        found |= set(named) if named else {function}
+    return found
+
+
 def selected(nodeid: str, wanted: set[str]) -> bool:
     """Whether a test is part of what ``wanted`` names: itself, a class, a file or a folder."""
     return Wanted(wanted).selects(nodeid)
@@ -483,6 +514,7 @@ def pytest_collection_modifyitems(
     keep: list[pytest.Item] = []
     drop: list[pytest.Item] = []
     ids = [project_nodeid(item.nodeid) for item in items]
+    wanted = cases_found(wanted, ids)
     asked = Wanted(wanted)
     for item, nodeid in zip(items, ids, strict=True):
         (keep if asked.selects(nodeid) else drop).append(item)

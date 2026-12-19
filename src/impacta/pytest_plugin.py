@@ -249,12 +249,12 @@ def pytest_collection_modifyitems(
     wanted = _wanted()
     if wanted is None:
         return
-    from impacta.coverage_plugin import Wanted, missing, project_nodeid
+    from impacta.coverage_plugin import Wanted, cases_found, missing, project_nodeid
     from impacta.recording import covers
 
     ids = {id(item): project_nodeid(item.nodeid, config.rootpath) for item in items}
     if wanted != _EVERYTHING:
-        chosen = set(wanted)
+        chosen = cases_found(set(wanted), ids.values())
         state = config.stash.get(_SESSION, None)
         if state is not None:
             state.missing = missing(chosen, list(ids.values()))
