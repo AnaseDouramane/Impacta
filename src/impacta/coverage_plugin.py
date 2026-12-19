@@ -109,6 +109,7 @@ def start() -> None:
     _coverage.set_option("run:disable_warnings", ["no-data-collected", "no-sysmon-context"])
     global _owner, _child_config
     _owner = os.getpid()
+    _watch_files(Path(data_file))
     if os.environ.get(ENV_CHILDREN) != "0":
         _child_config = _write_child_config(Path(data_file), sources)
     if os.name == "nt" and not _fork_hook:
@@ -179,6 +180,8 @@ def _write_child_config(data_file: Path, sources: Sequence[str]) -> str:
 
 def _switch(context: str) -> None:
     """Record what runs from now on under ``context``, in this process and its children."""
+    global _touch_context
+    _touch_context = context
     if _coverage is None:
         return
     _coverage.switch_context(context)
@@ -202,6 +205,153 @@ def _switch(context: str) -> None:
 
 _owner = 0  # the process that started measuring
 _sysmon = False  # measuring with sys.monitoring
+
+
+COLLECT_CONTEXT = "@collect:"
+# Files and folders seen by context (a test, a wider fixture, a collector):
+# what each opened to read, and what each listed.
+_touched: dict[str, tuple[set[str], set[str]]] = {}
+_touch_context = ""
+_touch_root = ""  # the project root, with a trailing separator
+_touch_skip: tuple[str, ...] = ()  # folders under it never recorded (Impacta's store, .git)
+_CODE_SUFFIXES = (".py", ".pyc", ".pyo", ".pyd", ".so", ".dll", ".dylib")
+_AUDITED = frozenset({"open", "os.listdir", "os.scandir", "glob.glob", "glob.glob/2"})
+_hooked: list[bool] = []
+
+
+def _watch_files(data_file: Path) -> None:
+    """Note the project files each test reads and the folders it lists, through audit events.
+
+    Coverage shows the code a test runs; a data file, a template or a folder
+    of cases it loads shows only here. Python files are left out: coverage
+    and imports already account for them.
+    """
+    global _touch_root, _touch_skip
+    root = os.environ.get(ENV_ROOT) or os.getcwd()
+    _touch_root = os.path.join(os.path.abspath(root), "")
+    store = data_file.resolve().parents[2]  # <store>/<pytest|coverage>/<run>/.coverage
+    _touch_skip = tuple(
+        os.path.join(os.path.abspath(folder), "") for folder in (store, Path(root, ".git"))
+    )
+    if not _hooked:
+        sys.addaudithook(_audit)
+        _hooked.append(True)
+
+
+# Modules that only carry a file operation out for their caller.
+_PLUMBING = (
+    "os",
+    "posixpath",
+    "ntpath",
+    "genericpath",
+    "pathlib",
+    "glob",
+    "fnmatch",
+    "io",
+    "_pyio",
+)
+# Callers whose file operations are the test machinery's, not the tests':
+# pytest walking folders to collect, the import system, coverage, Impacta.
+_MACHINERY = (
+    "_pytest",
+    "pytest",
+    "pluggy",
+    "xdist",
+    "execnet",
+    "coverage",
+    "impacta",
+    "importlib",
+    "zipimport",
+    "pkgutil",
+    "linecache",
+    "tokenize",
+    "site",
+)
+
+
+def _by_machinery() -> bool:
+    frame: Any = sys._getframe(2)  # past this function and _audit: the code making the call
+    while frame is not None:
+        name = str(frame.f_globals.get("__name__", ""))
+        if name.split(".", 1)[0] not in _PLUMBING:
+            return name.split(".", 1)[0] in _MACHINERY
+        frame = frame.f_back
+    return False
+
+
+def _audit(event: str, args: tuple[Any, ...]) -> None:
+    if event not in _AUDITED or not _touch_context or not _touch_root:
+        return
+    try:
+        if _by_machinery():
+            return
+        if event == "open":
+            path, mode, flags = args
+            if path is None or isinstance(path, int):
+                return
+            if mode is not None:
+                if "r" not in mode and "+" not in mode:
+                    return
+            elif flags is not None and flags & 3 == os.O_WRONLY:
+                return
+            _note(path, 0)
+        elif event.startswith("glob."):
+            pattern = os.fsdecode(args[0])
+            magic = min((i for i, c in enumerate(pattern) if c in "*?["), default=len(pattern))
+            _note(os.path.dirname(pattern[:magic]) or ".", 1)
+        else:
+            path = args[0]
+            if not isinstance(path, int):
+                _note("." if path is None else path, 1)
+    except Exception:  # an audit hook must never break the code it watches
+        return
+
+
+def _note(path: Any, kind: int) -> None:
+    name = os.fsdecode(os.fspath(path))
+    if kind == 0 and name.endswith(_CODE_SUFFIXES):
+        return
+    name = os.path.normpath(os.path.join(os.getcwd(), name))
+    if not name.startswith(_touch_root) and name + os.sep != _touch_root:
+        return
+    if any(name.startswith(skip) or name + os.sep == skip for skip in _touch_skip):
+        return
+    relative = name[len(_touch_root) :].replace(os.sep, "/") or "."
+    if "__pycache__" in relative:
+        return
+    _touched.setdefault(_touch_context, (set(), set()))[kind].add(relative)
+
+
+def _attach_touches() -> None:
+    """Give each test what it read: in its own run, its wider fixtures, its collection."""
+    if not _touched:
+        return
+    collected = {
+        context.removeprefix(COLLECT_CONTEXT): seen
+        for context, seen in _touched.items()
+        if context.startswith(COLLECT_CONTEXT)
+    }
+    for nodeid, entry in _results.items():
+        reads: set[str] = set()
+        lists: set[str] = set()
+        fixtures = entry.get("fixtures", ())
+        sources = [_touched.get(nodeid)]
+        if isinstance(fixtures, list | tuple):
+            sources += [_touched.get(f"{FIXTURE_CONTEXT}{name}") for name in fixtures]
+        for seen in sources:
+            if seen is not None:
+                reads |= seen[0]
+                lists |= seen[1]
+        # What a test file reads while it is collected counts for its tests. A
+        # folder it lists then (cases to parametrize by) gives new cases for
+        # new files, which run as new tests, and changes no existing one.
+        for key, seen in collected.items():
+            if not key or nodeid.startswith(f"{key}::") or nodeid.startswith(f"{key.rstrip('/')}/"):
+                reads |= seen[0]
+        if reads:
+            entry["reads"] = sorted(reads)
+        if lists:
+            entry["lists"] = sorted(lists)
 
 
 def _use_sysmon() -> bool:
@@ -579,6 +729,24 @@ def pytest_collectreport(report: pytest.CollectReport) -> None:
 
 
 @pytest.hookimpl(wrapper=True)
+def pytest_make_collect_report(collector: pytest.Collector) -> object:
+    # A file read while a test file, a package or a folder is collected (data
+    # loaded at import, a conftest.py reading its settings) counts for all its tests.
+    global _touch_context
+    if not isinstance(collector, pytest.File | pytest.Session) and type(collector).__name__ not in (
+        "Package",
+        "Dir",
+    ):
+        return (yield)
+    outer = _touch_context
+    _touch_context = f"{COLLECT_CONTEXT}{project_nodeid(collector.nodeid)}"
+    try:
+        return (yield)
+    finally:
+        _touch_context = outer
+
+
+@pytest.hookimpl(wrapper=True)
 def pytest_runtest_protocol(item: pytest.Item, nextitem: pytest.Item | None) -> object:
     global _current
     nodeid = project_nodeid(item.nodeid)
@@ -646,6 +814,7 @@ def finish() -> None:
     pid = os.getpid()
     report_path = os.environ.get(ENV_REPORT)
     if report_path and _results:
+        _attach_touches()
         for entry in _results.values():
             if _forks_that_exec(entry.pop("forks", None)):
                 # Every fork started another program, which was measured: the

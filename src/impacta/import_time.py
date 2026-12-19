@@ -139,7 +139,9 @@ class ImportTimeTracer:
             after = exported_names(new[0]) if new is not None else set()
             if before is None or after is None:
                 raise Untraceable("__all__ changed in a way that is not a plain list")
-            bindings.names = (bindings.names - {ALL}) | (before ^ after)
+            # The names added or removed, for star imports, and __all__ itself, for
+            # code that reads it (a test checking the public API).
+            bindings.names = bindings.names | (before ^ after)
         # A body line seen running at import: module-level code called the
         # function, here or in a module importing it, and what that code bound
         # may have changed.
@@ -165,6 +167,13 @@ class ImportTimeTracer:
         if bindings.names or bindings.attributes:
             state = _State(names={module: set(bindings.names)}, attributes=set(bindings.attributes))
             self._follow(module, state, traced)
+        return traced
+
+    def trace_names(self, module: str, names: set[str]) -> TracedChange:
+        """Tests that read any of ``names`` of ``module``, through any import of it."""
+        traced = TracedChange(names=set(names))
+        if names:
+            self._follow(module, _State(names={module: set(names)}), traced)
         return traced
 
     def _follow(self, module: str, state: _State, traced: TracedChange) -> None:

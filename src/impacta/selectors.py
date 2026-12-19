@@ -96,6 +96,9 @@ class StaticSelector:
                     result.full_suite_reasons.append(
                         f"module {gone_module} was removed; its importers cannot be traced yet"
                     )
+                elif change.status == "renamed" and gone and gone not in result.unmapped_files:
+                    # Whatever named the file by its old path now finds nothing there.
+                    result.unmapped_files.append(gone)
 
         changed = result.changed_modules
         if changed:  # the import graph is built only when a module changed
@@ -142,6 +145,7 @@ class CoverageSelector:
             read_current,
             context.language.inert_signature_lines,
             context.language.docstring_lines,
+            context.language.read_docstring_lines(config),
         )
         for nodeid, reasons in coverage.tests.items():
             for reason in reasons:

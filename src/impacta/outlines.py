@@ -21,7 +21,7 @@ from typing import Any
 from impacta.bindings import reads
 from impacta.parsing import parse
 
-OUTLINE_VERSION = 1
+OUTLINE_VERSION = 2
 
 Reads = tuple[frozenset[str], dict[str, frozenset[str | None]]]
 # (module or None for `import x`, level, ((name, alias), ...)); alias "" when none.

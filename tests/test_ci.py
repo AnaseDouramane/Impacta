@@ -61,7 +61,7 @@ def test_outputs_are_written_for_github(git_repo: GitRepo, tmp_path: Path) -> No
         "ran=1",
         "failed=1",
         "map-rebuilt=false",
-        "misses=0",
+        "misses=",
     ]
 
 
@@ -161,12 +161,14 @@ def test_full_run_reports_what_selection_would_miss(git_repo: GitRepo) -> None:
     from impacta.ci import MISSES_FILE
 
     repo = sample_repo_with_map(git_repo)
-    # A data change nothing names: selection cannot see it, but a test reads the file.
+    # A data change nothing names, read by another process: selection cannot see it.
     repo.write(
         "tests/test_rates.py",
-        "import json\nfrom pathlib import Path\n\n\ndef test_rates_are_sane() -> None:\n"
-        "    for path in Path('src/shop/data').glob('*.json'):\n"
-        "        assert all(v < 50 for v in json.loads(path.read_text()).values())\n",
+        "import json\nimport subprocess\nimport sys\n\n\ndef test_rates_are_sane() -> None:\n"
+        "    code = 'import glob; print(*(open(p).read() for p in "
+        'glob.glob("src/shop/data/*.json")))\'\n'
+        "    out = subprocess.run([sys.executable, '-c', code], capture_output=True, text=True)\n"
+        "    assert '99' not in out.stdout\n",
     )
     repo.commit("rates test")
     from helpers import build_map
@@ -193,3 +195,43 @@ def test_find_misses() -> None:
     ]
     full = EngineSelection(full_suite_reasons=["deps"])
     assert find_misses(full, ["tests/test_b.py::t2"]) == []
+
+
+def _dynamic_import_repo(repo: GitRepo) -> GitRepo:
+    """A function reached only through a dynamic import, which no import graph sees."""
+    repo.write(".gitignore", ".impacta/\n__pycache__/\n")
+    repo.write(
+        "pyproject.toml",
+        '[project]\nname = "pkg"\nversion = "0"\n[tool.pytest.ini_options]\npythonpath = ["."]\n',
+    )
+    repo.write("pkg/__init__.py", "")
+    repo.write("pkg/plugins.py", "def value():\n    return 1\n")
+    repo.write(
+        "tests/test_dyn.py",
+        "import importlib\n\n\ndef test_dynamic():\n"
+        '    assert importlib.import_module("pkg." + "plugins").value() == 1\n',
+    )
+    repo.commit("dynamic import")
+    return repo
+
+
+def test_pull_request_without_a_map_runs_everything(git_repo: GitRepo) -> None:
+    repo = _dynamic_import_repo(git_repo)
+    repo.write("pkg/plugins.py", "def value():\n    return 2\n")
+    repo.commit("break the plugin")
+    result = run_ci(load_config(repo.root), "HEAD~1", mode="selected", env={})
+    assert result.mode == "full"
+    assert result.report is not None and result.report.failed == 1
+    assert result.exit_code == 1
+    assert result.outputs()["misses"] == ""  # nothing was there to check
+
+
+def test_pull_request_with_a_damaged_map_runs_everything(git_repo: GitRepo) -> None:
+    repo = sample_repo_with_map(git_repo)
+    (repo.root / ".impacta" / "map.sqlite").write_bytes(b"not a database" * 100)
+    for leftover in (repo.root / ".impacta").glob("map.sqlite-*"):
+        leftover.unlink()
+    edit_line(repo.root / "src/shop/discounts.py", 9, "    return 1")
+    result = run_ci(load_config(repo.root), "HEAD", mode="selected", env={})
+    assert result.mode == "full"
+    assert result.exit_code == 1

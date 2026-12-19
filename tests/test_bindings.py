@@ -89,11 +89,18 @@ def test_an_import_counts_only_for_what_it_binds_differently() -> None:
     assert compare(old, moved).names == {"x"}
 
 
-def test_docstrings_and_function_bodies_bind_nothing() -> None:
-    changed = lines_of('"""How many') | lines_of('"""Module') | lines_of("return x + 1")
+def test_attribute_docstrings_and_function_bodies_bind_nothing() -> None:
+    changed = lines_of('"""How many') | lines_of("return x + 1")
     bindings = changed_bindings(SOURCE, changed)
     assert bindings.names == set()
     assert bindings.headers == []
+
+
+def test_a_docstring_that_reaches_here_binds_its_owner() -> None:
+    # Only docstrings something may read get here (see docstring_lines).
+    assert changed_bindings(SOURCE, lines_of('"""Module')).names == {"__doc__"}
+    source = 'def gross():\n    """gross"""\n    return 1\n'
+    assert changed_bindings(source, {2}).names == {"gross"}
 
 
 def test_a_changed_header_lists_the_function_for_its_callers() -> None:
@@ -223,7 +230,8 @@ def test_statements_unchanged_on_the_other_side_do_not_count() -> None:
 
 def test_a_signature_change_is_for_the_callers_not_a_rebinding() -> None:
     # pytest's xfail gained a parameter in a class whose docstring changed too:
-    # the class and the instance built from it are not rebound by that.
+    # the class and the instance built from it are not rebound by that. (A
+    # docstring nothing reads never gets here: see docstring_lines.)
     before = (
         "class _XFail:\n    '''Mark a test.'''\n\n"
         "    def __call__(self, reason=''):\n        raise Exception(reason)\n\n\n"
@@ -233,8 +241,8 @@ def test_a_signature_change_is_for_the_callers_not_a_rebinding() -> None:
         "Mark a test.", "Mark a test.\n\n    pytrace: show a traceback."
     )
     old = compare(
-        changed_bindings(before, {2, 4}, other=after),
-        changed_bindings(after, {2, 3, 4, 5, 6}, other=before),
+        changed_bindings(before, {4}, other=after),
+        changed_bindings(after, {5, 6}, other=before),
     )
     assert old.names == set()
     assert old.attributes == set()

@@ -65,6 +65,18 @@ class FileState:
 Manifest = dict[str, FileState]
 
 
+def stamp(stat: os.stat_result) -> int:
+    """When a file last changed, in a form no edit can put back.
+
+    The modification time can be set to anything (``touch -d``, ``os.utime``),
+    so an edit that keeps the size and restores it would look like no edit.
+    The status-change time cannot be set: every write, and every change of the
+    modification time, moves it to now. Windows has no such time (its
+    ``st_ctime`` is the creation time), so there the modification time is used.
+    """
+    return stat.st_mtime_ns if os.name == "nt" else stat.st_ctime_ns
+
+
 def content_sha(data: bytes) -> str:
     return hashlib.sha256(data).hexdigest()
 
@@ -78,8 +90,8 @@ def scan(
 ) -> Manifest:
     """Hash every project file under ``root``.
 
-    A file whose size and modification time match ``previous`` keeps its old
-    hash without being read again, the way git's index does. Files git
+    A file whose size and change time (``stamp``) match ``previous`` keeps its
+    old hash without being read again, the way git's index does. Files git
     ignores are left out when ``root`` is a repository; otherwise the usual
     tool and environment directories are. ``skip`` names more directories
     (relative to ``root``) to leave out, such as Impacta's own store.
@@ -91,7 +103,7 @@ def scan(
     manifest: Manifest = {}
     for relative, stat in _stat_files(root, skipped, outside):
         old = previous.get(relative)
-        if old is not None and old.size == stat.st_size and old.mtime_ns == stat.st_mtime_ns:
+        if old is not None and old.size == stat.st_size and old.mtime_ns == stamp(stat):
             manifest[relative] = old
             continue
         try:
@@ -99,7 +111,7 @@ def scan(
                 data = handle.read()
         except OSError:
             continue
-        manifest[relative] = FileState(content_sha(data), stat.st_size, stat.st_mtime_ns)
+        manifest[relative] = FileState(content_sha(data), stat.st_size, stamp(stat))
     return manifest
 
 
@@ -166,7 +178,7 @@ def stat_all(
     """Size and modification time of every project file: a cheap way to notice edits."""
     skipped = {s.strip("/") for s in skip}
     return {
-        relative: (stat.st_size, stat.st_mtime_ns)
+        relative: (stat.st_size, stamp(stat))
         for relative, stat in _stat_files(root, skipped, outside)
     }
 

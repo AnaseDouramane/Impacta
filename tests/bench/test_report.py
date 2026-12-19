@@ -1,6 +1,8 @@
 from pathlib import Path
 from typing import Any
 
+import pytest
+
 from impacta_bench.report import (
     group_table,
     render_markdown,
@@ -66,6 +68,7 @@ def test_markdown_mentions_every_repo() -> None:
 
 
 def test_write_report_draws_charts(tmp_path: Path) -> None:
+    pytest.importorskip("matplotlib")
     path = write_report(SUMMARY, tmp_path)
     assert path.read_text().startswith("# Impacta benchmark results")
     assert (tmp_path / "tradeoff.png").stat().st_size > 1000

@@ -18,6 +18,7 @@ from __future__ import annotations
 import contextlib
 import io
 import json
+import os
 import re
 import subprocess
 import sys
@@ -36,7 +37,8 @@ paths += [p for p in sys.path if p and os.path.isdir(p)
 key = []
 for p in dict.fromkeys(paths):
     try:
-        key.append([p, os.stat(p).st_mtime_ns])
+        st = os.stat(p)
+        key.append([p, st.st_mtime_ns if os.name == "nt" else st.st_ctime_ns])
     except OSError:
         pass
 packages = {}
@@ -130,6 +132,16 @@ def probe(executable: str | None = None, project: str | None = None) -> Environm
     )
 
 
+def _same_path(a: str, b: str) -> bool:
+    """Whether two paths name the same interpreter file, in the same environment."""
+    if a == b:
+        return True
+    try:
+        return Path(a).samefile(b) and _environment_of(a) == _environment_of(b)
+    except OSError:
+        return False
+
+
 def _same_interpreter(executable: str) -> bool:
     """Whether ``executable`` is this interpreter, with these packages.
 
@@ -158,7 +170,8 @@ def key_unchanged(recorded: Environment) -> bool:
     """Whether the interpreter and its package directories look untouched."""
     for path, mtime in recorded.key:
         try:
-            if Path(path).stat().st_mtime_ns != mtime:
+            st = Path(path).stat()
+            if (st.st_mtime_ns if os.name == "nt" else st.st_ctime_ns) != mtime:
                 return False
         except OSError:
             return False
@@ -171,22 +184,32 @@ def changes_since(recorded: Environment, project: str | None = None) -> list[str
 
 
 def check(
-    recorded: Environment, project: str | None = None
+    recorded: Environment, project: str | None = None, executable: str | None = None
 ) -> tuple[list[str], Environment | None]:
     """The differences, as ``changes_since``, and a fresher record when there are none.
+
+    ``executable`` is the interpreter that will run the tests (the recorded one
+    when None). When it is another one, another virtual environment or another
+    Python, its own environment is read and compared with the record.
 
     The second is the recorded environment with the key read just now, when
     the key changed but nothing it stands for did (a file written next to the
     packages): kept in place of the old one, it spares the next selections
     reading every package again.
     """
-    if key_unchanged(recorded):
+    target = executable or recorded.executable
+    moved = not _same_path(target, recorded.executable)
+    if not moved and key_unchanged(recorded):
         return [], None
     try:
-        now = probe(recorded.executable, project)
+        now = probe(target, project)
     except ProbeError as exc:
         return [f"cannot read the test environment ({exc})"], None
     differences = describe_differences(recorded, now)
+    if moved:
+        # Another interpreter runs the tests now: what it has is what counts,
+        # and the record stays the one the map was made with.
+        return differences, None
     if differences or not now.key:
         return differences, None
     return [], replace(recorded, key=now.key)

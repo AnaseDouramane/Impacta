@@ -68,7 +68,7 @@ def test_selection_runs_everything_when_the_environment_changed(
     with CoverageMap.open(config) as store:
         store.set_environment(Environment("python", "CPython 3.13", {}, [("/x", 1)]))
     monkeypatch.setattr(
-        engine, "check_environment", lambda recorded, project: (["six 1 -> 2"], None)
+        engine, "check_environment", lambda recorded, project, runner=None: (["six 1 -> 2"], None)
     )
     selection = engine.select(config)
     assert selection.full_suite_reasons == ["the test environment changed: six 1 -> 2"]
@@ -85,7 +85,7 @@ def test_the_check_can_be_turned_off(git_repo: GitRepo, monkeypatch: pytest.Monk
     with CoverageMap.open(config) as store:
         store.set_environment(Environment("python", "CPython 3.13", {}, [("/x", 1)]))
     monkeypatch.setattr(
-        engine, "check_environment", lambda recorded, project: (["six 1 -> 2"], None)
+        engine, "check_environment", lambda recorded, project, runner=None: (["six 1 -> 2"], None)
     )
     assert not any("environment" in r for r in engine.select(config).full_suite_reasons)
 
@@ -124,3 +124,19 @@ def test_a_key_that_moved_with_the_same_packages_is_kept_fresh(tmp_path: Path) -
     assert differences == []
     assert fresher is not None and fresher.key == now.key and fresher.packages == now.packages
     assert check(fresher) == ([], None)  # the next selection reads nothing
+
+
+def test_another_interpreter_running_the_tests_is_compared(tmp_path: Path) -> None:
+    from dataclasses import replace
+
+    from impacta.environment import check
+
+    here = probe(sys.executable)
+    # The map was made with another Python, whose environment is still in place.
+    recorded = replace(here, executable=str(tmp_path / "other" / "python"), python="CPython 3.0.0")
+    differences, fresher = check(recorded, executable=sys.executable)
+    assert any(line.startswith("Python changed") for line in differences)
+    assert fresher is None
+    # The same environment through another path to it: nothing to say.
+    same = replace(here, executable=str(tmp_path / "elsewhere" / "python"))
+    assert check(same, executable=sys.executable) == ([], None)

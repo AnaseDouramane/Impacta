@@ -127,10 +127,13 @@ def select(
     llm: LLMClient | None = None,
     llm_prices: Prices | None = None,
     llm_note: str | None = None,
+    runner: str | None = None,
 ) -> EngineSelection:
     """Select the tests affected by changes, and say why each one was chosen.
 
     See ``_select``; the project's folders are walked once for the whole selection.
+    ``runner`` is the interpreter that will run the tests; when None, the one
+    the map was recorded with is assumed.
     """
     with walks_kept():
         return _select(
@@ -141,6 +144,7 @@ def select(
             llm=llm,
             llm_prices=llm_prices,
             llm_note=llm_note,
+            runner=runner,
         )
 
 
@@ -153,6 +157,7 @@ def _select(
     llm: LLMClient | None = None,
     llm_prices: Prices | None = None,
     llm_note: str | None = None,
+    runner: str | None = None,
 ) -> EngineSelection:
     """Select the tests affected by changes, and say why each one was chosen.
 
@@ -215,12 +220,17 @@ def _select(
             for nodeid, reasons in traced.items():
                 for reason in reasons:
                     coverage.add(nodeid, reason)
+            for nodeid, reasons in analysis.trace_state_writes(store, line_changes).items():
+                for reason in reasons:
+                    coverage.add(nodeid, reason)
             in_diff = {c.old_path for c in line_changes} | {c.new_path for c in line_changes}
             needs_static = [
                 change
                 for change in changes
                 if change.path in coverage.fallback_files
                 or change.path not in in_diff
+                # A move leaves the old path empty: whoever loaded it by that path fails.
+                or change.status == "renamed"
                 # A changed test file can hold new tests, which no map knows.
                 or language.is_test_file(PurePosixPath(change.path))
             ]
@@ -241,7 +251,7 @@ def _select(
             for found in (static, coverage):
                 _drop_uncollected_test_files(found, store, analysis, since_map, read_before)
             _merge(selection, static, coverage=coverage)
-            _check_environment(selection, store, config)
+            _check_environment(selection, store, config, runner)
         selection.changed_files = sorted({change.path for change in changes})
         selection.non_code_changes = runtime_changes(
             [path for path in selection.unmapped_files if not language.is_rule_file(path)],
@@ -250,6 +260,8 @@ def _select(
         _trace_references(
             selection, analysis, {c.path for c in changes if c.status in ("added", "renamed")}
         )
+        if store is not None:
+            _trace_touches(selection, store, changes)
         read_base = read_before if store is None or base is None else _git_reader(root, base)
         # Declared dependencies count once installed, if each run compares installs.
         installs_checked = (
@@ -460,14 +472,16 @@ def _narrow_to_base(
     return sorted(files.values(), key=lambda c: c.path), line_changes
 
 
-def _check_environment(selection: EngineSelection, store: CoverageMap, config: Config) -> None:
+def _check_environment(
+    selection: EngineSelection, store: CoverageMap, config: Config, runner: str | None
+) -> None:
     """Run everything when the interpreter or a package changed since the map was recorded."""
     if not config.check_environment:
         return
     recorded = store.environment()
     if recorded is None:
         return
-    differences, fresher = check_environment(recorded, project_name(config.root))
+    differences, fresher = check_environment(recorded, project_name(config.root), runner)
     if fresher is not None:
         with contextlib.suppress(sqlite3.Error):  # a read-only map: ask again next time
             store.set_environment(fresher)
@@ -553,6 +567,33 @@ def _trace_references(
             )
             for nodeid in static.tests:
                 selected.setdefault(nodeid, []).append(f"uses {module}, which reads {changed}")
+    selection.tests = [
+        SelectedTest(path=nodeid, reasons=tuple(dict.fromkeys(why)))
+        for nodeid, why in sorted(_fold_into_wider(selected).items())
+    ]
+
+
+def _trace_touches(
+    selection: EngineSelection, store: CoverageMap, changes: Sequence[ChangedFile]
+) -> None:
+    """Add the tests seen reading a changed file, or listing a folder that gained or lost one.
+
+    This is what the tests did, recorded while they ran: a path built at run
+    time, a folder walked for cases, a file a fixture loads.
+    """
+    files: set[str] = set()
+    folders: set[str] = set()
+    for change in changes:
+        for path in {change.path, change.old_path or change.path}:
+            files.add(path)
+            if change.status in ("added", "deleted", "renamed"):
+                folders.add(str(PurePosixPath(path).parent))
+    found = store.tests_touching(files, folders)
+    if not found:
+        return
+    selected = {test.path: list(test.reasons) for test in selection.tests}
+    for nodeid, reasons in found.items():
+        selected.setdefault(nodeid, []).extend(reasons)
     selection.tests = [
         SelectedTest(path=nodeid, reasons=tuple(dict.fromkeys(why)))
         for nodeid, why in sorted(_fold_into_wider(selected).items())
@@ -719,11 +760,28 @@ def is_ignored(path: str, patterns: tuple[str, ...]) -> bool:
     return any(fnmatch(path, pattern) for pattern in patterns)
 
 
+def _own_files(config: Config) -> Callable[[str], bool]:
+    try:
+        store = config.store_path.resolve().relative_to(config.root.resolve()).as_posix() + "/"
+    except ValueError:
+        store = None
+
+    def own(path: str) -> bool:
+        return (store is not None and path.startswith(store)) or (
+            path.endswith((".pyc", ".pyo")) and "__pycache__/" in path
+        )
+
+    return own
+
+
 def _drop_ignored(
     changes: list[ChangedFile], config: Config, selection: EngineSelection
 ) -> list[ChangedFile]:
     kept = []
+    own = _own_files(config)
     for change in changes:
+        if own(change.path):
+            continue  # Impacta's own data and Python's bytecode caches never change behaviour
         if is_ignored(change.path, config.ignore):
             if change.path not in selection.ignored_files:
                 selection.ignored_files.append(change.path)

@@ -34,7 +34,7 @@ from impacta.results import TestResult
 
 logger = get_logger("store")
 
-SCHEMA_VERSION = 10
+SCHEMA_VERSION = 11
 MAP_FILENAME = "map.sqlite"
 COMPLETE = "complete"  # meta key: the map was built from the whole suite
 HISTORY_RUNS = 200
@@ -115,6 +115,16 @@ CREATE TABLE IF NOT EXISTS coverage (
     PRIMARY KEY (file_id, lines_id, test_id)
 ) WITHOUT ROWID;
 
+-- Project files a test opened to read ("read") and folders it listed
+-- ("list") while it ran: data files, templates, fixtures on disk. A change
+-- to the file, or a file added to or removed from the folder, selects it.
+CREATE TABLE IF NOT EXISTS touch (
+    path    TEXT NOT NULL,
+    kind    TEXT NOT NULL,
+    test_id INTEGER NOT NULL REFERENCES test (id) ON DELETE CASCADE,
+    PRIMARY KEY (path, kind, test_id)
+) WITHOUT ROWID;
+
 -- Every test run Impacta records, and the outcome of each test in it.
 -- state identifies the exact code that ran: the commit plus any local changes.
 CREATE TABLE IF NOT EXISTS run (
@@ -187,6 +197,7 @@ _TABLES = (
     "result",
     "run",
     "import_time",
+    "touch",
     "coverage",
     "lines",
     "test",
@@ -265,6 +276,16 @@ def _bit_positions(bits: int) -> set[int]:
     return positions
 
 
+def _put_aside(path: Path) -> Path:
+    """Move a damaged map, and its journal files, out of the way; return where it went."""
+    aside = path.with_name(f"{path.name}.damaged")
+    for suffix in ("", "-wal", "-shm"):
+        part = path.with_name(path.name + suffix)
+        if part.exists():
+            part.replace(aside.with_name(aside.name + suffix))
+    return aside
+
+
 class CoverageMap:
     """Read and write the coverage map stored in a SQLite file."""
 
@@ -272,18 +293,36 @@ class CoverageMap:
         self.path = path
         self.outside: tuple[str, ...] = ()  # folders beyond the root it tracks (monorepos)
         path.parent.mkdir(parents=True, exist_ok=True)
+        self.damaged: Path | None = None  # where a damaged map was moved, if it was
         try:
-            self.connection = sqlite3.connect(path)
+            self._connect()
+        except sqlite3.OperationalError as exc:  # cannot open it at all: not a damaged map
+            raise StoreError(f"cannot open {path}: {exc}") from exc
+        except sqlite3.DatabaseError:
+            # A damaged map is put aside, not trusted: the new, empty one makes
+            # the next run test everything and record the map again.
+            self.damaged = _put_aside(path)
+            try:
+                self._connect()
+            except sqlite3.Error as exc:
+                raise StoreError(f"cannot open {path}: {exc}") from exc
         except sqlite3.Error as exc:
             raise StoreError(f"cannot open {path}: {exc}") from exc
-        self.connection.execute("PRAGMA foreign_keys = ON")
-        self.connection.execute("PRAGMA journal_mode = WAL")
-        self.connection.execute("PRAGMA synchronous = NORMAL")
-        register_sqlite_functions(self.connection)
-        self._ensure_schema()
         # Each file's coverage, read once while the map does not change (see _file_coverage).
         self._coverage_cache: dict[str, tuple[dict[int, int], dict[int, list[str]]]] = {}
         self._cache_changes = -1
+
+    def _connect(self) -> None:
+        self.connection = sqlite3.connect(self.path)
+        try:
+            self.connection.execute("PRAGMA foreign_keys = ON")
+            self.connection.execute("PRAGMA journal_mode = WAL")
+            self.connection.execute("PRAGMA synchronous = NORMAL")
+            register_sqlite_functions(self.connection)
+            self._ensure_schema()
+        except sqlite3.Error:
+            self.connection.close()
+            raise
 
     @classmethod
     def open(cls, config: Config) -> CoverageMap:
@@ -344,7 +383,7 @@ class CoverageMap:
         self.set_meta(COMPLETE, "1" if complete else "0")
         results = results or {}
         with self.connection:
-            for table in ("pending", "import_time", "coverage", "lines", "test", "file"):
+            for table in ("pending", "import_time", "touch", "coverage", "lines", "test", "file"):
                 self.connection.execute(f"DELETE FROM {table}")
             self.connection.executemany(
                 "INSERT INTO file (path, sha) VALUES (?, ?)",
@@ -360,6 +399,7 @@ class CoverageMap:
             )
             test_ids = self._ids("test", "nodeid")
             self._insert_coverage(snapshot, test_ids, file_ids)
+            self._insert_touches(results, test_ids)
             self.connection.executemany(
                 "INSERT INTO import_time (file_id, numbits) VALUES (?, ?)",
                 ((file_ids[path], packed(lines)) for path, lines in snapshot.import_time.items()),
@@ -478,6 +518,11 @@ class CoverageMap:
             )
             file_ids = {path: self._file_id(path, root, manifest) for path in snapshot.files}
             self._insert_coverage(snapshot, test_ids, file_ids)
+            self.connection.execute(
+                "DELETE FROM touch WHERE test_id IN (SELECT value FROM json_each(?))",
+                (json.dumps(sorted(test_ids.values())),),
+            )
+            self._insert_touches(results, test_ids)
             self.connection.executemany(
                 "INSERT INTO import_time (file_id, numbits) VALUES (?, ?) "
                 "ON CONFLICT (file_id) DO UPDATE SET numbits = excluded.numbits",
@@ -716,6 +761,38 @@ class CoverageMap:
 
     def set_environment(self, environment: Environment) -> None:
         self.set_meta("environment", json.dumps(environment.to_meta(), sort_keys=True))
+
+    def _insert_touches(
+        self, results: Mapping[str, TestResult], test_ids: Mapping[str, int]
+    ) -> None:
+        self.connection.executemany(
+            "INSERT OR IGNORE INTO touch (path, kind, test_id) VALUES (?, ?, ?)",
+            (
+                (path, kind, test_ids[nodeid])
+                for nodeid, result in results.items()
+                if nodeid in test_ids
+                for kind, paths in (("read", result.reads), ("list", result.lists))
+                for path in paths
+            ),
+        )
+
+    def tests_touching(self, files: Iterable[str], folders: Iterable[str]) -> dict[str, list[str]]:
+        """Tests that read one of ``files``, or listed one of ``folders``, and why."""
+        found: dict[str, list[str]] = {}
+        for kind, paths, why in (
+            ("read", sorted(set(files)), "read {} while running"),
+            ("list", sorted(set(folders)), "listed {} while running, where a file came or went"),
+        ):
+            if not paths:
+                continue
+            rows = self.connection.execute(
+                "SELECT touch.path, test.nodeid FROM touch JOIN test ON test.id = touch.test_id "
+                "WHERE touch.kind = ? AND touch.path IN (SELECT value FROM json_each(?))",
+                (kind, json.dumps(paths)),
+            )
+            for path, nodeid in rows:
+                found.setdefault(str(nodeid), []).append(why.format(path))
+        return found
 
     def _ids(self, table: str, key: str) -> dict[str, int]:
         rows = self.connection.execute(f"SELECT {key}, id FROM {table}")

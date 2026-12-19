@@ -47,9 +47,10 @@ locally, before the code is pushed.
   Every selected test comes with the reason it was selected.
 - **Fast feedback.** Tests that failed last time run first, then new tests, then the
   rest from fastest to slowest. An optional time budget keeps the riskiest tests that fit.
-- **Beyond Python.** A changed data file, template or fixture selects the tests that
-  reach the code naming it. For what nothing names, an optional model layer can only
-  add tests, never remove them. See [docs/llm.md](docs/llm.md).
+- **Beyond Python.** A changed data file, template or fixture selects the tests seen
+  reading it while they ran, however its path was built, and a file added to a folder
+  selects the tests that listed it; code naming the file counts too. For what remains,
+  an optional model layer can only add tests, never remove them. See [docs/llm.md](docs/llm.md).
 
 ## Results
 
@@ -134,6 +135,9 @@ yamllint. The [method](bench/README.md) and the raw results are in [`bench/`](be
 pip install impacta
 pytest --impacta
 ```
+
+Until the next release reaches PyPI, install it from GitHub:
+`pip install "impacta @ git+https://github.com/AnaseDouramane/Impacta"`.
 
 That is all. The first run runs your tests as usual and records which lines each one
 executes. Every run after that runs only the tests that the changes since the
@@ -229,8 +233,9 @@ enabled = false
 - Python with pytest, and Go with `go test` as an unmeasured [preview](docs/go.md).
 - Imports done dynamically (`importlib.import_module`, plugins loaded by name)
   are not traced.
-- Non-Python files are traced when code names them; the rest are reported as
-  untraced unless the optional model layer is enabled.
+- Non-Python files are traced when a test reads them in its own process or code names
+  them; a file only a child process reads is reported as untraced unless the optional
+  model layer is enabled.
 - A test whose outcome depends on another test running first (state left behind)
   cannot be seen in coverage. Impacta points out failures nothing in the change
   explains, and `impacta check-order` finds the pair so they always run together.

@@ -111,6 +111,8 @@ select = [
 # Hot paths that touch every file of a project: plain strings and os calls,
 # since building a Path for each file costs more than the system calls.
 "src/impacta/{baseline,discovery,references}.py" = ["PTH"]
+# The audit hook that notes file reads runs on every file a test opens.
+"src/impacta/coverage_plugin.py" = ["PTH"]
 
 [tool.ruff.format]
 docstring-code-format = true

@@ -142,7 +142,7 @@ def _is_worker() -> bool:
 def _begin(early_config: pytest.Config) -> _Session:
     from impacta import coverage_plugin
     from impacta.config import load_config
-    from impacta.coverage import clear_work_dir
+    from impacta.coverage import session_dir
     from impacta.engine import select
     from impacta.recording import NO_MAP, start_run
 
@@ -158,6 +158,7 @@ def _begin(early_config: pytest.Config) -> _Session:
             project,
             base=getattr(namespace, "impacta_base", None),
             budget_seconds=getattr(namespace, "impacta_budget", None),
+            runner=sys.executable,  # this interpreter runs the tests, whatever recorded the map
         )
     start = start_run(project, selection)
     note = ""
@@ -166,9 +167,7 @@ def _begin(early_config: pytest.Config) -> _Session:
         note = "impacta: no coverage map yet; running the tests once to record it"
     elif selection is not None and selection.needs_full_suite:
         run_all = True
-    work_dir = project.store_path / WORK_DIR
-    work_dir.mkdir(parents=True, exist_ok=True)
-    clear_work_dir(work_dir)
+    work_dir = session_dir(project.store_path / WORK_DIR)
     measuring, why_not = _can_measure(early_config)
     if not measuring:
         note = f"impacta: {why_not}; selecting only, the map is not updated"
