@@ -9,6 +9,7 @@ from pathlib import PurePosixPath
 from typing import Any
 
 from impacta.git import ChangedFile
+from impacta.parsing import parse
 
 # Files that can change how every test behaves: packaging, dependencies,
 # interpreter version and pytest configuration.
@@ -281,7 +282,7 @@ def _setup_shape(source: str, installs_checked: bool) -> str | None:
     import ast
 
     try:
-        tree = ast.parse(source)
+        tree = parse(source)
     except SyntaxError:
         return None
     unseen = _SETUP_METADATA | (_SETUP_DEPENDENCIES if installs_checked else set())

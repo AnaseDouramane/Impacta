@@ -72,7 +72,6 @@ class StaticSelector:
 
     def select(self, context: SelectionContext) -> SelectorResult:
         config = context.config
-        graph = context.graph
         language = context.language
         test_files = language.test_files(config.root, config.test_paths)
         test_file_names = {str(path) for path in test_files}
@@ -84,7 +83,7 @@ class StaticSelector:
                 changed_tests.add(change.path)
                 continue
             module = language.module_for_path(change.path, config)
-            if module is not None and module in graph.modules:
+            if module is not None and module in context.graph.modules:
                 result.changed_modules.add(module)
             elif language.is_test_file(PurePosixPath(change.path)) and change.status == "deleted":
                 continue
@@ -98,14 +97,16 @@ class StaticSelector:
                         f"module {gone_module} was removed; its importers cannot be traced yet"
                     )
 
-        result.affected_modules = graph.affected_by(result.changed_modules)
+        changed = result.changed_modules
+        if changed:  # the import graph is built only when a module changed
+            result.affected_modules = context.graph.affected_by(changed)
         for test_file in test_files:
             path = str(test_file)
             if path in changed_tests:
                 result.add(path, "test file changed")
-            reach = context.analysis.reach_of_test_file(test_file)
-            for module in sorted(reach & result.changed_modules):
-                result.add(path, f"depends on {module}")
+            if changed:
+                for module in sorted(context.analysis.reach_into(test_file, changed)):
+                    result.add(path, f"depends on {module}")
         return result
 
 

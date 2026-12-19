@@ -174,6 +174,26 @@ def test_uses_refuses_side_effects_on_changed_names() -> None:
 def test_a_main_guard_does_not_run_on_import() -> None:
     tree = ast.parse("from m import main\n\nif __name__ == '__main__':\n    main()\n")
     assert uses(tree, Matcher(names={"main"})) == ModuleUse()
+    # Joined to another condition with `and`, as rich/ansi.py does.
+    joined = (
+        "import sys\nfrom m import main\n\nif sys.platform != 'win32' and __name__ == '__main__':\n"
+    )
+    assert uses(ast.parse(joined + "    main()\n"), Matcher(names={"main"})) == ModuleUse()
+    # `or` lets the body run on import.
+    either = joined.replace(" and ", " or ") + "    main()\n"
+    with pytest.raises(Untraceable):
+        uses(ast.parse(either), Matcher(names={"main"}))
+
+
+def test_a_main_guard_runs_its_condition_and_its_else_branch_on_import() -> None:
+    source = (
+        "from m import main, FLAG\n\nif __name__ == '__main__':\n    main()\nelse:\n    main()\n"
+    )
+    with pytest.raises(Untraceable):  # the else branch runs on every import
+        uses(ast.parse(source), Matcher(names={"main"}))
+    condition = "from m import FLAG\n\nif FLAG and __name__ == '__main__':\n    x = 1\n"
+    use = uses(ast.parse(condition), Matcher(names={"FLAG"}))
+    assert use.at_import
 
 
 def test_a_method_call_on_a_module_object_rebinds_it() -> None:
@@ -225,3 +245,18 @@ def test_a_signature_change_is_for_the_callers_not_a_rebinding() -> None:
     assert changed_bindings(renamed, {6}, other=before).attributes == {"invoke"}
     decorated = after.replace("    def __call__", "    @staticmethod\n    def __call__")
     assert changed_bindings(decorated, {6, 7}, other=before).names == {"_XFail"}
+
+
+def test_reads_match_a_plain_walk() -> None:
+    from impacta.bindings import _root_name, reads
+
+    source = "import os\nif a:\n    x = b.c\nelif d:\n    pass\n" + "elif e:\n    f(g.h)\n" * 600
+    tree = ast.parse(source)
+    for node in ast.walk(tree):  # outer statements first, then everything inside
+        names, attributes = set(), {}
+        for child in ast.walk(node):
+            if isinstance(child, ast.Name) and not isinstance(child.ctx, ast.Store):
+                names.add(child.id)
+            elif isinstance(child, ast.Attribute):
+                attributes.setdefault(child.attr, set()).add(_root_name(child))
+        assert reads(node) == (names, {k: frozenset(v) for k, v in attributes.items()})

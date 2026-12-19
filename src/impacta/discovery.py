@@ -2,10 +2,14 @@
 
 from __future__ import annotations
 
+import os
 from collections.abc import Iterable, Iterator
+from contextlib import contextmanager
+from contextvars import ContextVar
 from dataclasses import dataclass
 from fnmatch import fnmatch
 from pathlib import Path, PurePosixPath
+from typing import Any
 
 _SKIPPED_DIRS = {"__pycache__", "node_modules", "site-packages", "build", "dist", "venv"}
 
@@ -53,22 +57,61 @@ def import_roots(root: Path, source_paths: Iterable[str]) -> tuple[str, ...]:
     return tuple(roots)
 
 
+# Walks of the project already made, while ``walks_kept()`` is in effect.
+_kept: ContextVar[dict[Any, Any] | None] = ContextVar("impacta_walks", default=None)
+
+
+@contextmanager
+def walks_kept() -> Iterator[None]:
+    """Walk each folder once until the block ends: one selection sees one set of files."""
+    token = _kept.set({}) if _kept.get() is None else None
+    try:
+        yield
+    finally:
+        if token is not None:
+            _kept.reset(token)
+
+
+def kept(key: Any, compute: Any) -> Any:
+    """``compute()``, or what it gave for ``key`` earlier inside ``walks_kept()``."""
+    memo = _kept.get()
+    if memo is None:
+        return compute()
+    if key not in memo:
+        memo[key] = compute()
+    return memo[key]
+
+
 def discover_modules(root: Path, source_paths: Iterable[str]) -> dict[str, Module]:
     """Map every importable module under the source paths to its file."""
-    modules: dict[str, Module] = {}
     source_paths = tuple(source_paths)
+    found: dict[str, Module] = kept(
+        ("modules", str(root), source_paths), lambda: _discover_modules(root, source_paths)
+    )
+    return dict(found)
+
+
+def _discover_modules(root: Path, source_paths: tuple[str, ...]) -> dict[str, Module]:
+    modules: dict[str, Module] = {}
     for source, import_root in zip(
         source_paths, _import_root_each(root, source_paths), strict=True
     ):
-        source_root = root / source
-        for file in _iter_python_files(source_root):
-            name = module_name(PurePosixPath(file.relative_to(root / import_root).as_posix()))
+        source_root = PurePosixPath(source)
+        below = (
+            source_root.relative_to(import_root).as_posix()
+            if import_root != "."
+            else source_root.as_posix()
+        )
+        for relative in _python_files_below(os.path.join(root, source)):
+            inside = relative if below == "." else f"{below}/{relative}"
+            name = module_name(PurePosixPath(inside))
             if name is None or name in modules:
                 continue
+            path = relative if source_root.as_posix() == "." else f"{source_root}/{relative}"
             modules[name] = Module(
                 name=name,
-                path=PurePosixPath(file.relative_to(root).as_posix()),
-                is_package=file.name == "__init__.py",
+                path=PurePosixPath(path),
+                is_package=relative.rsplit("/", 1)[-1] == "__init__.py",
             )
     return dict(sorted(modules.items()))
 
@@ -112,10 +155,14 @@ def is_test_file(path: PurePosixPath | Path) -> bool:
     By default ``test_*.py`` and ``*_test.py``. As pytest matches: a pattern
     without a slash against the name, one with a slash against the end of the path.
     """
-    name = path.name
+    return _is_test_path(PurePosixPath(path).as_posix())
+
+
+def _is_test_path(posix: str) -> bool:
+    name = posix.rsplit("/", 1)[-1]
     if not name.endswith(".py"):
         return False
-    whole = "/" + PurePosixPath(path).as_posix().lstrip("/")
+    whole = "/" + posix.lstrip("/")
     for pattern in _test_file_patterns:
         if "/" in pattern:
             if fnmatch(whole, "*/" + pattern.lstrip("/")):
@@ -127,28 +174,62 @@ def is_test_file(path: PurePosixPath | Path) -> bool:
 
 def discover_test_files(root: Path, test_paths: Iterable[str]) -> list[PurePosixPath]:
     """List test files under the test paths, relative to the project root."""
-    found: set[PurePosixPath] = set()
+    test_paths = tuple(test_paths)
+    found: list[PurePosixPath] = kept(
+        ("tests", str(root), test_paths, _test_file_patterns),
+        lambda: _discover_test_files(root, test_paths),
+    )
+    return list(found)
+
+
+def _discover_test_files(root: Path, test_paths: tuple[str, ...]) -> list[PurePosixPath]:
+    found: set[str] = set()
+    absolute = Path(root).absolute().as_posix().rstrip("/")
     for test_path in test_paths:
-        target = root / test_path
-        if target.is_file():
-            candidates: Iterable[Path] = [target]
+        target = os.path.join(root, test_path)
+        base = PurePosixPath(test_path).as_posix()
+        if os.path.isfile(target):
+            candidates = [base]
         else:
-            candidates = _iter_python_files(target)
-        for file in candidates:
-            if is_test_file(file):
-                found.add(PurePosixPath(file.relative_to(root).as_posix()))
-    return sorted(found)
+            candidates = [
+                relative if base == "." else f"{base}/{relative}"
+                for relative in _python_files_below(target)
+            ]
+        for relative in candidates:
+            # pytest matches the whole path: patterns with a slash can reach above the root.
+            if _is_test_path(f"{absolute}/{relative}"):
+                found.add(relative)
+    return sorted(PurePosixPath(relative) for relative in found)
 
 
-def _iter_python_files(directory: Path) -> Iterator[Path]:
-    if not directory.is_dir():
-        return
-    for entry in sorted(directory.iterdir()):
-        if entry.is_dir():
-            if entry.name.startswith(".") or entry.name in _SKIPPED_DIRS:
-                continue
-            if (entry / "pyvenv.cfg").is_file() or entry.name.endswith(".egg-info"):
-                continue  # a virtual environment inside the project
-            yield from _iter_python_files(entry)
-        elif entry.suffix == ".py":
-            yield entry
+def _python_files_below(directory: str) -> list[str]:
+    """The ``.py`` files below ``directory``, relative to it, in name order.
+
+    Hidden folders, build and environment folders and virtual environments
+    are left out.
+    """
+    found: list[str] = []
+
+    def walk(folder: str, prefix: str) -> None:
+        try:
+            with os.scandir(folder) as listing:
+                entries = sorted(listing, key=lambda entry: os.path.normcase(entry.name))
+        except OSError:
+            return
+        for entry in entries:
+            name = entry.name
+            try:
+                is_dir = entry.is_dir()
+            except OSError:
+                is_dir = False
+            if is_dir:
+                if name.startswith(".") or name in _SKIPPED_DIRS or name.endswith(".egg-info"):
+                    continue
+                if os.path.isfile(os.path.join(entry.path, "pyvenv.cfg")):
+                    continue  # a virtual environment inside the project
+                walk(entry.path, f"{prefix}{name}/")
+            elif os.path.splitext(name)[1] == ".py":
+                found.append(prefix + name)
+
+    walk(directory, "")
+    return found

@@ -3,25 +3,43 @@
 from __future__ import annotations
 
 import ast
+import os
 import re
 from collections.abc import Iterable
 from fnmatch import fnmatch
 from pathlib import Path, PurePosixPath
+
+from impacta.discovery import kept
+from impacta.parsing import parse
 
 _SKIPPED = {"__pycache__", "node_modules", ".git", ".venv", "venv"}
 
 
 def python_files(root: Path, directories: Iterable[str]) -> list[PurePosixPath]:
     """Every ``.py`` file under ``directories``, relative to ``root``."""
-    found: set[PurePosixPath] = set()
+    directories = tuple(directories)
+    found: list[PurePosixPath] = kept(
+        ("python", str(root), directories), lambda: _python_files(root, directories)
+    )
+    return list(found)
+
+
+def _python_files(root: Path, directories: tuple[str, ...]) -> list[PurePosixPath]:
+    found: set[str] = set()
     for directory in directories:
-        base = root / directory
-        if not base.is_dir():
+        base = PurePosixPath(directory)
+        if _SKIPPED & set(base.parts):
             continue
-        for file in base.rglob("*.py"):
-            if not _SKIPPED & set(file.relative_to(root).parts):
-                found.add(PurePosixPath(file.relative_to(root).as_posix()))
-    return sorted(found)
+        top = os.path.join(root, directory)
+        if not os.path.isdir(top):
+            continue
+        prefix = "" if base.as_posix() == "." else f"{base.as_posix()}/"
+        for folder, subfolders, files in os.walk(top):
+            subfolders[:] = [name for name in subfolders if name not in _SKIPPED]
+            inside = os.path.relpath(folder, top).replace(os.sep, "/")
+            at = prefix if inside == "." else f"{prefix}{inside}/"
+            found.update(at + name for name in files if name.endswith(".py"))
+    return sorted(PurePosixPath(path) for path in found)
 
 
 def find_references(
@@ -42,13 +60,17 @@ def find_references(
     roots = [PurePosixPath(t) for t in test_paths if t not in ("", ".")]
     changed = list(changed)
     texts: dict[PurePosixPath, str] = {}
-    for candidate in candidates:
-        try:
-            texts[candidate] = (root / candidate).read_text(encoding="utf-8")
-        except (OSError, UnicodeDecodeError):
-            continue
+    unread = list(candidates)
 
     def mentioning(path: str, names: list[str]) -> list[str]:
+        if unread:  # read once, and only when some name is looked for
+            for candidate in unread:
+                try:
+                    with open(os.path.join(root, candidate), encoding="utf-8") as handle:
+                        texts[candidate] = handle.read()
+                except (OSError, UnicodeDecodeError):
+                    continue
+            unread.clear()
         return [
             str(candidate)
             for candidate, text in texts.items()
@@ -98,7 +120,7 @@ def _names_folder_of(candidate: Path, text: str, file: PurePosixPath) -> bool:
     if not candidate.name.endswith(".py"):
         return True
     try:
-        tree = ast.parse(text)
+        tree = parse(text)
     except (SyntaxError, ValueError):
         return True
     parts = file.parts
@@ -194,8 +216,10 @@ def _paths(tree: ast.AST) -> list[list[str | None]]:
 
 def mentions(text: str, name: str) -> bool:
     """Whether ``text`` names ``name`` itself: ``rates.json`` is not in ``tax_rates.json``."""
+    if name not in text:
+        return False  # most files: no need for the slower search below
     if not name[:1].isalnum():
-        return name in text  # quoted or a path piece: delimited already
+        return True  # quoted or a path piece: delimited already
     return re.search(rf"(?<![\w.-]){re.escape(name)}", text) is not None
 
 

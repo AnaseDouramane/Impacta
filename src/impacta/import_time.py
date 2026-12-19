@@ -24,7 +24,7 @@ keeps the import graph's answer.
 from __future__ import annotations
 
 import ast
-from collections.abc import Callable
+from collections.abc import Callable, Iterable
 from dataclasses import dataclass, field
 from pathlib import PurePosixPath
 from typing import cast
@@ -44,6 +44,7 @@ from impacta.bindings import (
 from impacta.discovery import is_test_file
 from impacta.graph import DependencyGraph
 from impacta.imports import ImportStatement, absolute_module
+from impacta.parsing import parse
 from impacta.rules import is_in_scope
 from impacta.store import CoverageMap
 from impacta.test_changes import is_test_class
@@ -71,6 +72,24 @@ class _State:
 
     names: dict[str, set[str]] = field(default_factory=dict)
     attributes: set[str] = field(default_factory=set)
+    # The rebound names of every module under each top-level package (`import pkg`).
+    _tops: dict[str, set[str]] = field(default_factory=dict, repr=False)
+
+    def __post_init__(self) -> None:
+        for module, names in self.names.items():
+            self._tops.setdefault(module.split(".")[0], set()).update(names)
+
+    def add(self, module: str, names: Iterable[str]) -> None:
+        """Count ``names`` as rebound in ``module``."""
+        own = self.names.setdefault(module, set())
+        new = set(names) - own
+        if new:
+            own |= new
+            self._tops.setdefault(module.split(".")[0], set()).update(new)
+
+    def under(self, top: str) -> set[str]:
+        """Names rebound in ``top`` or any module inside it."""
+        return self._tops.get(top, set())
 
     def size(self) -> int:
         return sum(len(n) for n in self.names.values()) + len(self.attributes)
@@ -86,6 +105,10 @@ class ImportTimeTracer:
     read_current: SourceReader  # a file's content in the working tree
     test_files: list[PurePosixPath]  # every Python file under the test paths
     _trees: dict[tuple[str, bool], ast.Module | None] = field(default_factory=dict)
+    # uses() of a file with a matcher, worked out once: every changed file and
+    # every round of following names asks again, mostly with the same matcher.
+    _uses: dict[tuple[object, ...], ModuleUse | Untraceable] = field(default_factory=dict)
+    _dotted: dict[PurePosixPath, str] = field(default_factory=dict)
 
     def trace(
         self,
@@ -155,11 +178,10 @@ class ImportTimeTracer:
                     use = ModuleUse()  # it names none of them anywhere
                 else:
                     try:
-                        use = uses(tree, matcher)
+                        use = self._uses_of(("module", name), tree, matcher)
                     except Untraceable as exc:
                         raise Untraceable(f"{self.graph.modules[name].path}: {exc}") from exc
-                own = state.names.setdefault(name, set())
-                own |= use.names | imported  # re-exported names belong to this module too
+                state.add(name, use.names | imported)  # re-exported names belong here too
                 state.attributes |= use.attributes
             if state.size() == before:
                 break
@@ -173,11 +195,34 @@ class ImportTimeTracer:
             if not matcher.may_match(tree):
                 continue
             path = str(self.graph.modules[name].path)
-            for reader in uses(tree, matcher).readers:
+            for reader in self._uses_of(("module", name), tree, matcher).readers:
                 # Only a test that ran a line reading the binding saw its new value.
                 for nodeid in self.store.tests_covering(path, set(reader.reads or reader.body)):
                     traced.add(nodeid, f"runs {reader.name}(), which uses {shown}")
         self._test_files(module, state, shown, traced)
+
+    def _uses_of(
+        self, key: object, tree: ast.Module, matcher: Matcher, *, strict: bool = True
+    ) -> ModuleUse:
+        """``uses(tree, matcher)``, worked out once per file and matcher (callers only read it)."""
+        memo = (
+            key,
+            strict,
+            frozenset(matcher.names),
+            frozenset(matcher.attributes),
+            frozenset(matcher.module_attributes),
+            frozenset(matcher.modules),
+        )
+        known = self._uses.get(memo)
+        if known is None:
+            try:
+                known = uses(tree, matcher, strict=strict)
+            except Untraceable as exc:
+                known = exc
+            self._uses[memo] = known
+        if isinstance(known, Untraceable):
+            raise known
+        return known
 
     def _visible(self, tree: ast.Module, module: str, state: _State) -> tuple[Matcher, set[str]]:
         """How code in ``module`` can read rebound bindings, and the names it imports."""
@@ -206,12 +251,7 @@ class ImportTimeTracer:
                     local = alias
                 else:
                     local = name.split(".")[0]
-                    rebound = {
-                        n
-                        for m, names in state.names.items()
-                        if m == local or m.startswith(f"{local}.")
-                        for n in names
-                    }
+                    rebound = state.under(local)
                 if rebound:
                     matcher.modules.add(local)
                     matcher.module_attributes |= rebound
@@ -226,7 +266,9 @@ class ImportTimeTracer:
         their own helper functions. A fixture that reads one is followed by its
         name to the tests and fixtures that request it.
         """
-        files = {f: ".".join(f.with_suffix("").parts) for f in self.test_files}
+        if not self._dotted:
+            self._dotted = {f: ".".join(f.with_suffix("").parts) for f in self.test_files}
+        files = self._dotted
         trees = {f: t for f in files if (t := self._tree(str(f), current=True)) is not None}
         fixtures: set[str] = set()
         autouse: set[PurePosixPath] = set()  # files whose autouse fixture is affected
@@ -236,15 +278,20 @@ class ImportTimeTracer:
                 name = files[file]
                 matcher, imported = self._visible(tree, name, state)
                 own = state.names.setdefault(name, set())
-                own |= imported
+                state.add(name, imported)
                 if not (matcher or fixtures):
                     continue
                 if matcher.may_match(tree):
-                    use = uses(tree, matcher, strict=False)
-                    own |= use.names
-                    for reader in use.readers:
-                        if reader.owner is None and not reader.name.startswith("test"):
-                            own.add(reader.name)  # a helper function of the file
+                    use = self._uses_of(("file", file), tree, matcher, strict=False)
+                    state.add(name, use.names)
+                    state.add(
+                        name,  # helper functions of the file
+                        (
+                            reader.name
+                            for reader in use.readers
+                            if reader.owner is None and not reader.name.startswith("test")
+                        ),
+                    )
                 for function, is_autouse in _fixtures(tree):
                     requested = set(_parameters(function)) & fixtures
                     if requested or function.name in own or matcher.matches(function):
@@ -284,7 +331,7 @@ class ImportTimeTracer:
         if key not in self._trees:
             source = (self.read_current if current else self.read_source)(path)
             try:
-                self._trees[key] = ast.parse(source) if source is not None else None
+                self._trees[key] = parse(source) if source is not None else None
             except SyntaxError:
                 self._trees[key] = None
         return self._trees[key]
@@ -297,7 +344,7 @@ def _called_at_import(source: str, lines: set[int]) -> tuple[set[str], set[str]]
     called then. Functions as names, methods as attributes.
     """
     try:
-        tree = ast.parse(source)
+        tree = parse(source)
     except SyntaxError:
         return set(), set()
 
@@ -406,11 +453,15 @@ def _imports(tree: ast.Module, module: str, is_package: bool) -> _Imports:
     ``(None, ((name, alias or ""), ...))`` for ``import name as alias``. An
     import whose module cannot be placed is left out.
     """
-    cached = getattr(tree, "_impacta_imports", None)
-    if cached is not None and cached[0] == (module, is_package):
-        return cast(_Imports, cached[1])
+    kept: dict[tuple[str, bool], _Imports] | None = getattr(tree, "_impacta_imports", None)
+    if kept is None:
+        kept = {}
+        tree._impacta_imports = kept  # type: ignore[attr-defined]
+    cached = kept.get((module, is_package))
+    if cached is not None:
+        return cached
     found: _Imports = []
-    for node in ast.walk(tree):
+    for node in _statements(tree):
         if isinstance(node, ast.ImportFrom):
             statement = ImportStatement(
                 module=node.module or "",
@@ -422,7 +473,19 @@ def _imports(tree: ast.Module, module: str, is_package: bool) -> _Imports:
                 found.append((base, tuple((a.name, a.asname or a.name) for a in node.names)))
         elif isinstance(node, ast.Import):
             found.append((None, tuple((a.name, a.asname or "") for a in node.names)))
-    tree._impacta_imports = ((module, is_package), found)  # type: ignore[attr-defined]
+    kept[(module, is_package)] = found
+    return found
+
+
+def _statements(tree: ast.AST) -> list[ast.AST]:
+    """Every statement in ``tree``, nested ones included, without walking expressions."""
+    found: list[ast.AST] = []
+    pending: list[ast.AST] = [tree]
+    while pending:
+        for child in ast.iter_child_nodes(pending.pop()):
+            if isinstance(child, ast.stmt | ast.excepthandler | ast.match_case):
+                found.append(child)
+                pending.append(child)
     return found
 
 
@@ -432,7 +495,7 @@ def _fixtures(tree: ast.Module) -> list[tuple[ast.FunctionDef | ast.AsyncFunctio
     if cached is not None:
         return cast(list[tuple[ast.FunctionDef | ast.AsyncFunctionDef, bool]], cached)
     found = []
-    for node in ast.walk(tree):
+    for node in _statements(tree):  # a fixture is a def: no need to walk expressions
         if not isinstance(node, ast.FunctionDef | ast.AsyncFunctionDef):
             continue
         for decorator in node.decorator_list:
@@ -473,8 +536,8 @@ def changed_tests_by_name(
     effect, an autouse fixture), and the whole file has to run.
     """
     try:
-        new_tree = ast.parse(new[0])
-        old_tree = ast.parse(old[0])
+        new_tree = parse(new[0])
+        old_tree = parse(old[0])
         bindings = compare(
             changed_bindings(*old, other=new[0]), changed_bindings(*new, other=old[0])
         )
@@ -578,7 +641,7 @@ def helper_importers(
         if source is None:
             continue
         try:
-            trees[file] = ast.parse(source)
+            trees[file] = parse(source)
         except SyntaxError:
             continue
     helpers = set(changed)
