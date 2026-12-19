@@ -63,6 +63,8 @@ version can change behaviour or configuration.
     module's uses once (median step: rich 76 to about 40 ms, langchain-core
     178 to about 90 ms); once the package directories change with the same
     packages, the new key is kept so the next selections need not read them;
+  - a child process the tests start is measured with sys.monitoring too, on
+    Python 3.12+ (same lines; FastAPI's telemetry tests about 10% faster);
   - a test that forks and then starts another program (pexpect, `pty.spawn`,
     `subprocess` with `preexec_fn`) counts what that program runs, measured on
     its own, instead of every line of the project modules it had loaded, when
