@@ -15,6 +15,7 @@ import difflib
 import hashlib
 import os
 import re
+import stat as _stat
 import subprocess
 import tempfile
 from collections.abc import Callable, Iterable, Iterator, Mapping
@@ -22,6 +23,7 @@ from dataclasses import dataclass
 from pathlib import Path, PurePosixPath
 
 from impacta.git import ChangedFile, FileLineChanges, GitError, run_git
+from impacta.parsing import parse
 
 # Directories that never hold project files worth tracking.
 SKIPPED_DIRS = frozenset(
@@ -86,22 +88,32 @@ def scan(
     previous = previous or {}
     skipped = {s.strip("/") for s in skip}
     manifest: Manifest = {}
-    for relative in _all_files(root, skipped, outside):
-        path = root / relative
-        try:
-            stat = path.stat()
-        except OSError:
-            continue
+    for relative, stat in _stat_files(root, skipped, outside):
         old = previous.get(relative)
         if old is not None and old.size == stat.st_size and old.mtime_ns == stat.st_mtime_ns:
             manifest[relative] = old
             continue
         try:
-            data = path.read_bytes()
+            with open(os.path.join(root, relative), "rb") as handle:
+                data = handle.read()
         except OSError:
             continue
         manifest[relative] = FileState(content_sha(data), stat.st_size, stat.st_mtime_ns)
     return manifest
+
+
+def _stat_files(
+    root: Path, skipped: set[str], outside: Iterable[str]
+) -> Iterator[tuple[str, os.stat_result]]:
+    """Each project file with its ``stat``: one system call a file, no ``Path`` objects."""
+    base = os.path.join(root, "")
+    for relative in _all_files(root, skipped, outside):
+        try:
+            stat = os.stat(base + relative)
+        except OSError:
+            continue
+        if _stat.S_ISREG(stat.st_mode):
+            yield relative, stat
 
 
 def _all_files(root: Path, skipped: set[str], outside: Iterable[str]) -> Iterator[str]:
@@ -127,23 +139,22 @@ def _project_files(root: Path, skipped: set[str]) -> Iterator[str]:
             continue
         if any(name == s or name.startswith(f"{s}/") for s in skipped):
             continue
-        if (root / name).is_file():
-            yield name
+        yield name  # files only: the caller's stat drops folders (submodules) and deleted files
 
 
-def _walk(root: Path, directory: Path, skipped: set[str]) -> Iterator[str]:
+def _walk(root: Path, directory: Path | str, skipped: set[str], prefix: str = "") -> Iterator[str]:
     try:
         entries = sorted(os.scandir(directory), key=lambda e: e.name)
     except OSError:
         return
     for entry in entries:
-        relative = Path(entry.path).relative_to(root).as_posix()
+        relative = prefix + entry.name
         if entry.is_dir(follow_symlinks=False):
             if entry.name in SKIPPED_DIRS or entry.name.endswith(".egg-info"):
                 continue
-            if relative in skipped or (Path(entry.path) / "pyvenv.cfg").is_file():
+            if relative in skipped or os.path.isfile(os.path.join(entry.path, "pyvenv.cfg")):
                 continue
-            yield from _walk(root, Path(entry.path), skipped)
+            yield from _walk(root, entry.path, skipped, relative + "/")
         elif entry.is_file(follow_symlinks=False):
             yield relative
 
@@ -153,14 +164,10 @@ def stat_all(
 ) -> dict[str, tuple[int, int]]:
     """Size and modification time of every project file: a cheap way to notice edits."""
     skipped = {s.strip("/") for s in skip}
-    stats: dict[str, tuple[int, int]] = {}
-    for relative in _all_files(root, skipped, outside):
-        try:
-            stat = (root / relative).stat()
-        except OSError:
-            continue
-        stats[relative] = (stat.st_size, stat.st_mtime_ns)
-    return stats
+    return {
+        relative: (stat.st_size, stat.st_mtime_ns)
+        for relative, stat in _stat_files(root, skipped, outside)
+    }
 
 
 def changed_files(old: Mapping[str, FileState], new: Mapping[str, FileState]) -> list[ChangedFile]:
@@ -357,7 +364,7 @@ class _Blocks:
 
 def _blocks(text: str) -> _Blocks | None:
     try:
-        tree = ast.parse(text)
+        tree = parse(text)
     except (SyntaxError, ValueError):
         return None
     body_start: dict[int, set[int]] = {}

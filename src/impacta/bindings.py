@@ -20,6 +20,8 @@ from contextlib import suppress
 from dataclasses import dataclass, field
 from typing import cast
 
+from impacta.parsing import parse
+
 # Names whose change affects a module in ways that name lookups do not show.
 _OPAQUE_NAMES = {"__getattr__", "__dir__", "__path__", "__builtins__"}
 ALL = "__all__"  # resolved by comparing the lists before and after: see exported_names
@@ -65,8 +67,8 @@ def changed_bindings(source: str, lines: Iterable[int], other: str | None = None
     if not wanted:
         return Bindings()
     try:
-        tree = ast.parse(source)
-        other_tree = ast.parse(other) if other is not None else None
+        tree = parse(source)
+        other_tree = parse(other) if other is not None else None
     except SyntaxError as exc:
         raise Untraceable("the file does not parse") from exc
     functions = {
@@ -121,7 +123,7 @@ class _Scope:
 def exported_names(source: str) -> set[str] | None:
     """The strings in a module's ``__all__``, or None if it is not a plain list of strings."""
     try:
-        tree = ast.parse(source)
+        tree = parse(source)
     except SyntaxError:
         return None
     names: set[str] = set()
@@ -284,41 +286,77 @@ class Matcher:
         )
 
 
-def read_lines(statements: list[ast.stmt], matcher: Matcher) -> set[int]:
+# A read: the line of the statement holding it, then its own first and last line.
+_Span = tuple[int, int, int]
+
+
+@dataclass
+class _ReadIndex:
+    """Every read in some statements, by what is read: built once, asked per matcher."""
+
+    names: dict[str, list[_Span]] = field(default_factory=dict)
+    attributes: dict[str, list[tuple[str | None, _Span]]] = field(default_factory=dict)
+
+
+_READ_INDEX = "_impacta_read_index"
+
+
+def read_lines(
+    statements: list[ast.stmt], matcher: Matcher, *, owner: ast.AST | None = None
+) -> set[int]:
     """Lines where ``statements`` read a changed binding.
 
     For each read, the line of the statement that holds it and the lines of
     the read itself: a multi-line statement reports at least its first line
     as run, and a read inside a header (an ``if`` test) reports its own. The
-    body of a block counts as its own statements.
+    body of a block counts as its own statements. With ``owner`` (the node
+    whose body ``statements`` are), the reads are listed once and kept on it.
     """
+    index = getattr(owner, _READ_INDEX, None) if owner is not None else None
+    if index is None:
+        index = _read_index(statements)
+        if owner is not None:
+            setattr(owner, _READ_INDEX, index)
     lines: set[int] = set()
+
+    def add(span: _Span) -> None:
+        statement, start, end = span
+        lines.add(statement)
+        lines.update(range(start, end + 1))
+
+    for name in matcher.names & index.names.keys():
+        for span in index.names[name]:
+            add(span)
+    for attribute in (matcher.attributes | matcher.module_attributes) & index.attributes.keys():
+        anywhere = attribute in matcher.attributes
+        for root, span in index.attributes[attribute]:
+            if anywhere or root in matcher.modules:
+                add(span)
+    return lines
+
+
+def _read_index(statements: list[ast.stmt]) -> _ReadIndex:
+    index = _ReadIndex()
 
     def visit(node: ast.AST, statement: ast.stmt) -> None:
         for child in ast.iter_child_nodes(node):
             if isinstance(child, ast.stmt):
                 visit(child, child)
                 continue
-            if _reads_changed(child, matcher):
+            if isinstance(child, ast.Name | ast.Attribute):
                 start: int = getattr(child, "lineno", None) or statement.lineno
                 end: int = getattr(child, "end_lineno", None) or start
-                lines.add(statement.lineno)
-                lines.update(range(start, end + 1))
+                span = (statement.lineno, start, end)
+                if isinstance(child, ast.Name):
+                    if not isinstance(child.ctx, ast.Store):
+                        index.names.setdefault(child.id, []).append(span)
+                else:
+                    index.attributes.setdefault(child.attr, []).append((_root_name(child), span))
             visit(child, statement)
 
     for statement in statements:
         visit(statement, statement)
-    return lines
-
-
-def _reads_changed(node: ast.AST, matcher: Matcher) -> bool:
-    if isinstance(node, ast.Name):
-        return node.id in matcher.names and not isinstance(node.ctx, ast.Store)
-    if isinstance(node, ast.Attribute):
-        return node.attr in matcher.attributes or (
-            node.attr in matcher.module_attributes and _root_name(node) in matcher.modules
-        )
-    return False
+    return index
 
 
 _READS = "_impacta_reads"
@@ -328,22 +366,54 @@ def reads(node: ast.AST) -> tuple[frozenset[str], dict[str, frozenset[str | None
     """The names ``node`` reads, and its attributes with the name each is read from.
 
     Worked out once per node and kept on it: the tracer asks again for every
-    changed file and every round of following names.
+    changed file and every round of following names. Nested statements keep
+    theirs as well, so each node is walked once however many enclosing
+    statements are asked about (without recursion: an ``elif`` chain nests deep).
     """
     cached = getattr(node, _READS, None)
     if cached is not None:
         return cast(tuple[frozenset[str], dict[str, frozenset[str | None]]], cached)
-    names: set[str] = set()
-    attributes: dict[str, set[str | None]] = {}
-    for child in ast.walk(node):
-        if isinstance(child, ast.Name):
-            if not isinstance(child.ctx, ast.Store):
-                names.add(child.id)
-        elif isinstance(child, ast.Attribute):
-            attributes.setdefault(child.attr, set()).add(_root_name(child))
-    result = (frozenset(names), {k: frozenset(v) for k, v in attributes.items()})
-    setattr(node, _READS, result)
-    return result
+    # The statements below ``node`` not worked out yet, outermost first.
+    order: list[ast.AST] = []
+    pending: list[ast.AST] = [node]
+    while pending:
+        current = pending.pop()
+        order.append(current)
+        stack = [current]
+        while stack:
+            for child in ast.iter_child_nodes(stack.pop()):
+                if isinstance(child, ast.stmt):
+                    if getattr(child, _READS, None) is None:
+                        pending.append(child)
+                else:
+                    stack.append(child)
+    for current in reversed(order):  # innermost first: its statements are ready
+        names: set[str] = set()
+        attributes: dict[str, set[str | None]] = {}
+        if isinstance(current, ast.Name):  # asked about a single read itself
+            if not isinstance(current.ctx, ast.Store):
+                names.add(current.id)
+        elif isinstance(current, ast.Attribute):
+            attributes.setdefault(current.attr, set()).add(_root_name(current))
+        stack = [current]
+        while stack:
+            for child in ast.iter_child_nodes(stack.pop()):
+                if isinstance(child, ast.stmt):
+                    inner_names, inner_attributes = getattr(child, _READS)
+                    names |= inner_names
+                    for attribute, roots in inner_attributes.items():
+                        attributes.setdefault(attribute, set()).update(roots)
+                    continue
+                if isinstance(child, ast.Name):
+                    if not isinstance(child.ctx, ast.Store):
+                        names.add(child.id)
+                elif isinstance(child, ast.Attribute):
+                    attributes.setdefault(child.attr, set()).add(_root_name(child))
+                stack.append(child)
+        setattr(
+            current, _READS, (frozenset(names), {k: frozenset(v) for k, v in attributes.items()})
+        )
+    return cast(tuple[frozenset[str], dict[str, frozenset[str | None]]], getattr(node, _READS))
 
 
 @dataclass
@@ -400,16 +470,27 @@ def _uses_in_block(
     mutable: Collection[str] = (),
 ) -> None:
     for statement in statements:
-        if isinstance(statement, ast.Import | ast.ImportFrom) or _is_main_guard(statement):
-            continue  # imports are worked out by the caller; `if __name__ == "__main__"` never
-            # runs on import
+        if isinstance(statement, ast.Import | ast.ImportFrom):
+            continue  # imports are worked out by the caller
+        if isinstance(statement, ast.If) and _only_as_script(statement.test):
+            # The body runs only when the module runs as a script, never on
+            # import; the condition and an else branch do run.
+            if any(matcher.matches(part) for part in _header_nodes(statement)):
+                use.at_import = True
+                try:
+                    _rebind(use, bound_names(statement, mutable), owner)
+                except Untraceable:
+                    if strict:
+                        raise
+            _uses_in_block(statement.orelse, matcher, use, owner, strict=strict, mutable=mutable)
+            continue
         if isinstance(statement, ast.FunctionDef | ast.AsyncFunctionDef):
             if any(matcher.matches(part) for part in _header_parts(statement)):
                 use.at_import = True
                 _rebind(use, _function_names(statement, owner), owner)
             body = _body_lines(statement)
             if body and any(matcher.matches(child) for child in statement.body):
-                reads = frozenset(read_lines(statement.body, matcher))
+                reads = frozenset(read_lines(statement.body, matcher, owner=statement))
                 use.readers.append(Reader(statement.name, body, statement, owner, reads))
             continue
         if isinstance(statement, ast.ClassDef):
@@ -721,11 +802,16 @@ def _blank_or_keyword_lines(statement: ast.stmt, inner: list[ast.stmt]) -> set[i
     return lines
 
 
-def _is_main_guard(statement: ast.stmt) -> bool:
-    """``if __name__ == "__main__":``, whose body runs only as a script."""
-    if not isinstance(statement, ast.If) or not isinstance(statement.test, ast.Compare):
+def _only_as_script(test: ast.expr) -> bool:
+    """Whether a condition holds only when the module runs as a script.
+
+    ``__name__ == "__main__"``, alone or joined to others with ``and``
+    (``if sys.platform != "win32" and __name__ == "__main__":``).
+    """
+    if isinstance(test, ast.BoolOp) and isinstance(test.op, ast.And):
+        return any(_only_as_script(value) for value in test.values)
+    if not isinstance(test, ast.Compare):
         return False
-    test = statement.test
     sides = [test.left, *test.comparators]
     return (
         len(sides) == 2

@@ -57,6 +57,12 @@ version can change behaviour or configuration.
     for package metadata, and `noxfile.py` no longer runs the full suite;
   - a changed docstring selects the doctests of its file, not every test that
     imported the module or ran the function;
+  - selection is about twice as fast: each folder walked and each file parsed
+    once per selection, one system call per file, the import graph built only
+    when a module changed, and the import-time tracer working out each
+    module's uses once (median step: rich 76 to about 40 ms, langchain-core
+    178 to about 90 ms); once the package directories change with the same
+    packages, the new key is kept so the next selections need not read them;
   - a test that forks and then starts another program (pexpect, `pty.spawn`,
     `subprocess` with `preexec_fn`) counts what that program runs, measured on
     its own, instead of every line of the project modules it had loaded, when
@@ -109,6 +115,13 @@ version can change behaviour or configuration.
 
 ### Fixed
 
+- The package check read Impacta's own environment, not the tests', when both
+  are virtual environments linked to the same Python: an upgraded package in
+  the project's environment did not run the whole suite.
+- `if sys.platform != "win32" and __name__ == "__main__":` is a main guard too:
+  its body never runs on import (rich's change to `console.py` ran all 977
+  tests, now 442). The `else` branch of a main guard does run on import, and
+  now counts.
 - Found replaying the last commits of 21 projects:
   - a function called by module-level code at import time (humanize's
     translation markers, Jinja's `optimizeconst` decorator): a change to its body

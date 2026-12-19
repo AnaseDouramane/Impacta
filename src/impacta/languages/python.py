@@ -21,6 +21,7 @@ from impacta.graph import DependencyGraph, Parser, resolve_import
 from impacta.import_time import ImportTimeTracer, helper_importers
 from impacta.imports import parse_file
 from impacta.languages import Analysis, ContentPair, Language
+from impacta.parsing import parse
 from impacta.references import python_files
 from impacta.results import CoverageRun
 from impacta.store import CoverageMap, CoverageSnapshot, file_sha
@@ -36,7 +37,7 @@ from impacta.test_changes import (
 def docstring_lines(source: str) -> set[int]:
     """The lines of the module's, its classes' and its functions' docstrings."""
     try:
-        tree = ast.parse(source)
+        tree = parse(source)
     except SyntaxError:
         return set()
     lines: set[int] = set()
@@ -65,7 +66,7 @@ def inert_signature_lines(old: str, new: str, lines: set[int]) -> set[int]:
     import in a child process) are not.
     """
     try:
-        before, after = ast.parse(old), ast.parse(new)
+        before, after = parse(old), parse(new)
     except SyntaxError:
         return set()
     postponed = any(
@@ -146,7 +147,7 @@ def _literal(node: ast.AST) -> bool:
 def function_spans(source: str) -> list[FunctionSpan]:
     """Signature and body lines of every function in ``source``."""
     try:
-        tree = ast.parse(source)
+        tree = parse(source)
     except SyntaxError:
         return []
     spans = []
@@ -198,7 +199,7 @@ class PythonLanguage(Language):
 
     def tests_in_file(self, source: str) -> list[str]:
         try:
-            tree = ast.parse(source)
+            tree = parse(source)
         except SyntaxError:
             return []
         names = []
@@ -279,6 +280,7 @@ class PythonAnalysis(Analysis):
         self._cache = ImportCache(config.store_path / "imports.json") if cache else None
         self.parse: Parser = self._cache.parse if self._cache is not None else parse_file
         self._graph: DependencyGraph | None = None
+        self._reaching: tuple[frozenset[str] | None, set[str]] = (None, set())
 
     @property
     def graph(self) -> DependencyGraph:
@@ -289,11 +291,27 @@ class PythonAnalysis(Analysis):
         return self._graph
 
     def reach_of_test_file(self, test_file: PurePosixPath) -> set[str]:
+        return self.graph.reachable_from(self._imported_by(test_file))
+
+    def reach_into(self, test_file: PurePosixPath, modules: set[str]) -> set[str]:
+        if not modules:
+            return set()
+        key = frozenset(modules)
+        if self._reaching[0] != key:
+            # Modules whose import runs one of these: a test file importing
+            # none of them cannot reach any, and needs no walk of the graph.
+            self._reaching = (key, self.graph.reaching(modules))
+        direct = self._imported_by(test_file)
+        if not direct & self._reaching[1]:
+            return set()
+        return self.graph.reachable_from(direct) & modules
+
+    def _imported_by(self, test_file: PurePosixPath) -> set[str]:
         current = ".".join(test_file.with_suffix("").parts)
         direct: set[str] = set()
         for statement in self.parse(self.config.root / test_file):
             direct |= resolve_import(statement, current, self.graph.modules)
-        return self.graph.reachable_from(direct)
+        return direct
 
     def save(self) -> None:
         if self._cache is not None:
@@ -356,7 +374,7 @@ class PythonAnalysis(Analysis):
 
     def function_body_lines(self, source: str) -> set[int] | None:
         try:
-            tree = ast.parse(source)
+            tree = parse(source)
         except SyntaxError:
             return None
         lines: set[int] = set()

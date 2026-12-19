@@ -1,3 +1,4 @@
+import os
 from pathlib import Path, PurePosixPath
 from typing import Any
 
@@ -133,3 +134,71 @@ def test_selection_follows_imports_in_a_flat_layout(tmp_path: Path) -> None:
     config = Config(root=root, source_paths=("mypkg",), test_paths=("tests",))
     selection = select(config, base="HEAD", use_map=False)
     assert selection.nodeids == ["tests/test_f.py"]
+
+
+def test_folder_walks_match_pathlib(tmp_path: Path) -> None:
+    from impacta.discovery import _discover_test_files, _python_files_below, walks_kept
+    from impacta.references import python_files
+
+    for name in [
+        "src/pkg/__init__.py",
+        "src/pkg/b.py",
+        "src/pkg/a.py",
+        "src/pkg/data.json",
+        "src/pkg/sub/test_x.py",
+        "src/.hidden/h.py",
+        "src/build/gen.py",
+        "src/env/pyvenv.cfg",
+        "src/env/lib/site.py",
+        "src/pkg.egg-info/x.py",
+        "src/__pycache__/c.py",
+        "tests/test_a.py",
+        "tests/b_test.py",
+        "tests/helper.py",
+        "tests/deep/test_deep.py",
+        "tests/.venv/test_no.py",
+        "tests/node_modules/test_no.py",
+    ]:
+        (tmp_path / name).parent.mkdir(parents=True, exist_ok=True)
+        (tmp_path / name).write_text("")
+    if os.name != "nt":  # creating links needs privileges on Windows
+        (tmp_path / "src/link").symlink_to(tmp_path / "src/pkg", target_is_directory=True)
+
+    def reference(directory: Path) -> list[str]:  # the pathlib walk these replace
+        found = []
+        for entry in sorted(directory.iterdir()):
+            if entry.is_dir():
+                if entry.name.startswith(".") or entry.name in {
+                    "__pycache__",
+                    "node_modules",
+                    "site-packages",
+                    "build",
+                    "dist",
+                    "venv",
+                }:
+                    continue
+                if (entry / "pyvenv.cfg").is_file() or entry.name.endswith(".egg-info"):
+                    continue
+                found += [f"{entry.name}/{name}" for name in reference(entry)]
+            elif entry.suffix == ".py":
+                found.append(entry.name)
+        return found
+
+    assert _python_files_below(str(tmp_path / "src")) == reference(tmp_path / "src")
+    assert [str(p) for p in _discover_test_files(tmp_path, ("tests", "src/pkg/sub"))] == [
+        "src/pkg/sub/test_x.py",
+        "tests/b_test.py",
+        "tests/deep/test_deep.py",
+        "tests/test_a.py",
+    ]
+    rglob = sorted(
+        PurePosixPath(p.relative_to(tmp_path).as_posix())
+        for p in (tmp_path / "tests").rglob("*.py")
+        if not {"__pycache__", "node_modules", ".git", ".venv", "venv"} & set(p.parts)
+    )
+    assert python_files(tmp_path, ["tests"]) == rglob
+    with walks_kept():  # walked once: a file added meanwhile shows on the next selection
+        first = discover_test_files(tmp_path, ["tests"])
+        (tmp_path / "tests/test_new.py").write_text("")
+        assert discover_test_files(tmp_path, ["tests"]) == first
+    assert PurePosixPath("tests/test_new.py") in discover_test_files(tmp_path, ["tests"])

@@ -6,6 +6,8 @@ import ast
 from collections.abc import Iterable, Iterator
 from typing import TypeGuard
 
+from impacta.parsing import parse
+
 
 def changed_tests(
     source: str,
@@ -65,7 +67,7 @@ def _whole_classes(source: str, file: str, lines: set[int]) -> tuple[list[str], 
     the tests it inherits, which its body does not list.
     """
     try:
-        tree = ast.parse(source)
+        tree = parse(source)
     except SyntaxError:
         return [], lines
     selected: list[str] = []
@@ -87,7 +89,7 @@ def _whole_classes(source: str, file: str, lines: set[int]) -> tuple[list[str], 
 
 def _test_classes(source: str, file: str) -> set[str]:
     try:
-        tree = ast.parse(source)
+        tree = parse(source)
     except SyntaxError:
         return set()
     return {f"{file}::{node.name}" for node in module_statements(tree.body) if is_test_class(node)}
@@ -111,7 +113,7 @@ def expand_inherited(source: str, file: str, nodeids: Iterable[str]) -> list[str
     """
     nodeids = list(nodeids)
     try:
-        tree = ast.parse(source)
+        tree = parse(source)
     except SyntaxError:
         return nodeids
     owners = _class_owners(tree)
@@ -173,7 +175,7 @@ def _inside_tests(
 ) -> list[str] | None:
     """Tests containing ``lines``; ``None`` if a line is outside them, unless ``partial``."""
     try:
-        tree = ast.parse(source)
+        tree = parse(source)
     except SyntaxError:
         return None
     spans: list[tuple[int, int, str]] = []

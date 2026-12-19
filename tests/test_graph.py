@@ -142,3 +142,27 @@ def test_cycles_terminate(tmp_path: Path) -> None:
     graph = DependencyGraph.build(tmp_path, discover_modules(tmp_path, ["."]))
     assert graph.affected_by(["a"]) == {"a", "b", "c"}
     assert graph.reachable_from(["c"]) == {"a", "b", "c"}
+
+
+def test_reaching_is_reachable_from_turned_around(tmp_path: Path) -> None:
+    # Packages, a module next to a folder of the same name, import cycles.
+    files = {
+        "app/__init__.py": "from app import core\n",
+        "app/core.py": "from app.util import helper\n",
+        "app/util.py": "import lone\n",
+        "app/web/__init__.py": "",
+        "app/web/views.py": "from app import core\n",
+        "lone.py": "import cycle_a\n",
+        "cycle_a.py": "import cycle_b\n",
+        "cycle_b.py": "import cycle_a\n",
+        "plain.py": "x = 1\n",
+        "plain/extra.py": "",
+    }
+    for name, text in files.items():
+        (tmp_path / name).parent.mkdir(parents=True, exist_ok=True)
+        (tmp_path / name).write_text(text)
+    graph = DependencyGraph.build(tmp_path, discover_modules(tmp_path, ["."]))
+    for target in graph.modules:
+        expected = {m for m in graph.modules if target in graph.reachable_from([m])}
+        assert graph.reaching([target]) == expected, target
+    assert graph.reaching(["not.a.module"]) == set()

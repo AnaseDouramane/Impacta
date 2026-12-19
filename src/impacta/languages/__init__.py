@@ -169,6 +169,10 @@ class Analysis(ABC):
     def reach_of_test_file(self, test_file: PurePosixPath) -> set[str]:
         """The project modules that run when the runner loads ``test_file``."""
 
+    def reach_into(self, test_file: PurePosixPath, modules: set[str]) -> set[str]:
+        """Which of ``modules`` run when the runner loads ``test_file``."""
+        return self.reach_of_test_file(test_file) & modules
+
     def save(self) -> None:  # noqa: B027 - nothing to save by default
         """Keep what is worth reusing on the next run (parsed files, say)."""
 

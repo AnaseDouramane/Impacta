@@ -90,6 +90,26 @@ class DependencyGraph:
                 )
         return affected
 
+    def reaching(self, targets: Iterable[str]) -> set[str]:
+        """Every module whose import runs one of ``targets``: ``reachable_from`` turned around.
+
+        A module is in the result exactly when ``reachable_from`` it meets ``targets``.
+        """
+        children: dict[str, set[str]] = defaultdict(set)
+        for name in self.modules:
+            for parent in parent_packages(name, self.modules):
+                children[parent].add(name)
+        pending = deque(module for module in targets if module in self.modules)
+        found: set[str] = set()
+        while pending:
+            module = pending.popleft()
+            if module in found:
+                continue
+            found.add(module)
+            pending.extend(self.dependents.get(module, set()) - found)
+            pending.extend(children.get(module, set()) - found)
+        return found
+
     def reachable_from(self, modules: Iterable[str]) -> set[str]:
         """Every module that runs when ``modules`` are imported, including parent packages."""
         pending = deque(module for module in modules if module in self.modules)

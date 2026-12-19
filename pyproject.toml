@@ -107,6 +107,11 @@ select = [
     "PTH", # prefer pathlib
 ]
 
+[tool.ruff.lint.per-file-ignores]
+# Hot paths that touch every file of a project: plain strings and os calls,
+# since building a Path for each file costs more than the system calls.
+"src/impacta/{baseline,discovery,references}.py" = ["PTH"]
+
 [tool.ruff.format]
 docstring-code-format = true
 
