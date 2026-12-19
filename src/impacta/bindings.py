@@ -64,7 +64,7 @@ def changed_bindings(source: str, lines: Iterable[int], other: str | None = None
     Raises ``Untraceable`` for a change whose effect names cannot describe.
     """
     wanted = set(lines)
-    if not wanted:
+    if not wanted and other is None:
         return Bindings()
     try:
         tree = parse(source)
@@ -80,10 +80,15 @@ def changed_bindings(source: str, lines: Iterable[int], other: str | None = None
     scope = _Scope(_module_locals(tree), functions, known, whole_file=other_tree is not None)
     result = Bindings()
     if scope.whole_file:
+        # Even with no line changed on this side (lines only deleted): the
+        # imports are compared with the other side's, which has them all.
         result.imports = _module_imports(tree.body)
+    if not wanted:
+        return result
     _visit_block(tree.body, wanted, result, scope, owner=None)
     if _docstring_lines(tree) & wanted:
         result.names.add("__doc__")
+        result.attributes.add("__doc__")
     opaque = (result.names | set(result.imports)) & _OPAQUE_NAMES
     if opaque:
         raise Untraceable(f"changes {sorted(opaque)[0]}")
@@ -279,7 +284,8 @@ class Matcher:
             return True
         anything = attributes.get(ANY_ATTRIBUTE)
         if anything is not None and (
-            self.attributes or (self.module_attributes and not self.modules.isdisjoint(anything))
+            self.attributes - _NOT_BY_NAME
+            or (self.module_attributes and not self.modules.isdisjoint(anything))
         ):
             return True
         return any(
@@ -296,7 +302,9 @@ class Matcher:
     ) -> bool:
         """``may_match``, given what the tree reads (``reads(tree)``)."""
         names, attributes = found
-        if ANY_ATTRIBUTE in attributes and (self.attributes or self.module_attributes):
+        if ANY_ATTRIBUTE in attributes and (
+            self.attributes - _NOT_BY_NAME or self.module_attributes
+        ):
             return True
         return not (
             self.names.isdisjoint(names)
@@ -351,9 +359,10 @@ def read_lines(
         for root, span in index.attributes[attribute]:
             if anywhere or root in matcher.modules:
                 add(span)
-    if (matcher.attributes or matcher.module_attributes) and ANY_ATTRIBUTE in index.attributes:
+    wild = matcher.attributes - _NOT_BY_NAME
+    if (wild or matcher.module_attributes) and ANY_ATTRIBUTE in index.attributes:
         for root, span in index.attributes[ANY_ATTRIBUTE]:
-            if matcher.attributes or root in matcher.modules:
+            if wild or root in matcher.modules:
                 add(span)
     return lines
 
@@ -596,14 +605,15 @@ def _visit_block(
                     result.names |= _registries(statement, scope)
                 result.headers.append(statement)
             if _docstring_lines(statement) & wanted:
-                # Its docstring is part of the object the definition binds.
-                _bind(result, _function_names(statement, owner), owner)
+                _docstring_changed(result, statement, _function_names(statement, owner), owner)
             continue  # body lines run when called, not at import
         if isinstance(statement, ast.ClassDef):
             header = set(range(_first_line(statement), statement.body[0].lineno))
-            if (header & wanted and not unchanged) or _docstring_lines(statement) & wanted:
+            if header & wanted and not unchanged:
                 _bind(result, {statement.name}, owner)
                 result.names |= _registries(statement, scope)
+            elif _docstring_lines(statement) & wanted:
+                _docstring_changed(result, statement, {statement.name}, owner)
             _visit_block(statement.body, wanted, result, scope, owner=statement.name)
             continue
         if isinstance(statement, ast.If | ast.Try | ast.With | ast.For | ast.While):
@@ -620,6 +630,60 @@ def _visit_block(
                 result.imports.update(import_origins(statement))
             continue
         _bind(result, bound_names(statement, scope.locals), owner)
+
+
+def _docstring_changed(
+    result: Bindings,
+    definition: ast.FunctionDef | ast.AsyncFunctionDef | ast.ClassDef,
+    names: set[str],
+    owner: str | None,
+) -> None:
+    """A definition's docstring changed: who can see it?
+
+    Some decorators read it while the module is imported (click and typer
+    turn it into a command's help): under one of those the definition counts
+    as rebound. Otherwise only code reading ``__doc__`` sees it.
+    """
+    if any(_decorator_name(d) in _DOCSTRING_CONSUMERS for d in definition.decorator_list):
+        _bind(result, names, owner)
+    else:
+        result.attributes.add("__doc__")
+
+
+# Decorators known to make a docstring behaviour: a command's help (click,
+# typer), an endpoint's description in an API schema (FastAPI, Flask), a tool's
+# description for a model (MCP), a fixture's help (pytest).
+_DOCSTRING_CONSUMERS = frozenset(
+    {
+        "command",
+        "group",
+        "callback",
+        "route",
+        "api_route",
+        "websocket",
+        "get",
+        "post",
+        "put",
+        "patch",
+        "delete",
+        "head",
+        "options",
+        "tool",
+        "prompt",
+        "resource",
+        "fixture",
+    }
+)
+
+
+def _decorator_name(decorator: ast.expr) -> str | None:
+    if isinstance(decorator, ast.Call):
+        decorator = decorator.func
+    if isinstance(decorator, ast.Attribute):
+        return decorator.attr
+    if isinstance(decorator, ast.Name):
+        return decorator.id
+    return None
 
 
 def _docstring_lines(node: ast.Module | ast.stmt) -> set[int]:
@@ -767,7 +831,9 @@ def state_writes(source: str, lines: Iterable[int]) -> set[str]:
         tree = parse(source)
     except SyntaxError:
         return set()
-    module_names = _module_locals(tree)
+    module_names = _module_values(tree)
+    if not module_names:
+        return set()
     written: set[str] = set()
     for node in definitions(tree):
         if not isinstance(node, ast.FunctionDef | ast.AsyncFunctionDef):
@@ -784,7 +850,11 @@ def state_writes(source: str, lines: Iterable[int]) -> set[str]:
                 local.add(child.id)
         for child in ast.walk(node):
             target: ast.expr | None = None
-            if isinstance(child, ast.Call) and isinstance(child.func, ast.Attribute):
+            if (
+                isinstance(child, ast.Call)
+                and isinstance(child.func, ast.Attribute)
+                and child.func.attr in _MUTATORS
+            ):
                 target = child.func.value  # items.append(...), registry.update(...)
             elif isinstance(child, ast.Subscript | ast.Attribute) and isinstance(
                 child.ctx, ast.Store | ast.Del
@@ -803,6 +873,46 @@ def state_writes(source: str, lines: Iterable[int]) -> set[str]:
             ):
                 written.add(target.id)
     return written
+
+
+# Methods that change a list, dict, set or deque in place.
+_MUTATORS = frozenset(
+    {
+        "append",
+        "extend",
+        "insert",
+        "add",
+        "update",
+        "setdefault",
+        "pop",
+        "popitem",
+        "remove",
+        "discard",
+        "clear",
+        "sort",
+        "reverse",
+        "appendleft",
+        "extendleft",
+        "rotate",
+        "difference_update",
+        "intersection_update",
+        "symmetric_difference_update",
+        "__setitem__",
+        "__delitem__",
+    }
+)
+
+
+def _module_values(tree: ast.Module) -> set[str]:
+    """Names the module binds to values by assignment: not imports, functions or classes."""
+    names: set[str] = set()
+    for statement in tree.body:
+        if isinstance(statement, ast.Assign):
+            for target in statement.targets:
+                names |= {n.id for n in ast.walk(target) if isinstance(n, ast.Name)}
+        elif isinstance(statement, ast.AnnAssign) and isinstance(statement.target, ast.Name):
+            names.add(statement.target.id)
+    return names
 
 
 def _module_locals(tree: ast.Module) -> set[str]:
@@ -922,8 +1032,13 @@ def _only_as_script(test: ast.expr) -> bool:
 
 # Stands for every attribute: read by a name worked out at run time.
 ANY_ATTRIBUTE = "*"
+# Attributes code reads by their own name, not through getattr(obj, name):
+# a docstring is read as __doc__ or by inspect.getdoc.
+_NOT_BY_NAME = frozenset({"__doc__"})
 # Calls that read an attribute named by their second argument.
 _GETTERS = {"getattr", "hasattr", "getattr_static"}
+# Calls that read one attribute, always the same: inspect.getdoc(obj) reads __doc__.
+_FIXED_READERS = {"getdoc": "__doc__"}
 # Calls and attributes that read every attribute of their object.
 _ALL_READERS = {"vars", "dir", "getmembers", "getmembers_static"}
 
@@ -952,6 +1067,8 @@ def _dynamic_read(node: ast.AST) -> tuple[str, str | None] | None:
         return ANY_ATTRIBUTE, _root_name(target)
     if called in _ALL_READERS:
         return ANY_ATTRIBUTE, _root_name(target)
+    if called in _FIXED_READERS:
+        return _FIXED_READERS[called], _root_name(target)
     return None
 
 

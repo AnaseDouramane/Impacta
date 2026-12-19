@@ -99,8 +99,13 @@ def test_attribute_docstrings_and_function_bodies_bind_nothing() -> None:
 def test_a_docstring_that_reaches_here_binds_its_owner() -> None:
     # Only docstrings something may read get here (see docstring_lines).
     assert changed_bindings(SOURCE, lines_of('"""Module')).names == {"__doc__"}
+    # Undecorated: only code reading __doc__ can see it.
     source = 'def gross():\n    """gross"""\n    return 1\n'
-    assert changed_bindings(source, {2}).names == {"gross"}
+    plain = changed_bindings(source, {2})
+    assert (plain.names, plain.attributes) == (set(), {"__doc__"})
+    # Decorated: the decorator may read it (a command's help), so gross is rebound.
+    source = '@command\ndef gross():\n    """gross"""\n    return 1\n'
+    assert changed_bindings(source, {3}).names == {"gross"}
 
 
 def test_a_changed_header_lists_the_function_for_its_callers() -> None:
@@ -268,3 +273,12 @@ def test_reads_match_a_plain_walk() -> None:
             elif isinstance(child, ast.Attribute):
                 attributes.setdefault(child.attr, set()).add(_root_name(child))
         assert reads(node) == (names, {k: frozenset(v) for k, v in attributes.items()})
+
+
+def test_lines_only_deleted_change_no_import() -> None:
+    before = "import os\nimport sys\n\nX = 1\nY = 2\n"
+    after = "import os\nimport sys\n\nX = 1\n"
+    bindings = compare(
+        changed_bindings(before, {5}, other=after), changed_bindings(after, set(), other=before)
+    )
+    assert bindings.names == {"Y"}

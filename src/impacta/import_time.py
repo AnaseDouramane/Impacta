@@ -35,6 +35,7 @@ from impacta.bindings import (
     Matcher,
     ModuleUse,
     Untraceable,
+    _is_docstring,
     bound_names,
     changed_bindings,
     compare,
@@ -166,7 +167,11 @@ class ImportTimeTracer:
                 traced.add(nodeid, f"runs {function.name}(), whose definition changed in {path}")
         if bindings.names or bindings.attributes:
             state = _State(names={module: set(bindings.names)}, attributes=set(bindings.attributes))
-            self._follow(module, state, traced)
+            # A docstring changed and nothing else: only the code that reads
+            # __doc__ sees it. Through the library it does not spread further:
+            # help text built from it is a value like any other output.
+            spread = bool(bindings.names) or bindings.attributes != {"__doc__"}
+            self._follow(module, state, traced, spread=spread)
         return traced
 
     def trace_names(self, module: str, names: set[str]) -> TracedChange:
@@ -176,35 +181,40 @@ class ImportTimeTracer:
             self._follow(module, _State(names={module: set(names)}), traced)
         return traced
 
-    def _follow(self, module: str, state: _State, traced: TracedChange) -> None:
+    def _follow(
+        self, module: str, state: _State, traced: TracedChange, *, spread: bool = True
+    ) -> None:
         # A package's __main__ runs only as `python -m package`, never on import.
         modules = sorted(
             name
             for name in self.graph.affected_by({module}) | {module}
             if name == module or name.split(".")[-1] != "__main__"
         )
-        for _ in range(MAX_ROUNDS):
-            before = state.size()
-            for name in modules:
-                outline = self._source_outline(name)
-                matcher, imported = self._visible(outline, name, state)
-                if not matcher.may_match_reads(outline.reads):
-                    use = ModuleUse()  # it names none of them anywhere
-                else:
-                    tree = self._source_tree(name)
-                    try:
-                        use = self._uses_of(("module", name), tree, matcher)
-                    except Untraceable as exc:
-                        raise Untraceable(f"{self.graph.modules[name].path}: {exc}") from exc
-                state.add(name, use.names | imported)  # re-exported names belong here too
-                state.attributes |= use.attributes
-            if state.size() == before:
-                break
-        else:
-            raise Untraceable("the changed names keep spreading")
+        if spread:
+            for _ in range(MAX_ROUNDS):
+                before = state.size()
+                for name in modules:
+                    outline = self._source_outline(name)
+                    matcher, imported = self._visible(outline, name, state)
+                    if not matcher.may_match_reads(outline.reads):
+                        use = ModuleUse()  # it names none of them anywhere
+                    else:
+                        tree = self._source_tree(name)
+                        try:
+                            use = self._uses_of(("module", name), tree, matcher)
+                        except Untraceable as exc:
+                            raise Untraceable(f"{self.graph.modules[name].path}: {exc}") from exc
+                    state.add(name, use.names | imported)  # re-exported names belong here too
+                    state.attributes |= use.attributes
+                if state.size() == before:
+                    break
+            else:
+                raise Untraceable("the changed names keep spreading")
         shown = _show(state)
         traced.names = {n for names in state.names.values() for n in names} | state.attributes
-        for name in modules:
+        # Without spreading (a docstring), library code reading __doc__ reads
+        # it of whatever it is given: only the tests' own reads count.
+        for name in modules if spread else ():
             outline = self._source_outline(name)
             matcher, _ = self._visible(outline, name, state)
             if not matcher.may_match_reads(outline.reads):
@@ -271,6 +281,14 @@ class ImportTimeTracer:
                 if rebound:
                     matcher.modules.add(local)
                     matcher.module_attributes |= rebound
+        if "__doc__" in state.attributes and any(
+            (base if base is not None else name) in state.names
+            for base, aliases in _placed_imports(outline, module, is_package)
+            for name, _ in aliases
+        ):
+            # A docstring of the module changed: whatever its importers read
+            # __doc__ of may be the object it documents.
+            matcher.attributes.add("__doc__")
         matcher.names |= imported
         return matcher, imported
 
@@ -389,7 +407,10 @@ def _called_at_import(source: str, lines: set[int]) -> tuple[set[str], set[str]]
         return set(), set()
 
     def touched(function: ast.FunctionDef | ast.AsyncFunctionDef) -> bool:
-        first = function.body[0].lineno
+        body = function.body
+        if len(body) > 1 and _is_docstring(body[0]):
+            body = body[1:]  # its docstring is not code that ran
+        first = body[0].lineno
         return any(first <= line <= (function.end_lineno or first) for line in lines)
 
     names: set[str] = set()

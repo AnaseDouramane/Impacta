@@ -10,7 +10,12 @@ from collections.abc import Callable, Iterable, Sequence
 from pathlib import Path, PurePosixPath
 
 from impacta import discovery, rules
-from impacta.bindings import Untraceable, state_writes
+from impacta.bindings import (
+    _DOCSTRING_CONSUMERS,
+    Untraceable,
+    _decorator_name,
+    state_writes,
+)
 from impacta.cache import ImportCache
 from impacta.config import Config
 from impacta.coverage import read_coverage_data
@@ -40,9 +45,9 @@ from impacta.test_changes import (
 def docstring_lines(source: str, *, read_only: bool = False) -> set[int]:
     """The lines of the module's, its classes' and its functions' docstrings.
 
-    With ``read_only``, only the docstrings of decorated definitions: a
-    decorator may read the docstring when it runs (click and typer make it
-    the command's help), so the text is behaviour, not documentation.
+    With ``read_only``, only the docstrings of definitions under a decorator
+    known to read them (click and typer make one a command's help), where
+    the text is behaviour, not documentation.
     """
     try:
         tree = parse(source)
@@ -50,7 +55,9 @@ def docstring_lines(source: str, *, read_only: bool = False) -> set[int]:
         return set()
     lines: set[int] = set()
     for node in [tree, *definitions(tree)]:
-        if read_only and not getattr(node, "decorator_list", None):
+        if read_only and not any(
+            _decorator_name(d) in _DOCSTRING_CONSUMERS for d in getattr(node, "decorator_list", ())
+        ):
             continue
         first = node.body[0] if node.body else None
         if (

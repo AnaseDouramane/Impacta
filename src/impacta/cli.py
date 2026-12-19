@@ -89,9 +89,7 @@ def main(
 
 @app.command()
 def graph(
-    target: Annotated[
-        str, typer.Argument(help="Module name (shop.money) or file path.")
-    ],
+    target: Annotated[str, typer.Argument(help="Module name (shop.money) or file path.")],
     project: ProjectOption = Path(),
     as_json: Annotated[bool, typer.Option("--json", help="Print machine-readable JSON.")] = False,
 ) -> None:

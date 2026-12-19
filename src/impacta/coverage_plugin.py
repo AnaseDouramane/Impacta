@@ -283,8 +283,6 @@ def _audit(event: str, args: tuple[Any, ...]) -> None:
     if event not in _AUDITED or not _touch_context or not _touch_root:
         return
     try:
-        if _by_machinery():
-            return
         if event == "open":
             path, mode, flags = args
             if path is None or isinstance(path, int):
@@ -294,32 +292,35 @@ def _audit(event: str, args: tuple[Any, ...]) -> None:
                     return
             elif flags is not None and flags & 3 == os.O_WRONLY:
                 return
-            _note(path, 0)
+            kind, relative = 0, _relative(path, code_too=False)
         elif event.startswith("glob."):
             pattern = os.fsdecode(args[0])
             magic = min((i for i, c in enumerate(pattern) if c in "*?["), default=len(pattern))
-            _note(os.path.dirname(pattern[:magic]) or ".", 1)
+            kind, relative = 1, _relative(os.path.dirname(pattern[:magic]) or ".", code_too=True)
         else:
             path = args[0]
-            if not isinstance(path, int):
-                _note("." if path is None else path, 1)
+            if isinstance(path, int):
+                return
+            kind, relative = 1, _relative("." if path is None else path, code_too=True)
+        # Last, as the dearest check, and only for the project's own files.
+        if relative is not None and not _by_machinery():
+            _touched.setdefault(_touch_context, (set(), set()))[kind].add(relative)
     except Exception:  # an audit hook must never break the code it watches
         return
 
 
-def _note(path: Any, kind: int) -> None:
+def _relative(path: Any, *, code_too: bool) -> str | None:
+    """The path relative to the project, if it is a project file worth recording."""
     name = os.fsdecode(os.fspath(path))
-    if kind == 0 and name.endswith(_CODE_SUFFIXES):
-        return
+    if not code_too and name.endswith(_CODE_SUFFIXES):
+        return None
     name = os.path.normpath(os.path.join(os.getcwd(), name))
     if not name.startswith(_touch_root) and name + os.sep != _touch_root:
-        return
+        return None
     if any(name.startswith(skip) or name + os.sep == skip for skip in _touch_skip):
-        return
+        return None
     relative = name[len(_touch_root) :].replace(os.sep, "/") or "."
-    if "__pycache__" in relative:
-        return
-    _touched.setdefault(_touch_context, (set(), set()))[kind].add(relative)
+    return None if "__pycache__" in relative else relative
 
 
 def _attach_touches() -> None:
