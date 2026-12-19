@@ -69,6 +69,8 @@ jobs:
         env:
           STEPS: ${{ inputs.quick && '2' || matrix.steps }}
           MUTANTS: ${{ inputs.quick && '1' || matrix.mutants }}
+          # Each process the benchmark starts may use this much (the runner has 16 GB).
+          BENCH_MEMORY_GB: "9"
         run: |
           # Memory use once a minute: a runner short of memory stops answering.
           (while sleep 60; do

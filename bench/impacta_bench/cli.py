@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import argparse
+import os
 from collections.abc import Sequence
 from pathlib import Path
 
@@ -108,8 +109,26 @@ def build_parser() -> argparse.ArgumentParser:
     return parser
 
 
+def _limit_memory() -> None:
+    """Cap every process the benchmark starts (they inherit it) at BENCH_MEMORY_GB.
+
+    A tool that runs out of memory then fails on its own, and says so, instead
+    of taking the CI machine and its logs down with it.
+    """
+    gigabytes = os.environ.get("BENCH_MEMORY_GB")
+    if not gigabytes:
+        return
+    try:
+        import resource
+    except ImportError:  # Windows
+        return
+    limit = int(float(gigabytes) * 1024**3)
+    resource.setrlimit(resource.RLIMIT_AS, (limit, limit))
+
+
 def main(argv: Sequence[str] | None = None) -> int:
     args = build_parser().parse_args(argv)
+    _limit_memory()
     args.work_dir.mkdir(parents=True, exist_ok=True)
     args.results_dir.mkdir(parents=True, exist_ok=True)
     if args.command == "run":
