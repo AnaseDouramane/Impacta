@@ -103,7 +103,9 @@ def test_a_data_file_selects_the_case_named_after_it() -> None:
         "tests/test_functional.py::test_functional[match_class_pattern]",
         # Tests with no case of that name may read every file: they run whole.
         "tests/test_functional.py::test_all_files_have_output",
-        "tests/test_functional.py::test_minimal",
+        # A parametrized test with no case of that name: looked for by name at
+        # collection (see cases_found), the whole function if none matches.
+        "tests/test_functional.py::test_minimal[match_class_pattern]",
     ]
     # Without the map's tests, the whole file.
     assert _tests_for_data_file("tests/test_functional.py", "x/match.txt", []) == [
@@ -186,3 +188,22 @@ def test_a_path_into_another_folder_names_that_folder_not_this_one(tmp_path: Pat
     other = "tests/functional/a/arguments.py"
     found = find_references(tmp_path, [other], candidates, ["tests"])
     assert "tests/test_self.py" in found[other]
+
+
+def test_a_guessed_case_is_found_at_collection_or_the_function_runs_whole() -> None:
+    from impacta.coverage_plugin import cases_found
+
+    collected = [
+        "t.py::test_functional[bad_dunder_name]",
+        "t.py::test_functional[bad_dunder_name_py39]",
+        "t.py::test_functional[other-new_case-1]",
+        "t.py::test_plain",
+    ]
+    wanted = {"t.py::test_functional[bad_dunder_name_py39]", "t.py::test_plain"}
+    assert cases_found(wanted, collected) == wanted  # there it is
+    assert cases_found({"t.py::test_functional[new_case]"}, collected) == {
+        "t.py::test_functional[other-new_case-1]"  # a case named after it
+    }
+    assert cases_found({"t.py::test_functional[unknown]"}, collected) == {
+        "t.py::test_functional"  # none: every case
+    }

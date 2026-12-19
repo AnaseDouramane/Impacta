@@ -65,6 +65,10 @@ version can change behaviour or configuration.
     packages, the new key is kept so the next selections need not read them;
   - a child process the tests start is measured with sys.monitoring too, on
     Python 3.12+ (same lines; FastAPI's telemetry tests about 10% faster);
+  - a data file added for a test parametrized over data files runs the new
+    case named after it, found at collection, instead of every case (pylint's
+    new `bad_dunder_name_py39`: 161 tests instead of 1,210); with no case of
+    that name, the whole function runs as before;
   - a test that forks and then starts another program (pexpect, `pty.spawn`,
     `subprocess` with `preexec_fn`) counts what that program runs, measured on
     its own, instead of every line of the project modules it had loaded, when
