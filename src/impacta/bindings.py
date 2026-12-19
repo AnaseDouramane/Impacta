@@ -268,7 +268,11 @@ class Matcher:
 
     def matches(self, node: ast.AST) -> bool:
         """Whether ``node`` reads a changed binding."""
-        names, attributes = reads(node)
+        return self.matches_reads(reads(node))
+
+    def matches_reads(self, found: tuple[frozenset[str], dict[str, frozenset[str | None]]]) -> bool:
+        """``matches``, given what the node reads (``reads(node)``)."""
+        names, attributes = found
         if not self.names.isdisjoint(names) or not self.attributes.isdisjoint(attributes):
             return True
         return any(
@@ -278,7 +282,13 @@ class Matcher:
 
     def may_match(self, tree: ast.AST) -> bool:
         """False when nothing in ``tree`` can read a changed binding: no need to look closer."""
-        names, attributes = reads(tree)
+        return self.may_match_reads(reads(tree))
+
+    def may_match_reads(
+        self, found: tuple[frozenset[str], dict[str, frozenset[str | None]]]
+    ) -> bool:
+        """``may_match``, given what the tree reads (``reads(tree)``)."""
+        names, attributes = found
         return not (
             self.names.isdisjoint(names)
             and self.attributes.isdisjoint(attributes)

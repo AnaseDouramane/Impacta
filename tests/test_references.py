@@ -103,9 +103,16 @@ def test_a_data_file_selects_the_case_named_after_it() -> None:
         "tests/test_functional.py::test_functional[match_class_pattern]",
         # Tests with no case of that name may read every file: they run whole.
         "tests/test_functional.py::test_all_files_have_output",
-        # A parametrized test with no case of that name: looked for by name at
-        # collection (see cases_found), the whole function if none matches.
-        "tests/test_functional.py::test_minimal[match_class_pattern]",
+        "tests/test_functional.py::test_minimal",
+    ]
+    # A file just added is likely a new case: looked for by name at collection
+    # (see cases_found), the whole function if none matches.
+    assert _tests_for_data_file(
+        "tests/test_functional.py", "tests/functional/m/brand_new.txt", known, new=True
+    ) == [
+        "tests/test_functional.py::test_functional[brand_new]",
+        "tests/test_functional.py::test_all_files_have_output",
+        "tests/test_functional.py::test_minimal[brand_new]",
     ]
     # Without the map's tests, the whole file.
     assert _tests_for_data_file("tests/test_functional.py", "x/match.txt", []) == [

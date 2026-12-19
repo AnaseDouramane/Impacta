@@ -247,7 +247,9 @@ def _select(
             [path for path in selection.unmapped_files if not language.is_rule_file(path)],
             config.test_paths,
         )
-        _trace_references(selection, analysis)
+        _trace_references(
+            selection, analysis, {c.path for c in changes if c.status in ("added", "renamed")}
+        )
         read_base = read_before if store is None or base is None else _git_reader(root, base)
         # Declared dependencies count once installed, if each run compares installs.
         installs_checked = (
@@ -500,8 +502,13 @@ def _history(config: Config) -> tuple[dict[str, TestResult], set[str]]:
         return store.test_results(), store.flaky_tests()
 
 
-def _trace_references(selection: EngineSelection, analysis: Analysis) -> None:
-    """Add the tests that reach code naming a changed data file, template or fixture."""
+def _trace_references(
+    selection: EngineSelection, analysis: Analysis, added: set[str] | None = None
+) -> None:
+    """Add the tests that reach code naming a changed data file, template or fixture.
+
+    ``added`` are the files new at their path, which may be new cases of a test.
+    """
     if not selection.non_code_changes:
         return
     config = analysis.config
@@ -523,7 +530,10 @@ def _trace_references(selection: EngineSelection, analysis: Analysis) -> None:
             files = [file for file in files if file in test_files]
         for file in files:
             if file in test_files:
-                for nodeid in _tests_for_data_file(file, changed, known.get(file, [])):
+                cases = _tests_for_data_file(
+                    file, changed, known.get(file, []), new=changed in (added or set())
+                )
+                for nodeid in cases:
                     selected.setdefault(nodeid, []).append(f"reads {changed}")
                 continue
             module = language.module_for_path(file, config)
@@ -623,7 +633,9 @@ def _known_tests(config: Config) -> dict[str, list[str]]:
     return by_file
 
 
-def _tests_for_data_file(test_file: str, changed: str, known: list[str]) -> list[str]:
+def _tests_for_data_file(
+    test_file: str, changed: str, known: list[str], *, new: bool = False
+) -> list[str]:
     """The tests of ``test_file`` that can read ``changed``.
 
     A test parametrized over data files usually names each case after its file
@@ -641,8 +653,8 @@ def _tests_for_data_file(test_file: str, changed: str, known: list[str]) -> list
     chosen: list[str] = []
     for function, ids in by_function.items():
         cases = [nodeid for nodeid in ids if _names_case(nodeid, stem)]
-        if not cases and any("[" in nodeid for nodeid in ids):
-            # A new case, most likely (a data file added): the run looks for it
+        if new and not cases and any("[" in nodeid for nodeid in ids):
+            # A new case, most likely (the data file was added): the run looks for it
             # by name, and takes the whole function if it finds none (see
             # cases_found).
             cases = [f"{function}[{stem}]"]

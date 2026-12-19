@@ -57,6 +57,9 @@ version can change behaviour or configuration.
     for package metadata, and `noxfile.py` no longer runs the full suite;
   - a changed docstring selects the doctests of its file, not every test that
     imported the module or ran the function;
+  - the import-time tracer keeps an outline of each file on disk (what it
+    imports, reads and defines as fixtures, by content), and parses only the
+    files that may read a changed name;
   - selection is about twice as fast: each folder walked and each file parsed
     once per selection, one system call per file, the import graph built only
     when a module changed, and the import-time tracer working out each

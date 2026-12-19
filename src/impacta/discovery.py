@@ -199,7 +199,7 @@ def _discover_test_files(root: Path, test_paths: tuple[str, ...]) -> list[PurePo
             # pytest matches the whole path: patterns with a slash can reach above the root.
             if _is_test_path(f"{absolute}/{relative}"):
                 found.add(relative)
-    return sorted(PurePosixPath(relative) for relative in found)
+    return [PurePosixPath(relative) for relative in sorted(found)]
 
 
 def _python_files_below(directory: str) -> list[str]:

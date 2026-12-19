@@ -21,6 +21,7 @@ from impacta.graph import DependencyGraph, Parser, resolve_import
 from impacta.import_time import ImportTimeTracer, helper_importers
 from impacta.imports import parse_file
 from impacta.languages import Analysis, ContentPair, Language
+from impacta.outlines import OutlineCache
 from impacta.parsing import parse
 from impacta.references import python_files
 from impacta.results import CoverageRun
@@ -278,6 +279,7 @@ class PythonAnalysis(Analysis):
         self.config = config
         discovery.use_test_files(config.test_files)
         self._cache = ImportCache(config.store_path / "imports.json") if cache else None
+        self._outlines = OutlineCache(config.store_path / "outlines.json") if cache else None
         self.parse: Parser = self._cache.parse if self._cache is not None else parse_file
         self._graph: DependencyGraph | None = None
         self._reaching: tuple[frozenset[str] | None, set[str]] = (None, set())
@@ -316,6 +318,8 @@ class PythonAnalysis(Analysis):
     def save(self) -> None:
         if self._cache is not None:
             self._cache.save()
+        if self._outlines is not None:
+            self._outlines.save()
 
     def trace_fallbacks(
         self, store: CoverageMap, line_changes: Sequence[FileLineChanges], fallback: dict[str, str]
@@ -350,6 +354,7 @@ class PythonAnalysis(Analysis):
             read_source=read_source,
             read_current=read_current,
             test_files=python_files(root, config.test_paths),
+            outlines=self._outlines,
         )
         by_path = {change.old_path: change for change in line_changes if change.old_path}
         selected: dict[str, list[str]] = {}
