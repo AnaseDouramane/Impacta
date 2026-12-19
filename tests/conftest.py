@@ -1,5 +1,6 @@
 """Shared pytest fixtures."""
 
+import importlib.util
 import json
 from pathlib import Path
 from typing import Any
@@ -7,6 +8,14 @@ from typing import Any
 import pytest
 
 from helpers import GitRepo, copy_sample_project
+
+# Tests of the optional extras run only when the extra is installed
+# (pip install -e ".[llm,mcp]"); without it they are left out, not failed.
+collect_ignore = [
+    folder
+    for folder, modules in (("llm", ("httpx", "pydantic")), ("mcp", ("mcp", "anyio")))
+    if any(importlib.util.find_spec(module) is None for module in modules)
+]
 
 FIXTURES_DIR = Path(__file__).parent / "fixtures"
 SAMPLE_PROJECT_DIR = FIXTURES_DIR / "sample_project"
