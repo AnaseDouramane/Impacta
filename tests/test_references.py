@@ -159,9 +159,15 @@ def test_a_path_into_another_folder_names_that_folder_not_this_one(tmp_path: Pat
             "from os.path import join\nHERE = 'x'\n\n\ndef test_a():\n"
             "    lint(join(HERE, 'functional', 'a', 'arguments.py'))\n"
         ),
-        "tests/test_config.py": "HERE = 'x'\n\n\ndef test_b():\n    load(HERE / 'functional' / 'toml' / 'a.toml')\n",
-        "tests/test_functional.py": "from pathlib import Path\nDIR = Path(__file__).parent / 'functional'\n",
-        "tests/test_fstring.py": "def test_c(name):\n    open(f'{HERE}/functional/ext/{name}.py')\n",
+        "tests/test_config.py": (
+            "HERE = 'x'\n\n\ndef test_b():\n    load(HERE / 'functional' / 'toml' / 'a.toml')\n"
+        ),
+        "tests/test_functional.py": (
+            "from pathlib import Path\nDIR = Path(__file__).parent / 'functional'\n"
+        ),
+        "tests/test_fstring.py": (
+            "def test_c(name):\n    open(f'{HERE}/functional/ext/{name}.py')\n"
+        ),
     }.items():
         (tmp_path / name).parent.mkdir(parents=True, exist_ok=True)
         (tmp_path / name).write_text(text)
