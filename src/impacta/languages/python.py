@@ -22,7 +22,7 @@ from impacta.import_time import ImportTimeTracer, helper_importers
 from impacta.imports import parse_file
 from impacta.languages import Analysis, ContentPair, Language
 from impacta.outlines import OutlineCache
-from impacta.parsing import parse
+from impacta.parsing import definitions, parse
 from impacta.references import python_files
 from impacta.results import CoverageRun
 from impacta.store import CoverageMap, CoverageSnapshot, file_sha
@@ -42,9 +42,7 @@ def docstring_lines(source: str) -> set[int]:
     except SyntaxError:
         return set()
     lines: set[int] = set()
-    for node in ast.walk(tree):
-        if not isinstance(node, ast.Module | ast.ClassDef | ast.FunctionDef | ast.AsyncFunctionDef):
-            continue
+    for node in [tree, *definitions(tree)]:
         first = node.body[0] if node.body else None
         if (
             isinstance(first, ast.Expr)
@@ -152,7 +150,7 @@ def function_spans(source: str) -> list[FunctionSpan]:
     except SyntaxError:
         return []
     spans = []
-    for node in ast.walk(tree):
+    for node in definitions(tree):
         if not isinstance(node, ast.FunctionDef | ast.AsyncFunctionDef) or not node.body:
             continue
         first_body_line = node.body[0].lineno
@@ -383,10 +381,8 @@ class PythonAnalysis(Analysis):
         except SyntaxError:
             return None
         lines: set[int] = set()
-        for node in ast.walk(tree):
-            if isinstance(node, ast.FunctionDef | ast.AsyncFunctionDef | ast.Lambda) and isinstance(
-                node.body, list
-            ):
+        for node in definitions(tree):
+            if isinstance(node, ast.FunctionDef | ast.AsyncFunctionDef):
                 first = node.body[0]
                 # The docstring or first statement on, so the def line and decorators stay out.
                 lines.update(range(first.lineno, (node.end_lineno or first.lineno) + 1))

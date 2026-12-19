@@ -308,3 +308,28 @@ def test_setup_py_counts_for_what_tests_see(
 ) -> None:
     # cookiecutter changed its author and its oldest Python in setup.py.
     assert setup_py_affects_tests(SETUP, after, installs_checked=installs_checked) is affects
+
+
+def test_a_readme_read_with_a_with_block_is_metadata_too() -> None:
+    # cookiecutter: `with open("README.md") as f: readme = f.read()` became Path.read_text.
+    before = (
+        "from setuptools import setup\n\n"
+        "with open('README.md', encoding='utf-8') as readme_file:\n"
+        "    readme = readme_file.read()\n\n"
+        "setup(name='pkg', long_description=readme, packages=['pkg'])\n"
+    )
+    after = (
+        "from pathlib import Path\nfrom setuptools import setup\n\n"
+        "readme = Path('README.md').read_text(encoding='utf-8')\n\n"
+        "setup(name='pkg', long_description=readme, packages=['pkg'])\n"
+    )
+    assert not setup_py_affects_tests(before, after.replace("from pathlib import Path\n", ""))
+    assert setup_py_affects_tests(before, after.replace("['pkg']", "['pkg', 'extra']"))
+
+
+def test_a_tox_ini_deleted_counts_only_for_its_pytest_section() -> None:
+    from impacta.rules import ini_affects_tests
+
+    tox = "[tox]\nenvlist = py312\n\n[testenv]\ncommands = pytest {posargs}\n"
+    assert not ini_affects_tests("tox.ini", tox, None)
+    assert ini_affects_tests("tox.ini", tox + "\n[pytest]\naddopts = -x\n", None)

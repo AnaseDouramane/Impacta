@@ -196,9 +196,10 @@ def ini_affects_tests(
     dependencies either. When either version cannot be read, it is assumed that
     it can.
     """
-    if before is None or after is None:
+    if before is None and after is None:
         return True
-    old, new = _ini_sections(before), _ini_sections(after)
+    # A file added or deleted reads as empty on its missing side.
+    old, new = _ini_sections(before or ""), _ini_sections(after or "")
     if old is None or new is None:
         return True
     return _ini_relevant(name, old, installs_checked) != _ini_relevant(name, new, installs_checked)
@@ -298,13 +299,22 @@ def _setup_shape(source: str, installs_checked: bool) -> str | None:
     # Module code whose only use was a dropped argument (a version read from a
     # file, a list of requirements) is dropped with it.
     while True:
-        read = {
-            n.id
+        reads = [
+            {
+                n.id
+                for n in ast.walk(statement)
+                if isinstance(n, ast.Name) and not isinstance(n.ctx, ast.Store)
+            }
             for statement in body
-            for n in ast.walk(statement)
-            if isinstance(n, ast.Name) and not isinstance(n.ctx, ast.Store)
-        }
-        kept = [statement for statement in body if not _binds_only_unread(statement, read)]
+        ]
+        kept = [
+            statement
+            for index, statement in enumerate(body)
+            # What the statement reads itself does not keep it (a with block's handle).
+            if not _binds_only_unread(
+                statement, set().union(*(r for i, r in enumerate(reads) if i != index))
+            )
+        ]
         if len(kept) == len(body):
             break
         body = kept
@@ -321,6 +331,12 @@ def _binds_only_unread(statement: object, read: set[str]) -> bool:
         if not all(isinstance(t, ast.Name) for t in targets):
             return False
         return all(t.id not in read for t in targets if isinstance(t, ast.Name))
+    if isinstance(statement, ast.With):
+        # with open("README.md") as handle: readme = handle.read()
+        names = [item.optional_vars for item in statement.items if item.optional_vars]
+        return all(isinstance(name, ast.Name) and name.id not in read for name in names) and all(
+            _binds_only_unread(inner, read) for inner in statement.body
+        )
     return False
 
 

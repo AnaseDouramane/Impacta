@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import ast
+from collections import deque
 
 from impacta.discovery import kept
 
@@ -16,3 +17,27 @@ def parse(source: str) -> ast.Module:
     """
     tree: ast.Module = kept(("ast", source), lambda: ast.parse(source))
     return tree
+
+
+_DEFINITIONS = "_impacta_definitions"
+
+
+def definitions(tree: ast.AST) -> list[ast.FunctionDef | ast.AsyncFunctionDef | ast.ClassDef]:
+    """Every function and class in ``tree``, in ``ast.walk`` order, found once and kept.
+
+    A definition is a statement, so only statements are walked: the
+    expressions, most of the tree, are left alone.
+    """
+    cached = getattr(tree, _DEFINITIONS, None)
+    if cached is not None:
+        return cached  # type: ignore[no-any-return]
+    found: list[ast.FunctionDef | ast.AsyncFunctionDef | ast.ClassDef] = []
+    pending: deque[ast.AST] = deque([tree])
+    while pending:
+        for child in ast.iter_child_nodes(pending.popleft()):
+            if isinstance(child, ast.stmt | ast.excepthandler | ast.match_case):
+                pending.append(child)
+                if isinstance(child, ast.FunctionDef | ast.AsyncFunctionDef | ast.ClassDef):
+                    found.append(child)
+    setattr(tree, _DEFINITIONS, found)
+    return found
