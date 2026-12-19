@@ -510,6 +510,7 @@ waits for: picking the tests and running them, with measurement on.
 | cookiecutter | 383 | 50 | 4 | 0 / 0 | 6/6 / 6/6 | 1.4% / 4.2% | 88 s / 25 s / 24 s |
 | csvkit | 371 | 50 | 1 | 0 / 0 | 25/25 / 25/25 | 2.3% / 7.5% | 308 s / 39 s / 52 s |
 | django-rest-framework | 1,704 | 40 | 0 | 0 / 0 | 11/11 / 11/11 | 0.8% / 2.2% | 211 s / 53 s / 68 s |
+| fastapi | 5,244 | 25 | 0 | 0 / 0 | 6/6 / 6/6 | 6.6% / 7.1% | 2147 s / 721 s / 372 s |
 | flask | 494 | 15 | 0 | 0 / 0 | 7/7 / 7/7 | 0.8% / 4.5% | 22 s / 17 s / 29 s |
 | humanize | 878 | 50 | 0 | 0 / 0 | 25/25 / 24/25 | 3.4% / 8.1% | 88 s / 28 s / 39 s |
 | itsdangerous | 297 | 50 | 0 | 0 / 0 | 6/6 / 6/6 | 40.7% / 73.4% | 34 s / 12 s / 15 s |
@@ -525,14 +526,14 @@ waits for: picking the tests and running them, with measurement on.
 | sqlite-utils | 1,648 | 50 | 0 | 0 / 0 | 57/57 / 57/57 | 0.6% / 16.2% | 390 s / 171 s / 235 s |
 | yamllint | 432 | 50 | 0 | 0 / 0 | 16/16 / 16/16 | 2.6% / 81.4% | 248 s / 87 s / 130 s |
 
-20 projects, 776 commits:
+21 projects, 801 commits:
 
 - Real outcome changes (regressions and fixes): 81. Missed by Impacta: 0; by testmon: 0.
-- Mutants caught: Impacta 440 of 440; testmon 418 of 421 (it does not run on jinja and sqlalchemy).
-- Fewer tests run than testmon on 17 of the 18 projects both run on; sphinx is the exception (0.2% against 0.1%).
-- Total time, faster than testmon on 14 of 18 projects; over the 18, 2,554 s against 4,378 s
-  (2,436 s against 2,902 s leaving out more-itertools, where testmon reruns most of the suite).
-- Over every commit, Impacta takes 0.72 h against 3.1 h for the full suite (4.3 times faster).
+- Mutants caught: Impacta 446 of 446; testmon 424 of 427 (it does not run on jinja and sqlalchemy).
+- Fewer tests run than testmon on 18 of the 19 projects both run on; sphinx is the exception (0.2% against 0.1%).
+- Total time, faster than testmon on 14 of 19 projects; over the 19, 3,275 s against 4,750 s
+  (3,157 s against 3,274 s leaving out more-itertools, where testmon reruns most of the suite).
+- Over every commit, Impacta takes 0.92 h against 3.7 h for the full suite (4.0 times faster).
 
 Where testmon is faster, and why:
 
@@ -543,13 +544,14 @@ Where testmon is faster, and why:
   that 955 tests build their documentation from, so all of them run. testmon does
   not track data files and runs none of them; here that is luck, since the edit
   breaks no test, but the same blindness misses real failures elsewhere.
-
-fastapi did not run in this round: a new opentelemetry release deprecated a module
-its tests import, and fastapi turns warnings into errors, so no commit could run
-for either tool. The benchmark now pins opentelemetry below that release. In the
-previous round fastapi was the largest gap (672 s against 385 s): version bumps
-change `__version__`, which 215 telemetry tests read, and Impacta runs them,
-because a test that reads a value must rerun when the value changes.
+- fastapi, by 349 s, the largest gap. Six commits only bump the version: they change
+  `__version__`, which 215 telemetry tests read, and Impacta runs them (54 s each
+  time), because a test that reads a value must rerun when the value changes;
+  testmon runs none. Three commits run almost the whole suite on both sides, where
+  measuring every line costs Impacta about 40 s more than testmon's lighter
+  measurement. On the one commit where the selections differ in size, Impacta runs
+  365 tests in 56 s against testmon's 4,713 in 86 s. fastapi ran separately, after
+  opentelemetry was pinned below the release that broke its tests for both tools.
 
 ### Scale: 100,000 generated tests
 
