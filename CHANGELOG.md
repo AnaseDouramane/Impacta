@@ -118,6 +118,9 @@ version can change behaviour or configuration.
 - The package check read Impacta's own environment, not the tests', when both
   are virtual environments linked to the same Python: an upgraded package in
   the project's environment did not run the whole suite.
+- Tests the import-time tracer finds by name are left out when their file is
+  one the suite does not collect (`--ignore`, `norecursedirs`): click's stress
+  tests, kept out with `--ignore`, ran for hours.
 - `if sys.platform != "win32" and __name__ == "__main__":` is a main guard too:
   its body never runs on import (rich's change to `console.py` ran all 977
   tests, now 442). The `else` branch of a main guard does run on import, and
