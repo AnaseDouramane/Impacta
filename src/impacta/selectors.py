@@ -140,6 +140,7 @@ class CoverageSelector:
             context.language.function_spans,
             read_current,
             context.language.inert_signature_lines,
+            context.language.docstring_lines,
         )
         for nodeid, reasons in coverage.tests.items():
             for reason in reasons:

@@ -33,6 +33,26 @@ from impacta.test_changes import (
 )
 
 
+def docstring_lines(source: str) -> set[int]:
+    """The lines of the module's, its classes' and its functions' docstrings."""
+    try:
+        tree = ast.parse(source)
+    except SyntaxError:
+        return set()
+    lines: set[int] = set()
+    for node in ast.walk(tree):
+        if not isinstance(node, ast.Module | ast.ClassDef | ast.FunctionDef | ast.AsyncFunctionDef):
+            continue
+        first = node.body[0] if node.body else None
+        if (
+            isinstance(first, ast.Expr)
+            and isinstance(first.value, ast.Constant)
+            and isinstance(first.value.value, str)
+        ):
+            lines.update(range(first.lineno, (first.end_lineno or first.lineno) + 1))
+    return lines
+
+
 def inert_signature_lines(old: str, new: str, lines: set[int]) -> set[int]:
     """Changed signature lines whose new version runs nothing new at definition time.
 
@@ -201,6 +221,9 @@ class PythonLanguage(Language):
 
     def inert_signature_lines(self, old: str, new: str, lines: set[int]) -> set[int]:
         return inert_signature_lines(old, new, lines)
+
+    def docstring_lines(self, source: str) -> set[int]:
+        return docstring_lines(source)
 
     def analyze(self, config: Config, *, cache: bool = True) -> PythonAnalysis:
         return PythonAnalysis(self, config, cache=cache)

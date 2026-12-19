@@ -108,3 +108,35 @@ def test_a_changed_constant_reaches_the_tests_that_ran_its_reading_line(git_repo
     found = _run(root, "impacta", "select")
     assert "tests/test_serve.py::test_traced" in found
     assert "test_plain" not in found
+
+
+def test_a_changed_docstring_runs_its_doctests(git_repo: GitRepo) -> None:
+    # humanize collects doctests from its modules: an edited example must run.
+    git_repo.write(".gitignore", ".impacta/\n__pycache__/\n")
+    git_repo.write(
+        "pyproject.toml",
+        "[project]\nname = 'words'\nversion = '0'\n\n[tool.impacta]\nsource-paths = ['src']\n"
+        "test-paths = ['src', 'tests']\n\n"
+        "[tool.pytest.ini_options]\ntestpaths = ['src', 'tests']\npythonpath = ['src']\n"
+        "addopts = '--doctest-modules'\n",
+    )
+    git_repo.write("src/words/__init__.py", "")
+    git_repo.write(
+        "src/words/shout.py",
+        'def shout(text):\n    """Shout.\n\n    >>> shout("hi")\n    \'HI\'\n    """\n'
+        "    return text.upper()\n\n\ndef whisper(text):\n    return text.lower()\n",
+    )
+    git_repo.write(
+        "tests/test_words.py",
+        "from words.shout import whisper\n\n\n"
+        "def test_whisper():\n    assert whisper('A') == 'a'\n",
+    )
+    git_repo.commit("words")
+    root = git_repo.root
+    assert "2 passed" in _run(root, "pytest", "-q", "-p", "no:cacheprovider", "--impacta")
+
+    module = root / "src/words/shout.py"
+    module.write_text(module.read_text().replace("'HI'", "'HI!'"))
+    found = _run(root, "impacta", "select")
+    assert "src/words/shout.py::words.shout.shout" in found
+    assert "test_whisper" not in found

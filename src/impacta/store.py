@@ -810,6 +810,14 @@ class CoverageMap:
         """Every test the map has recorded."""
         return [str(row[0]) for row in self.connection.execute("SELECT nodeid FROM test")]
 
+    def tests_in_file(self, path: str) -> list[str]:
+        """Tests collected from ``path`` itself: in a source file, its doctests."""
+        prefix = f"{path}::"
+        rows = self.connection.execute(
+            "SELECT nodeid FROM test WHERE substr(nodeid, 1, ?) = ?", (len(prefix), prefix)
+        )
+        return [str(row[0]) for row in rows]
+
     def has_file(self, path: str) -> bool:
         row = self.connection.execute("SELECT 1 FROM file WHERE path = ?", (path,)).fetchone()
         return row is not None

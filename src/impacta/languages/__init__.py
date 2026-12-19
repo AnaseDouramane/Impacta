@@ -84,6 +84,11 @@ class Language(ABC):
         """
         return []
 
+    def docstring_lines(self, source: str) -> set[int]:
+        """Lines of ``source`` that only document: they run nothing a test sees,
+        except doctests, which are collected from them."""
+        return set()
+
     def inert_signature_lines(self, old: str, new: str, lines: set[int]) -> set[int]:
         """Of the changed ``lines`` of ``old``, the signature lines whose change runs
         nothing new when the function is defined: only its callers can see it."""
