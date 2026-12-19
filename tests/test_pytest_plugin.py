@@ -41,6 +41,14 @@ def test_runs_only_affected_tests(repo: GitRepo) -> None:
     assert "1 passed, 10 deselected" in result.stdout, result.stdout
 
 
+def test_selected_count_leaves_out_tests_other_options_deselect(repo: GitRepo) -> None:
+    edit_line(
+        repo.root / "src/shop/discounts.py", 9, "    return max(0, cents - to_cents(amount) + 0)"
+    )
+    result = _pytest(repo, "--impacta", "-k", "no_test_has_this_name")
+    assert "impacta: 0 selected" in result.stdout, result.stdout
+
+
 def test_failing_selected_test_fails_the_run(repo: GitRepo) -> None:
     edit_line(repo.root / "src/shop/money.py", 6, '    return f"{cents}"')
     result = _pytest(repo, "--impacta")

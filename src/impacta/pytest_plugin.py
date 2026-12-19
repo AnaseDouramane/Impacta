@@ -299,7 +299,7 @@ def _failing(config: pytest.Config) -> list[str]:
     return [test.path for test in state.selection.tests if FAILED in test.reasons]
 
 
-def pytest_report_collectionfinish(config: pytest.Config) -> list[str]:
+def pytest_report_collectionfinish(config: pytest.Config, items: list[pytest.Item]) -> list[str]:
     state = config.stash.get(_SESSION, None)
     if state is None:
         return []
@@ -314,8 +314,9 @@ def pytest_report_collectionfinish(config: pytest.Config) -> list[str]:
         lines += [f"  {reason}" for reason in selection.full_suite_reasons]
         return lines
     changed = len(selection.changed_files)
-    # Selected tests outside what pytest was asked to run do not count here.
-    count = len(selection.tests) if state.kept is None else state.kept
+    # Count what will run: selected tests outside what pytest was asked to run,
+    # or deselected afterwards by other options (-m, -k), do not count here.
+    count = len(selection.tests) if state.kept is None else min(state.kept, len(items))
     lines.append(
         f"impacta: {count} selected, {state.deselected} deselected; "
         f"{changed} file(s) changed since {selection.since}"
