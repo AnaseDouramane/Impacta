@@ -64,7 +64,7 @@ together, so treating them as independent would overstate the precision.
 
 ## Results
 
-The run used Impacta's code as of commit `ef01336`; nothing under `src/` has
+The run used Impacta's code as of commit `254b416`; nothing under `src/` has
 changed since. 101 commits, 199 injected bugs (146 detected by the full suite,
 counting 42 of 56 real fixes undone).
 
@@ -142,7 +142,7 @@ What changed:
 
 These fixes were made by studying the development projects, where the same
 measurement then found no miss in 129 test-code bugs. The held-out projects were
-then run again with new bugs (another seed) and the code frozen at `53a079d`:
+then run again with new bugs (another seed) and the code frozen at `db7e3fd`:
 
 | Change | Bugs | Impacta | Tests run (mean / median) | testmon | pytest-picked |
 | --- | ---: | ---: | ---: | ---: | ---: |
