@@ -1,4 +1,5 @@
 import shutil
+import sys
 from pathlib import Path
 
 import coverage
@@ -158,6 +159,9 @@ def test_runs_whole_suite(args: list[str], whole: bool) -> None:
     assert runs_whole_suite(args) is whole
 
 
+@pytest.mark.skipif(
+    sys.platform == "win32", reason="on Windows the folders of finished runs are left in place"
+)
 def test_each_run_works_in_a_folder_of_its_own(tmp_path: Path) -> None:
     import os
     import subprocess

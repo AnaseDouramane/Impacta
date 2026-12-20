@@ -1,10 +1,12 @@
 name: Docs
 
-# Builds the documentation site on every push to main and publishes it to
-# GitHub Pages (Settings > Pages > Source: GitHub Actions).
+# Builds the documentation site when it changes and publishes it to GitHub
+# Pages, once Pages is turned on (Settings > Pages > Source: GitHub Actions);
+# until then the publishing step is skipped rather than failing.
 on:
   push:
     branches: [main]
+    paths: ["docs/**", "mkdocs.yml", "README.md", "CHANGELOG.md", "src/**", ".github/workflows/docs.yml"]
   workflow_dispatch:
 
 permissions:
@@ -17,7 +19,22 @@ concurrency:
 jobs:
   build:
     runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      pages: read
+    outputs:
+      pages: ${{ steps.pages.outputs.enabled }}
     steps:
+      - id: pages
+        name: Is GitHub Pages turned on?
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          if gh api "repos/${{ github.repository }}/pages" --silent 2>/dev/null; then
+            echo "enabled=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "::notice::GitHub Pages is off: the site is built but not published."
+          fi
       - uses: actions/checkout@v7
       - uses: astral-sh/setup-uv@v7
       - run: uv run --only-group docs mkdocs build --strict
@@ -27,6 +44,7 @@ jobs:
 
   deploy:
     needs: build
+    if: needs.build.outputs.pages == 'true'
     runs-on: ubuntu-latest
     permissions:
       pages: write
