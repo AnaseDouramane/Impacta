@@ -250,7 +250,9 @@ class ImportTimeTracer:
             raise known
         return known
 
-    def _visible(self, outline: Outline, module: str, state: _State) -> tuple[Matcher, set[str]]:
+    def _visible(
+        self, outline: Outline, module: str, state: _State, *, tests: bool = False
+    ) -> tuple[Matcher, set[str]]:
         """How code in ``module`` can read rebound bindings, and the names it imports."""
         info = self.graph.modules.get(module)
         is_package = info.is_package if info is not None else False
@@ -281,13 +283,18 @@ class ImportTimeTracer:
                 if rebound:
                     matcher.modules.add(local)
                     matcher.module_attributes |= rebound
-        if "__doc__" in state.attributes and any(
-            (base if base is not None else name) in state.names
-            for base, aliases in _placed_imports(outline, module, is_package)
-            for name, _ in aliases
+        if (
+            tests
+            and "__doc__" in state.attributes
+            and any(
+                (base if base is not None else name) in state.names
+                for base, aliases in _placed_imports(outline, module, is_package)
+                for name, _ in aliases
+            )
         ):
-            # A docstring of the module changed: whatever its importers read
-            # __doc__ of may be the object it documents.
+            # A docstring of the module changed: a test reading __doc__ of
+            # what it imports from there may be reading that one. Library
+            # code reading __doc__ reads it of whatever it is given.
             matcher.attributes.add("__doc__")
         matcher.names |= imported
         return matcher, imported
@@ -310,7 +317,7 @@ class ImportTimeTracer:
             before = (state.size(), len(fixtures), len(autouse))
             for file, outline in outlines.items():
                 name = files[file]
-                matcher, imported = self._visible(outline, name, state)
+                matcher, imported = self._visible(outline, name, state, tests=True)
                 own = state.names.setdefault(name, set())
                 state.add(name, imported)
                 if not (matcher or fixtures):
@@ -346,7 +353,7 @@ class ImportTimeTracer:
             if file in autouse or any(is_in_scope(path, directory) for directory in scopes):
                 traced.add(path, f"an autouse fixture uses {shown}")
                 continue
-            matcher, _ = self._visible(outline, files[file], state)
+            matcher, _ = self._visible(outline, files[file], state, tests=True)
             if not matcher.may_match_reads(outline.reads) and not outline.requests & fixtures:
                 continue  # it reads none of them, and requests no affected fixture
             tree = self._tree(path, current=True)
