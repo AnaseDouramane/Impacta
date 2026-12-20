@@ -97,6 +97,26 @@ def test_impacta_catches_a_mutant_with_few_tests(tiny_env: RepoEnv) -> None:
     assert static.selected_tests == 3
 
 
+def test_evaluate_counts_every_failing_test_left_out() -> None:
+    from impacta.coverage import TestResult
+    from impacta_bench.runner import GroundTruth, SuiteRun
+
+    suite = SuiteRun(
+        {
+            "tests/test_a.py::t1": TestResult("failed", 1),
+            "tests/test_a.py::t2": TestResult("failed", 1),
+            "tests/test_b.py::t3": TestResult("failed", 1),
+        },
+        3.0,
+    )
+    truth = GroundTruth("killed", set(suite.results), suite)
+    one = evaluate("x", ["tests/test_a.py::t1"], False, truth)
+    assert one.caught  # one failing test is enough to be caught
+    assert one.killers_missed == 2  # but two failing tests were left out
+    assert evaluate("x", ["tests/test_a.py", "tests/test_b.py"], False, truth).killers_missed == 0
+    assert evaluate("x", [], True, truth).killers_missed == 0
+
+
 def test_evaluate_counts_misses() -> None:
     from impacta.coverage import TestResult
     from impacta_bench.runner import GroundTruth, SuiteRun

@@ -396,6 +396,9 @@ class SelectionOutcome:
     fallback_files: dict[str, str] = field(default_factory=dict)
     first_failure_seconds: float | None = None  # testing time until a killer has run
     error: str = ""  # set when the strategy could not select at all
+    # Tests the mutant makes fail that the selection leaves out. ``caught``
+    # asks for one failing test; this asks for every one of them.
+    killers_missed: int = 0
 
 
 def covers(selected: str, nodeid: str) -> bool:
@@ -423,10 +426,21 @@ def evaluate(
     else:
         chosen = [n for n in all_tests if any(covers(s, n) for s in selected)]
     caught = full_suite or any(any(covers(s, k) for s in selected) for k in truth.killers)
+    # Running any test of a file that no longer imports shows the error.
+    broken = truth.broken_files()
     if not caught:
-        # Running any test of a file that no longer imports shows the error.
-        broken = truth.broken_files()
         caught = any(s.split("::", 1)[0] in broken for s in selected)
+    selected_files = {s.split("::", 1)[0] for s in selected}
+    killers_missed = (
+        0
+        if full_suite
+        else sum(
+            1
+            for k in truth.killers
+            if not any(covers(s, k) for s in selected)
+            and not (k.split("::", 1)[0] in broken and k.split("::", 1)[0] in selected_files)
+        )
+    )
     return SelectionOutcome(
         strategy=name,
         caught=caught,
@@ -440,6 +454,7 @@ def evaluate(
         first_failure_seconds=first_failure(
             all_tests if full_suite else selected, durations, truth.killers
         ),
+        killers_missed=killers_missed,
     )
 
 

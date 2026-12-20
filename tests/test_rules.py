@@ -59,10 +59,33 @@ def test_conftest_scopes() -> None:
 def test_dependency_change_requires_full_suite(git_repo: GitRepo) -> None:
     repo = sample_repo_with_map(git_repo)
     pyproject = repo.root / "pyproject.toml"
-    pyproject.write_text(pyproject.read_text() + "\n[tool.other]\nflag = true\n")
+    pyproject.write_text(pyproject.read_text() + "\n[tool.pytest-other]\nflag = true\n")
     selection = select(load_config(repo.root))
     assert selection.needs_full_suite
     assert selection.full_suite_reasons == ["pyproject.toml changed and can affect every test"]
+
+
+@pytest.mark.parametrize(
+    ("addition", "affects"),
+    [
+        # A sponsor list (attrs), a linter: read by their tools, not by the tests.
+        ('[[tool.sponcon.sponsors]]\ntitle = "Polar"\n', False),
+        ("[tool.ruff]\nline-length = 99\n", False),
+        # pytest, its plugins and the build tools: they change what the tests see.
+        ('[tool.pytest-asyncio]\nmode = "auto"\n', True),
+        ("[tool.setuptools]\npackages = []\n", True),
+    ],
+)
+def test_only_pytest_and_build_tables_of_other_tools_count(addition: str, affects: bool) -> None:
+    before = '[project]\nname = "x"\n'
+    assert pyproject_affects_tests(before, before + addition) is affects
+
+
+def test_the_build_system_counts_until_installs_are_compared() -> None:
+    before = '[build-system]\nrequires = ["hatchling"]\n[project]\nname = "x"\n'
+    after = before.replace('"hatchling"', '"hatchling>=1.27"')
+    assert pyproject_affects_tests(before, after)
+    assert not pyproject_affects_tests(before, after, installs_checked=True)
 
 
 def test_conftest_change_selects_its_directory(git_repo: GitRepo) -> None:

@@ -46,6 +46,7 @@ jobs:
           - { repo: yamllint, set: all, steps: 50, mutants: 3 }
           - { repo: csvkit, set: all, steps: 50, mutants: 3 }
           - { repo: cookiecutter, set: all, steps: 50, mutants: 3 }
+          - { repo: attrs, set: all, steps: 50, mutants: 3 }
           # Frameworks: Django, FastAPI, asyncio in a monorepo.
           - { repo: django-rest-framework, set: frameworks, steps: 40, mutants: 2 }
           - { repo: langchain-core, set: frameworks, steps: 40, mutants: 2 }

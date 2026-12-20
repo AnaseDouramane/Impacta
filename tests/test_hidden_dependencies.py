@@ -170,3 +170,24 @@ def test_files_nothing_reads_select_nothing_new(git_repo: GitRepo, touched: str)
     repo = _project(git_repo, {"README.md": "# pkg\n"})
     (repo.root / touched).write_text((repo.root / touched).read_text() + "\n# edited\n")
     assert _selected(repo) <= {"tests/test_unrelated.py::test_unrelated"}
+
+
+def test_settings_a_root_conftest_reads_while_pytest_starts(git_repo: GitRepo) -> None:
+    settings = (
+        '[project]\nname = "pkg"\nversion = "0"\n'
+        '[tool.pytest.ini_options]\npythonpath = ["."]\ntestpaths = ["tests"]\n'
+        "[tool.shop]\nlimit = 3\n"
+    )
+    repo = _project(
+        git_repo,
+        {
+            "pyproject.toml": settings,
+            "conftest.py": "import tomllib\n\n"
+            "with open('pyproject.toml', 'rb') as handle:\n"
+            "    LIMIT = tomllib.load(handle)['tool']['shop']['limit']\n",
+            "tests/test_limit.py": "from conftest import LIMIT\n\n\n"
+            "def test_limit():\n    assert LIMIT == 3\n",
+        },
+    )
+    (repo.root / "pyproject.toml").write_text(settings.replace("limit = 3", "limit = 4"))
+    assert "tests/test_limit.py::test_limit" in _selected(repo)

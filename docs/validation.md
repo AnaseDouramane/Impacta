@@ -541,9 +541,6 @@ files reached by built paths were missed.
 
 Where testmon is faster, and why:
 
-- Recording what each test reads costs time on every measured run: about 5% on
-  click's tests measured locally. On projects where both tools pick much the same
-  tests, that decides it.
 - boltons and cookiecutter, by 3 and 5 s over 50 commits: within the noise of a
   shared runner, plus a few one-test runs where a test reads a file the commit changed.
 - click, by 9 s, and langchain-core, by 11 s: the selections are already small on

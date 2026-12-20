@@ -409,6 +409,7 @@ def run_chain(
 def _brief(outcome: Any) -> dict[str, Any]:
     return {
         "caught": outcome.caught,
+        "killers_missed": getattr(outcome, "killers_missed", 0),
         "selected_tests": outcome.selected_tests,
         "total_tests": outcome.total_tests,
         "selected_seconds": round(outcome.selected_seconds, 4),

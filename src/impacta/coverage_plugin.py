@@ -215,27 +215,77 @@ _touch_context = ""
 _touch_root = ""  # the project root, with a trailing separator
 _touch_skip: tuple[str, ...] = ()  # folders under it never recorded (Impacta's store, .git)
 _CODE_SUFFIXES = (".py", ".pyc", ".pyo", ".pyd", ".so", ".dll", ".dylib")
-_AUDITED = frozenset({"open", "os.listdir", "os.scandir", "glob.glob", "glob.glob/2"})
-_hooked: list[bool] = []
+_wrapped: list[bool] = []
 
 
 def _watch_files(data_file: Path) -> None:
-    """Note the project files each test reads and the folders it lists, through audit events.
+    """Note the project files each test reads and the folders it lists.
 
     Coverage shows the code a test runs; a data file, a template or a folder
-    of cases it loads shows only here. Python files are left out: coverage
-    and imports already account for them.
+    of cases it loads shows only here. ``open``, ``os.open``, ``os.listdir``
+    and ``os.scandir`` are wrapped (pathlib, glob and most libraries go
+    through them), which costs nothing for other calls; an audit hook would
+    see a few more but run on every audited event in the process. Python
+    files are left out: coverage and imports already account for them.
     """
-    global _touch_root, _touch_skip
+    global _touch_root, _touch_skip, _touch_context
     root = os.environ.get(ENV_ROOT) or os.getcwd()
     _touch_root = os.path.join(os.path.abspath(root), "")
     store = data_file.resolve().parents[2]  # <store>/<pytest|coverage>/<run>/.coverage
     _touch_skip = tuple(
         os.path.join(os.path.abspath(folder), "") for folder in (store, Path(root, ".git"))
     )
-    if not _hooked:
-        sys.addaudithook(_audit)
-        _hooked.append(True)
+    # Until the first test file is collected, what is read (a conftest.py at
+    # the root reading settings while pytest starts) counts for every test.
+    _touch_context = COLLECT_CONTEXT
+    if not _wrapped:
+        _wrap_file_calls()
+        _wrapped.append(True)
+
+
+def _wrap_file_calls() -> None:
+    import builtins
+    import functools
+    import io
+
+    real_open, real_os_open = builtins.open, os.open
+    real_listdir, real_scandir = os.listdir, os.scandir
+
+    @functools.wraps(real_open)
+    def open(file: Any, mode: str = "r", *args: Any, **kwargs: Any) -> Any:
+        if _touch_context:
+            _seen_open(file, mode, None)
+        return real_open(file, mode, *args, **kwargs)
+
+    @functools.wraps(real_os_open)
+    def os_open(path: Any, flags: int, *args: Any, **kwargs: Any) -> Any:
+        if _touch_context:
+            _seen_open(path, None, flags)
+        return real_os_open(path, flags, *args, **kwargs)
+
+    @functools.wraps(real_listdir)
+    def listdir(*args: Any, **kwargs: Any) -> Any:
+        if _touch_context:
+            _seen_listing(args[0] if args else kwargs.get("path"))
+        return real_listdir(*args, **kwargs)
+
+    @functools.wraps(real_scandir)
+    def scandir(*args: Any, **kwargs: Any) -> Any:
+        if _touch_context:
+            _seen_listing(args[0] if args else kwargs.get("path"))
+        return real_scandir(*args, **kwargs)
+
+    builtins.open = io.open = open
+    os.open = os_open
+    os.listdir = listdir
+    os.scandir = scandir
+    # Python 3.13's glob, which pathlib's glob uses, kept its own os.scandir.
+    import glob
+
+    globber = getattr(glob, "_StringGlobber", None)
+    held = vars(globber).get("scandir") if globber is not None else None
+    if isinstance(held, staticmethod) and held.__func__ is real_scandir:
+        globber.scandir = staticmethod(scandir)  # type: ignore[union-attr]
 
 
 # Modules that only carry a file operation out for their caller.
@@ -249,6 +299,8 @@ _PLUMBING = (
     "fnmatch",
     "io",
     "_pyio",
+    "codecs",
+    "impacta.coverage_plugin",
 )
 # Callers whose file operations are the test machinery's, not the tests':
 # pytest walking folders to collect, the import system, coverage, Impacta.
@@ -270,43 +322,42 @@ _MACHINERY = (
 
 
 def _by_machinery() -> bool:
-    frame: Any = sys._getframe(2)  # past this function and _audit: the code making the call
+    frame: Any = sys._getframe(1)
     while frame is not None:
         name = str(frame.f_globals.get("__name__", ""))
-        if name.split(".", 1)[0] not in _PLUMBING:
+        if name != "impacta.coverage_plugin" and name.split(".", 1)[0] not in _PLUMBING:
             return name.split(".", 1)[0] in _MACHINERY
         frame = frame.f_back
     return False
 
 
-def _audit(event: str, args: tuple[Any, ...]) -> None:
-    if event not in _AUDITED or not _touch_context or not _touch_root:
-        return
+def _seen_open(path: Any, mode: str | None, flags: int | None) -> None:
     try:
-        if event == "open":
-            path, mode, flags = args
-            if path is None or isinstance(path, int):
+        if path is None or isinstance(path, int) or not _touch_root:
+            return
+        if mode is not None:
+            if "r" not in mode and "+" not in mode:
                 return
-            if mode is not None:
-                if "r" not in mode and "+" not in mode:
-                    return
-            elif flags is not None and flags & 3 == os.O_WRONLY:
-                return
-            kind, relative = 0, _relative(path, code_too=False)
-        elif event.startswith("glob."):
-            pattern = os.fsdecode(args[0])
-            magic = min((i for i, c in enumerate(pattern) if c in "*?["), default=len(pattern))
-            kind, relative = 1, _relative(os.path.dirname(pattern[:magic]) or ".", code_too=True)
-        else:
-            path = args[0]
-            if isinstance(path, int):
-                return
-            kind, relative = 1, _relative("." if path is None else path, code_too=True)
-        # Last, as the dearest check, and only for the project's own files.
-        if relative is not None and not _by_machinery():
-            _touched.setdefault(_touch_context, (set(), set()))[kind].add(relative)
-    except Exception:  # an audit hook must never break the code it watches
+        elif flags is not None and flags & 3 == os.O_WRONLY:
+            return
+        _note(0, _relative(path, code_too=False))
+    except Exception:  # noting a read must never break the read
         return
+
+
+def _seen_listing(path: Any) -> None:
+    try:
+        if isinstance(path, int) or not _touch_root:
+            return
+        _note(1, _relative("." if path is None else path, code_too=True))
+    except Exception:
+        return
+
+
+def _note(kind: int, relative: str | None) -> None:
+    # Last, as the dearest check, and only for the project's own files.
+    if relative is not None and not _by_machinery():
+        _touched.setdefault(_touch_context, (set(), set()))[kind].add(relative)
 
 
 def _relative(path: Any, *, code_too: bool) -> str | None:

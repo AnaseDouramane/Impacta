@@ -30,6 +30,18 @@ def repo_summary(path: Path) -> dict[str, Any]:
         scored = [m for m in mutants if m.get(tool) and not m[tool].get("error")]
         return sum(1 for m in scored if m[tool]["caught"]), len(scored)
 
+    def failing_left_out(tool: str) -> tuple[int, int]:
+        """Of the tests the mutants make fail, how many the selection left out."""
+        scored = [
+            m
+            for m in mutants
+            if m.get(tool) and not m[tool].get("error") and "killers_missed" in m[tool]
+        ]
+        return (
+            sum(m[tool]["killers_missed"] for m in scored),
+            sum(len(m.get("killers", [])) for m in scored),
+        )
+
     def share(tool: str) -> float | None:
         values = [
             m[tool]["selected_tests"] / m[tool]["total_tests"]
@@ -46,6 +58,7 @@ def repo_summary(path: Path) -> dict[str, Any]:
         "testmon_missed": sum(len(u["testmon"]["missed"] or []) for u in testmon_ok),
         "testmon_ok": len(testmon_ok) == len(updates) and bool(updates),
         "mutants": {tool: caught(tool) for tool in ("impacta", "testmon")},
+        "failing_left_out": {tool: failing_left_out(tool) for tool in ("impacta", "testmon")},
         "share": {tool: share(tool) for tool in ("impacta", "testmon")},
         "seconds": {"full": full, "impacta": impacta, "testmon": testmon},
         "tests": updates[-1]["full"]["tests"] if updates else 0,
@@ -69,6 +82,7 @@ def render(results: Path) -> str:
     ]
     totals = {"commits": 0, "changes": 0, "im": 0, "tm": 0, "full": 0.0, "imt": 0.0, "tmt": 0.0}
     caught_totals = {"impacta": [0, 0], "testmon": [0, 0]}
+    left_out = {"impacta": [0, 0], "testmon": [0, 0]}
     for r in rows:
         mi, mt = r["mutants"]["impacta"], r["mutants"]["testmon"]
         si, st = r["share"]["impacta"], r["share"]["testmon"]
@@ -91,6 +105,8 @@ def render(results: Path) -> str:
         for tool in caught_totals:
             caught_totals[tool][0] += r["mutants"][tool][0]
             caught_totals[tool][1] += r["mutants"][tool][1]
+            left_out[tool][0] += r["failing_left_out"][tool][0]
+            left_out[tool][1] += r["failing_left_out"][tool][1]
     if rows:
         speedup = totals["full"] / totals["imt"] if totals["imt"] else float("inf")
         ci, ct = caught_totals["impacta"], caught_totals["testmon"]
@@ -101,6 +117,9 @@ def render(results: Path) -> str:
             f"- Real outcome changes (regressions and fixes): {totals['changes']}; "
             f"missed by Impacta: {totals['im']}, by testmon: {totals['tm']}.",
             f"- Mutants caught: Impacta {ci[0]}/{ci[1]}, testmon {ct[0]}/{ct[1]}.",
+            "- Every failing test selected (stricter): of the tests the mutants make fail, "
+            f"Impacta left out {left_out['impacta'][0]} of {left_out['impacta'][1]}, "
+            f"testmon {left_out['testmon'][0]} of {left_out['testmon'][1]}.",
             f"- Time over all commits: full suite {totals['full'] / 3600:.1f} h, "
             f"Impacta {totals['imt'] / 3600:.2f} h ({speedup:.1f}x faster, coverage included).",
         ]

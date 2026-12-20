@@ -303,3 +303,14 @@ install = [
     "responses>=0.25.0,<1.0.0", "pytest-socket>=0.7.0,<0.9.0", "blockbuster>=1.5.18,<1.6.0",
     "numpy>=2.1.0", "langchain-tests>=1.1.9,<2.0.0",
 ]
+
+[[repo]]
+name = "attrs"
+kind = "library"
+held-out = true
+url = "https://github.com/python-attrs/attrs.git"
+ref = "89350d09c3756e115917cf5c472cdb1313a239fd"
+source-paths = ["src"]
+test-paths = ["tests"]
+# attrs generates classes at import time (metaprogramming), a hard case for selection.
+install = ["pytest", "hypothesis", "cloudpickle", "zope.interface", "pympler"]

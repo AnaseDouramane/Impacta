@@ -378,6 +378,39 @@ def _ignore_added_markers(before: dict[str, Any], after: dict[str, Any]) -> None
             new["markers"] = old_markers
 
 
+# Tools whose settings change how the package is built or how pytest runs.
+_BUILD_TOOLS = {
+    "setuptools",
+    "setuptools_scm",
+    "setuptools-scm",
+    "hatch",
+    "poetry",
+    "pdm",
+    "flit",
+    "maturin",
+    "scikit-build",
+    "scikit-build-core",
+    "meson-python",
+    "uv",
+    "pixi",
+}
+
+
+def _tool_affects_tests(name: str) -> bool:
+    """Whether a ``[tool.<name>]`` table can change what the tests see.
+
+    pytest's own settings and its plugins' (``pytest``, ``pytest-asyncio``…)
+    and the build tools' can. Other tools' tables (linters, formatters, release
+    and sponsor lists) are read by those tools, not by the tests; a test or a
+    conftest.py that reads pyproject.toml itself is seen reading it and is
+    selected for any change to the file.
+    """
+    lowered = name.lower()
+    if lowered in _OTHER_TOOLS:
+        return False
+    return "pytest" in lowered or lowered in _BUILD_TOOLS
+
+
 def _table(data: dict[str, Any], keys: tuple[str, ...]) -> dict[str, Any] | None:
     for key in keys:
         value = data.get(key)
@@ -394,9 +427,14 @@ def _relevant(data: dict[str, Any], installs_checked: bool = False) -> dict[str,
         relevant["project"] = {k: v for k, v in relevant["project"].items() if k not in left_out}
     if installs_checked:
         relevant.pop("dependency-groups", None)
+        # How to build the package: what got built and installed is compared instead.
+        relevant.pop("build-system", None)
     if isinstance(relevant.get("tool"), dict):
-        other = _OTHER_TOOLS | (_DEPENDENCY_TOOLS if installs_checked else set())
-        relevant["tool"] = {k: v for k, v in relevant["tool"].items() if k not in other}
+        relevant["tool"] = {
+            k: v
+            for k, v in relevant["tool"].items()
+            if _tool_affects_tests(k) and not (installs_checked and k in _DEPENDENCY_TOOLS)
+        }
         pytest_table = relevant["tool"].get("pytest")
         if isinstance(pytest_table, dict):
             relevant["tool"]["pytest"] = {
@@ -406,6 +444,8 @@ def _relevant(data: dict[str, Any], installs_checked: bool = False) -> dict[str,
         if isinstance(poetry, dict):
             skip = _POETRY_METADATA | (_POETRY_DEPENDENCIES if installs_checked else set())
             relevant["tool"]["poetry"] = {k: v for k, v in poetry.items() if k not in skip}
+        if not relevant["tool"]:
+            del relevant["tool"]
     return relevant
 
 
