@@ -7,7 +7,7 @@ import json
 import sqlite3
 import zlib
 from collections.abc import Collection, Iterable, Mapping
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from pathlib import Path
 from types import TracebackType
@@ -29,12 +29,13 @@ from impacta.baseline import (
 from impacta.config import Config
 from impacta.environment import Environment
 from impacta.git import GitError, head_state
+from impacta.installed import InstalledCode
 from impacta.log import event, get_logger
 from impacta.results import TestResult
 
 logger = get_logger("store")
 
-SCHEMA_VERSION = 11
+SCHEMA_VERSION = 12
 MAP_FILENAME = "map.sqlite"
 COMPLETE = "complete"  # meta key: the map was built from the whole suite
 HISTORY_RUNS = 200
@@ -234,6 +235,10 @@ class CoverageSnapshot:
 
     by_test: dict[str, dict[str, Lines]]
     import_time: dict[str, Lines]
+    # Copies of the project's packages the tests ran (pip install without -e),
+    # and their sources; and loaded copies that could not be measured.
+    installed: dict[str, str] = field(default_factory=dict)
+    unmeasured: list[str] = field(default_factory=list)
 
     @property
     def files(self) -> set[str]:
@@ -761,6 +766,19 @@ class CoverageMap:
 
     def set_environment(self, environment: Environment) -> None:
         self.set_meta("environment", json.dumps(environment.to_meta(), sort_keys=True))
+
+    def installed_code(self) -> InstalledCode | None:
+        """The installed copies of the project the map's tests ran, if any."""
+        try:
+            raw = json.loads(self.get_meta("installed") or "{}")
+            copies = {str(k): str(v) for k, v in raw["copies"].items()}
+            other = {str(k): str(v) for k, v in raw["differing"].items()}
+        except (ValueError, KeyError, AttributeError):
+            return None
+        return InstalledCode(copies, other) if copies else None
+
+    def set_installed_code(self, code: InstalledCode) -> None:
+        self.set_meta("installed", json.dumps(code.to_meta(), sort_keys=True))
 
     def _insert_touches(
         self, results: Mapping[str, TestResult], test_ids: Mapping[str, int]

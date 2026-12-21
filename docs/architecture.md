@@ -135,6 +135,10 @@ A few more checks keep the map honest:
   different Python or an upgraded, added or removed package runs the full suite once.
   Reading package metadata is skipped while the interpreter and its `site-packages`
   directories are untouched, so the check costs microseconds;
+- when the tests import an installed copy of the project (`pip install .`), the copy is
+  measured and its lines count for the source files. Where the two differ, the map
+  remembers the copy's content: a change on either side runs the full suite. A run
+  whose copy is behind the source does not move the map (`installed.py`);
 - `--impacta-env NAME` (or `IMPACTA_ENV`) keeps a separate map per environment, for
   tox environments or a CI matrix;
 - in CI, every full run first asks what a selected run would have picked, then
@@ -179,6 +183,7 @@ added by implementing the required methods and registering it with
 | --- | --- |
 | `languages/` | What depends on the language: `python.py` |
 | `coverage_plugin.py`, `coverage.py` | Python: run pytest with per-test contexts |
+| `installed.py` | Python: find installed copies of the project and compare them with its source |
 | `imports.py`, `graph.py`, `discovery.py`, `cache.py` | Python: the import graph |
 | `bindings.py`, `import_time.py`, `test_changes.py` | Python: following names |
 | `store.py`, `status.py`, `results.py` | The SQLite map, its freshness, run results |

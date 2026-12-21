@@ -28,6 +28,7 @@ from impacta.config import Config
 from impacta.engine import EngineSelection
 from impacta.engine import select as select_tests
 from impacta.environment import ProbeError, probe, project_name
+from impacta.installed import InstalledCode, differing
 from impacta.languages import language_for
 from impacta.log import event, get_logger
 from impacta.results import Collection, TestResult
@@ -149,7 +150,13 @@ def finish_run(
         if changed:
             logger.warning(event("files changed while the tests ran", files=changed[:5]))
             return Recorded("kept", f"{', '.join(changed[:3])} changed while the tests ran")
+        if snapshot.unmeasured:
+            return Recorded("kept", _cannot_measure(snapshot.unmeasured))
+        shas = {path: state.sha for path, state in start.manifest.items()}
         if whole_suite or (start.rebuild and collection is not None):
+            store.set_installed_code(
+                InstalledCode(snapshot.installed, differing(snapshot.installed, shas))
+            )
             store.replace_all(snapshot, root, results, complete=complete)
             store.stamp(root, start.manifest)
             _record_environment(store, config, runner)
@@ -159,6 +166,14 @@ def finish_run(
             return Recorded("built", pending=len(pending), pending_here=_asked(pending, collection))
         if start.rebuild:
             return Recorded("kept", "the map needs a run of the whole suite")
+        before = store.installed_code() or InstalledCode({}, {})
+        copies = {**before.copies, **snapshot.installed}
+        now = differing(copies, shas)
+        outdated = sorted(path for path in now if before.differing.get(path) != now[path])
+        if outdated:
+            # These tests ran something else than the files the map would record.
+            return Recorded("kept", outdated_copy(outdated))
+        store.set_installed_code(InstalledCode(copies, now))
         owed = {**store.pending(), **start.owed}
         pending = still_owed(owed, results, collection, root)
         pending.update(_failures(results, collection))
@@ -172,6 +187,22 @@ def finish_run(
         store.set_pending(pending)
         store.stamp_commit(root)
         return Recorded("updated", pending=len(pending), pending_here=_asked(pending, collection))
+
+
+def outdated_copy(paths: list[str]) -> str:
+    """Say that tests run an installed copy that is not the project's code."""
+    shown = ", ".join(paths[:3]) + (f" and {len(paths) - 3} more" if len(paths) > 3 else "")
+    return (
+        f"the tests run an installed copy of the project that differs in {shown}; "
+        "install it again, or once with pip install -e ."
+    )
+
+
+def _cannot_measure(files: list[str]) -> str:
+    return (
+        f"the tests run an installed copy of the project that cannot be measured ({files[0]}); "
+        "install it with pip install -e ."
+    )
 
 
 def _not_run_since_build(

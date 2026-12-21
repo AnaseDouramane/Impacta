@@ -52,6 +52,7 @@ class CIResult:
             and not self.sharded
             and self.report is not None
             and self.report.ran > 0
+            and not self.report.map_note
         )
 
     def outputs(self) -> dict[str, str]:
@@ -162,6 +163,10 @@ def run_ci(
         result = _run_full(config, base, pytest_args, env.get("GITHUB_EVENT_NAME") or "full mode")
     else:
         result = _run(config, base, pytest_args)
+    if result.report is not None and result.report.map_note:
+        result.notes.append(result.report.map_note)
+    elif result.selection is not None and result.selection.warning:
+        result.notes.append(result.selection.warning)
     write_outputs(result, env)
     return result
 

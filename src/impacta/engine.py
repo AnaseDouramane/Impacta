@@ -27,6 +27,7 @@ from impacta.git import (
     run_git,
     working_tree_changes,
 )
+from impacta.installed import compare
 from impacta.languages import Analysis, Language, language_for
 from impacta.llm.client import LLMClient
 from impacta.llm.usage import Prices
@@ -62,6 +63,8 @@ class EngineSelection:
     references: dict[str, list[str]] = field(default_factory=dict)  # changed -> files naming it
     llm: dict[str, object] | None = None  # what the model was asked and what it added
     full_suite_reasons: list[str] = field(default_factory=list)
+    # Files edited since the project was installed without -e: tests run the old code.
+    outdated_copies: list[str] = field(default_factory=list)
     flaky_tests: list[str] = field(default_factory=list)
     dropped_by_budget: list[str] = field(default_factory=list)
     estimated_seconds: float | None = None
@@ -82,6 +85,15 @@ class EngineSelection:
     @property
     def needs_full_suite(self) -> bool:
         return bool(self.full_suite_reasons)
+
+    @property
+    def warning(self) -> str:
+        """What keeps the selected tests from testing the change, if anything."""
+        if not self.outdated_copies:
+            return ""
+        from impacta.recording import outdated_copy  # recording imports this module
+
+        return outdated_copy(self.outdated_copies)
 
     @property
     def untraced_changes(self) -> list[str]:
@@ -108,6 +120,7 @@ class EngineSelection:
             "fallback_files": self.fallback_files,
             "never_imported": self.never_imported,
             "ignored_files": self.ignored_files,
+            "outdated_copies": self.outdated_copies,
             "non_code_changes": self.non_code_changes,
             "references": self.references,
             "untraced_changes": self.untraced_changes,
@@ -255,6 +268,7 @@ def _select(
                 _drop_uncollected_test_files(found, store, analysis, since_map, read_before)
             _merge(selection, static, coverage=coverage)
             _check_environment(selection, store, config, runner)
+            _check_installed_code(selection, store, current)
         selection.changed_files = sorted({change.path for change in changes})
         selection.non_code_changes = runtime_changes(
             [path for path in selection.unmapped_files if not language.is_rule_file(path)],
@@ -493,6 +507,23 @@ def _check_environment(
     shown = "; ".join(differences[:3])
     more = f" (and {len(differences) - 3} more)" if len(differences) > 3 else ""
     selection.full_suite_reasons.append(f"the test environment changed: {shown}{more}")
+
+
+def _check_installed_code(
+    selection: EngineSelection, store: CoverageMap, current: Manifest
+) -> None:
+    """Compare the installed copy the tests run, if they run one, with the project."""
+    recorded = store.installed_code()
+    if recorded is None:
+        return
+    old = {path: state.sha for path, state in store.manifest().items()}
+    new = {path: state.sha for path, state in current.items()}
+    unknown, selection.outdated_copies = compare(recorded, old, new)
+    if unknown:
+        shown = ", ".join(unknown[:3]) + (f" and {len(unknown) - 3} more" if unknown[3:] else "")
+        selection.full_suite_reasons.append(
+            f"the installed copy of the project is not the one the map was made with: {shown}"
+        )
 
 
 def _add_pending(selection: EngineSelection, pending: dict[str, str]) -> None:

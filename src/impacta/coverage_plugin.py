@@ -29,6 +29,8 @@ from typing import Any
 import coverage
 import pytest
 
+from impacta.installed import Copy, SourceFinder, find_copies, unmeasured, write_report
+
 ENV_DATA_FILE = "IMPACTA_COVERAGE_DATA"
 ENV_SOURCES = "IMPACTA_COVERAGE_SOURCES"
 ENV_REPORT = "IMPACTA_REPORT"
@@ -63,6 +65,7 @@ _rootpath: Path | None = None
 _finished = False
 _child_config = ""  # configuration file for child processes, while measuring
 _sources: list[str] = []  # what is measured, resolved
+_installed = SourceFinder(())  # copies of the project's code outside its source paths
 
 
 def project_nodeid(nodeid: str, rootpath: Path | None = None) -> str:
@@ -88,6 +91,7 @@ def start() -> None:
     _take_over_from_parent_run()
     sources = [path for path in os.environ.get(ENV_SOURCES, "").split(os.pathsep) if path]
     _sources[:] = [str(Path(source).resolve()) for source in sources]
+    sources += _add_installed_copies(Path(data_file), sources)
     _coverage = coverage.Coverage(
         data_file=data_file,
         # One data file per process, so pytest-xdist workers do not overwrite
@@ -106,7 +110,15 @@ def start() -> None:
     _coverage.set_option("run:core", "sysmon" if _sysmon else "ctrace")
     # With pytest-xdist the main process runs no test, and has nothing to report.
     # Contexts do work with sys.monitoring here: events restart at every switch.
-    _coverage.set_option("run:disable_warnings", ["no-data-collected", "no-sysmon-context"])
+    _coverage.set_option(
+        "run:disable_warnings",
+        [
+            "no-data-collected",
+            "no-sysmon-context",
+            "module-not-imported",
+            "module-not-measured",
+        ],
+    )
     global _owner, _child_config
     _owner = os.getpid()
     _watch_files(Path(data_file))
@@ -120,6 +132,28 @@ def start() -> None:
         )
         _fork_hook.append(True)
     _coverage.start()
+
+
+def _add_installed_copies(data_file: Path, sources: Sequence[str]) -> list[str]:
+    """Measure the copies of the project that ``pip install .`` made, too.
+
+    Without ``-e`` the tests import those, not the files in the project: see
+    ``impacta.installed``. Returns what to add to coverage.py's sources.
+    """
+    global _installed
+    copies: list[Copy] = find_copies(sources, sys.path, _project_root()) if sources else []
+    _installed = SourceFinder(copies)
+    if copies:
+        # Now, not only at the end: a process that never gets there leaves
+        # coverage data all the same, and it could not be told what it is of.
+        write_report(data_file.parent, copies)
+    for copy in copies:
+        _sources.extend(dict.fromkeys((copy.installed, os.path.realpath(copy.installed))))
+    return [copy.module or copy.installed for copy in copies]
+
+
+def _project_root() -> Path:
+    return Path(os.environ.get(ENV_ROOT) or os.getcwd())
 
 
 def _take_over_from_parent_run() -> None:
@@ -366,6 +400,8 @@ def _relative(path: Any, *, code_too: bool) -> str | None:
     if not code_too and name.endswith(_CODE_SUFFIXES):
         return None
     name = os.path.normpath(os.path.join(os.getcwd(), name))
+    if _installed and (copied := _installed.find(name)) is not None:
+        name = copied[1]  # package data read from the installed copy
     if not name.startswith(_touch_root) and name + os.sep != _touch_root:
         return None
     if any(name.startswith(skip) or name + os.sep == skip for skip in _touch_skip):
@@ -540,7 +576,7 @@ def _watch_for_exec() -> None:
     events = monitoring.events
 
     def in_project(filename: str) -> bool:
-        return filename != own and any(filename.startswith(root) for root in roots)
+        return filename != own and any(f"{filename}{os.sep}".startswith(root) for root in roots)
 
     def dirty() -> None:
         if not ran:
@@ -891,4 +927,8 @@ def finish() -> None:
         return
     _coverage.stop()
     _coverage.save()
+    data_file = os.environ.get(ENV_DATA_FILE)
+    missed = unmeasured(_installed, _project_root())
+    if data_file and missed:
+        write_report(Path(data_file).parent, _installed.copies, missed)
     _coverage = None

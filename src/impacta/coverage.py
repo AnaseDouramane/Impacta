@@ -30,6 +30,7 @@ from impacta.coverage_plugin import (
     ENV_SOURCES,
     FIXTURE_CONTEXT,
 )
+from impacta.installed import REPORT, SourceFinder, read_reports
 from impacta.log import event, get_logger
 from impacta.results import Collection, CoverageRun, CoverageRunError, TestResult
 from impacta.store import CoverageSnapshot
@@ -240,6 +241,7 @@ def clear_work_dir(work_dir: Path) -> None:
         *work_dir.glob("results.json*"),
         *work_dir.glob("collection.json*"),
         *work_dir.glob("run-only.json"),
+        *work_dir.glob(f"{REPORT}.*"),
         *work_dir.glob("fork-exec-*"),
     ]:
         leftover.unlink()
@@ -351,6 +353,9 @@ def read_coverage_data(
     from its SQLite file and kept packed: unpacking them, or asking
     coverage.py which contexts ran each line, takes gigabytes of memory on a
     suite of tens of thousands of tests.
+
+    Lines run in an installed copy of the project count for its source file;
+    every line of it does when the copy is not the same (``impacta.installed``).
     """
     by_test: dict[str, dict[str, bytes]] = defaultdict(dict)
     fixtures: dict[str, dict[str, bytes]] = defaultdict(dict)
@@ -358,28 +363,60 @@ def read_coverage_data(
     root = root.resolve()
     # Packages of the same monorepo, beyond root: kept as ../ paths.
     beyond = [(root / folder).resolve() for folder in outside]
-    relative_paths: dict[int, str | None] = {}
+    copies, missed = read_reports(data_file.parent)
+    finder = SourceFinder(copies)
+    used: dict[str, str] = {}  # the copies something ran in
+    installed: dict[str, tuple[str, str, str]] = {}  # measured path -> copy, source, project path
+    every_line: dict[str, bytes | None] = {}
+    other_content: dict[str, bool] = {}
+
+    def in_project(measured: str) -> str | None:
+        """The project path of a measured file; that of its source for an installed copy."""
+        match = finder.find(measured) if finder else None
+        path = Path(match[1] if match else measured).resolve()
+        if match and not path.is_file():
+            return None
+        if path.is_relative_to(root):
+            relative = path.relative_to(root).as_posix()
+        elif any(path.is_relative_to(folder) for folder in beyond):
+            relative = Path(os.path.relpath(path, root)).as_posix()
+        else:
+            return None
+        if match:
+            source = Path(os.path.relpath(match[0].source, root)).as_posix()
+            installed[measured] = (match[0].installed, source, relative)
+        return relative
+
+    def ran(measured: str, bits: bytes) -> bytes:
+        """The lines a measured file adds to its project path."""
+        if measured not in installed:
+            return bits
+        copy, source, relative = installed[measured]
+        used[copy] = source
+        if measured not in other_content:
+            other_content[measured] = not _same_content(Path(measured), root / relative)
+        if not other_content[measured]:
+            return bits
+        if relative not in every_line:
+            every_line[relative] = _all_lines(root / relative)
+        return every_line[relative] or bits
+
+    relative_paths: dict[int, tuple[str, str | None]] = {}
     connection = sqlite3.connect(f"file:{data_file}?mode=ro", uri=True)
     try:
         for file_id, measured in connection.execute("SELECT id, path FROM file"):
-            path = Path(measured).resolve()
-            if path.is_relative_to(root):
-                relative_paths[int(file_id)] = path.relative_to(root).as_posix()
-            elif any(path.is_relative_to(folder) for folder in beyond):
-                relative_paths[int(file_id)] = Path(os.path.relpath(path, root)).as_posix()
-            else:
-                relative_paths[int(file_id)] = None
+            relative_paths[int(file_id)] = (str(measured), in_project(str(measured)))
         contexts = {
             int(context_id): str(name)
             for context_id, name in connection.execute("SELECT id, context FROM context")
         }
         rows = connection.execute("SELECT file_id, context_id, numbits FROM line_bits")
         for file_id, context_id, numbits in rows:
-            relative = relative_paths.get(int(file_id))
+            measured, relative = relative_paths.get(int(file_id), ("", None))
             if relative is None:
                 continue
             context = contexts.get(int(context_id), "")
-            bits = bytes(numbits)
+            bits = ran(measured, bytes(numbits))
             if context.startswith(FIXTURE_CONTEXT):
                 target = fixtures[context.removeprefix(FIXTURE_CONTEXT)]
             elif context:
@@ -392,7 +429,6 @@ def read_coverage_data(
         raise CoverageRunError(f"cannot read coverage data {data_file}: {exc}") from exc
     finally:
         connection.close()
-    every_line: dict[str, bytes | None] = {}
     for nodeid, result in (results or {}).items():
         for name in result.fixtures:
             for file, bits in fixtures.get(name, {}).items():
@@ -400,15 +436,12 @@ def read_coverage_data(
                 by_test[nodeid][file] = numbits_union(mine, bits) if mine is not None else bits
         # A forked child is not measured: it may run any line of what was loaded.
         for measured in result.forked:
-            path = Path(measured).resolve()
-            if path.is_relative_to(root):
-                relative = path.relative_to(root).as_posix()
-            elif any(path.is_relative_to(folder) for folder in beyond):
-                relative = Path(os.path.relpath(path, root)).as_posix()
-            else:
+            relative = in_project(measured)
+            if relative is None:
                 continue
+            ran(measured, b"")
             if relative not in every_line:
-                every_line[relative] = _all_lines(path)
+                every_line[relative] = _all_lines(root / relative)
             whole = every_line[relative]
             if whole is None:
                 continue
@@ -417,4 +450,13 @@ def read_coverage_data(
     return CoverageSnapshot(
         by_test={nodeid: dict(files) for nodeid, files in by_test.items()},
         import_time=dict(import_time),
+        installed=used,
+        unmeasured=missed,
     )
+
+
+def _same_content(a: Path, b: Path) -> bool:
+    try:
+        return a.read_bytes() == b.read_bytes()
+    except OSError:
+        return False

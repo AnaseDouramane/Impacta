@@ -28,6 +28,7 @@ class RunReport:
     seconds: float = 0.0
     failures: list[dict[str, str]] = field(default_factory=list)  # node id and message
     output: str = ""
+    map_note: str = ""  # why the map was not updated, if it was not
 
     @property
     def ran(self) -> int:
@@ -76,7 +77,7 @@ def run_selection(
         and language.runs_whole_suite(pytest_args)
         and (collection is None or all(item in result.results for item in collection.items))
     )
-    finish_run(
+    recorded = finish_run(
         config,
         start,
         result.results,
@@ -86,6 +87,8 @@ def run_selection(
         runner=python,
     )
     report = summarize_run(result, selection.needs_full_suite)
+    if recorded.action == "kept":
+        report.map_note = f"the map was not updated ({recorded.detail})"
     save_last_run(config, selection, report)
     return report
 

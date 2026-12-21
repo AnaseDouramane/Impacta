@@ -320,6 +320,8 @@ def pytest_report_collectionfinish(config: pytest.Config, items: list[pytest.Ite
         f"impacta: {count} selected, {state.deselected} deselected; "
         f"{changed} file(s) changed since {selection.since}"
     )
+    if selection.warning:
+        lines.append(f"impacta: {selection.warning}")
     if selection.dropped_by_budget:
         lines.append(f"impacta: {len(selection.dropped_by_budget)} left out by the time budget")
     return lines

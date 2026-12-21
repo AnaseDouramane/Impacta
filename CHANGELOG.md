@@ -131,6 +131,12 @@ version can change behaviour or configuration.
 - A base that is not a ref but names a file or folder is an error. git took it for
   a path, and tests were selected from the wrong comparison.
 - `impacta ci run` reports a base git does not know as an error, not a traceback.
+- A project installed without `-e` (`pip install .`) had its changes select nothing:
+  its tests import the copy in `site-packages`, which was not measured, so a pull
+  request that broke a test could pass. The copy is measured now, and what runs in it
+  counts for the source file. An installed copy that is out of date is reported, and
+  one that cannot be compared or measured runs the full suite. Maps recorded before
+  this are rebuilt by the next run.
 - The package check read Impacta's own environment, not the tests', when both
   are virtual environments linked to the same Python: an upgraded package in
   the project's environment did not run the whole suite.
