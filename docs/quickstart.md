@@ -6,7 +6,8 @@ Python project tested with pytest. Git is optional.
 ## 1. Install and run
 
 ```bash
-pip install impacta        # or: uv add --dev impacta
+pip install "git+https://github.com/AnaseDouramane/Impacta.git"
+# or: uv add --dev "git+https://github.com/AnaseDouramane/Impacta.git"
 pytest --impacta
 ```
 

@@ -109,7 +109,7 @@ Outputs: `mode`, `selected`, `failed`.
 The action is a thin wrapper around one command, which works anywhere:
 
 ```bash
-pip install impacta
+pip install "git+https://github.com/AnaseDouramane/Impacta.git"
 impacta ci run --base origin/main --mode selected   # on change requests
 impacta ci run --mode full                          # on the main branch, then cache .impacta/
 ```

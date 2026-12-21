@@ -1,7 +1,9 @@
 """MCP server: lets coding agents ask Impacta which tests to run, and run them.
 
-Install with ``pip install impacta[mcp]`` and start with ``impacta mcp``. The
-server speaks MCP over stdio and works on the project it is started in.
+Install with
+``pip install "impacta[mcp] @ git+https://github.com/AnaseDouramane/Impacta.git"``
+and start with ``impacta mcp``. The server speaks MCP over stdio and works on the
+project it is started in.
 """
 
 from __future__ import annotations

@@ -3,13 +3,10 @@
 **Run only the tests your change affects.**
 
 [![CI](https://github.com/AnaseDouramane/Impacta/actions/workflows/ci.yml/badge.svg)](https://github.com/AnaseDouramane/Impacta/actions/workflows/ci.yml)
-[![Docs](https://github.com/AnaseDouramane/Impacta/actions/workflows/docs.yml/badge.svg)](https://anasedouramane.github.io/Impacta/)
-[![PyPI](https://img.shields.io/pypi/v/impacta)](https://pypi.org/project/impacta/)
-[![Python](https://img.shields.io/pypi/pyversions/impacta)](https://pypi.org/project/impacta/)
 [![License](https://img.shields.io/github/license/AnaseDouramane/Impacta)](LICENSE)
 
-**[Documentation](https://anasedouramane.github.io/Impacta/)** ·
-[Quickstart](https://anasedouramane.github.io/Impacta/quickstart/) ·
+**[Documentation](docs/index.md)** ·
+[Quickstart](docs/quickstart.md) ·
 [Benchmark](bench/results/REPORT.md) ·
 [Changelog](CHANGELOG.md)
 
@@ -132,12 +129,9 @@ yamllint. The [method](bench/README.md) and the raw results are in [`bench/`](be
 ## Usage
 
 ```bash
-pip install impacta
+pip install "git+https://github.com/AnaseDouramane/Impacta.git"
 pytest --impacta
 ```
-
-Until the next release reaches PyPI, install it from GitHub:
-`pip install "impacta @ git+https://github.com/AnaseDouramane/Impacta"`.
 
 That is all. The first run runs your tests as usual and records which lines each one
 executes. Every run after that runs only the tests that the changes since the
@@ -179,7 +173,7 @@ In CI, the GitHub Action runs only the affected tests on pull requests, the full
 suite on `main`, and checks on every full run whether selection would have missed a
 failure. See [docs/ci.md](docs/ci.md).
 
-For coding agents there is an MCP server (`pip install "impacta[mcp]"`, then
+For coding agents there is an MCP server (`pip install "impacta[mcp] @ git+https://github.com/AnaseDouramane/Impacta.git"`, then
 `impacta mcp`): agents call `select_tests` and `run_impacted_tests` and get
 failures back as the failing line and the error. See [docs/mcp.md](docs/mcp.md).
 
@@ -242,7 +236,7 @@ enabled = false
   its map (one coverage tracer at a time).
 
 The full list of known false negatives, and what to do about each, is in
-[the docs](https://anasedouramane.github.io/Impacta/limitations/).
+[docs/limitations.md](docs/limitations.md).
 
 ## Development
 

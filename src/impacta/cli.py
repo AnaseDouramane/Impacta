@@ -498,13 +498,17 @@ def _edited_during_run(
 def mcp(project: ProjectOption = Path()) -> None:
     """Start the MCP server on stdio, for coding agents.
 
-    Needs the extra: ``pip install impacta[mcp]``.
+    Needs the ``mcp`` extra; without it, this command prints how to install it.
     """
     config = _load(project)
     try:
         from impacta.mcp_server import create_server
     except ImportError as exc:
-        typer.echo("The MCP server needs an extra: pip install 'impacta[mcp]'", err=True)
+        typer.echo(
+            "The MCP server needs an extra: pip install "
+            '"impacta[mcp] @ git+https://github.com/AnaseDouramane/Impacta.git"',
+            err=True,
+        )
         raise typer.Exit(1) from exc
     create_server(config.root).run("stdio")
 
