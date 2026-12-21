@@ -201,6 +201,8 @@ def selection_report(selection: EngineSelection, max_tests: int = MAX_TESTS) -> 
             f"{len(selection.tests)} test(s) affected by {len(selection.changed_files)} "
             f"changed file(s) since {selection.since}."
         )
+    if selection.warning:
+        summary += f" Warning: {selection.warning}"
     if selection.untraced_changes:
         summary += " Not traced: " + ", ".join(selection.untraced_changes) + "."
     tests = [{"nodeid": t.path, "reasons": list(t.reasons)} for t in selection.tests]

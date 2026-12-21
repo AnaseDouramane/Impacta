@@ -355,6 +355,8 @@ def _print_selection(selection: EngineSelection) -> None:
             console.print(
                 f"  {escape(test.path)}{marker}  [dim]{escape('; '.join(test.reasons))}[/dim]"
             )
+    if selection.warning:
+        console.print(f"[yellow]Warning: {escape(selection.warning)}[/yellow]")
     if selection.untraced_changes:
         console.print(
             f"[yellow]Not traced (nothing refers to them): "
@@ -404,6 +406,8 @@ def run(
     selection = _select_or_exit(config, base, budget, llm, offline, runner=python or sys.executable)
     if not selection.needs_full_suite and not selection.tests:
         console.print(f"No tests affected by changes since {selection.since}.")
+        if selection.warning:
+            console.print(f"[yellow]But {escape(selection.warning)}[/yellow]")
         return
     tests = [] if selection.needs_full_suite else selection.nodeids
     label = "the full suite" if selection.needs_full_suite else f"{len(tests)} test(s)"
@@ -414,6 +418,8 @@ def run(
         console.print(f"[red]Could not run the tests.[/red]\n{escape(str(exc))}")
         raise typer.Exit(2) from exc
     typer.echo(report.output.rstrip())
+    if report.map_note:
+        console.print(f"[yellow]impacta: {escape(report.map_note)}[/yellow]")
     raise typer.Exit(report.exit_code)
 
 

@@ -36,6 +36,12 @@ known to cause one, what Impacta does about each, and what you can do.
 - In a monorepo, a package tracks the sibling packages installed in editable mode
   (a uv workspace, `pip install -e ../core`): a change there selects the tests that
   run it.
+- A project installed as a copy (`pip install .`, without `-e`) has its tests run that
+  copy: it is measured, and what runs there counts for the source file it was made
+  from. When the copy and the source differ, Impacta says so and does not take the
+  change for tested; when the copy is not the one the map was made with, it runs the
+  full suite. A copy it cannot measure (compiled modules, a package the build
+  renames) leaves no map, so every run is a full one.
 - Every file a test opens to read, and every folder it lists, while it runs (in its
   fixtures and while its file is collected too) is recorded: a change to the file, or
   a file added to or removed from the folder, selects the test, however the path was
