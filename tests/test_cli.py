@@ -1,4 +1,5 @@
 import json
+import shutil
 import subprocess
 import sys
 from pathlib import Path
@@ -150,6 +151,28 @@ def test_select_command_bad_base(git_repo: GitRepo) -> None:
     repo = sample_repo_with_map(git_repo)
     result = runner.invoke(app, ["select", "--project", str(repo.root), "--base", "nope"])
     assert result.exit_code == 2
+
+
+@pytest.mark.parametrize("command", [["select"], ["run"], ["ci", "run"]])
+@pytest.mark.parametrize("with_map", [True, False])
+def test_base_cannot_be_a_git_option(git_repo: GitRepo, command: list[str], with_map: bool) -> None:
+    repo = sample_repo_with_map(git_repo)
+    if not with_map:
+        shutil.rmtree(repo.root / ".impacta")
+    victim = repo.write("notes.txt", "keep me")
+    base = f"--output={victim.as_posix()}"
+    result = runner.invoke(app, [*command, "--project", str(repo.root), "--base", base])
+    assert result.exit_code == 2, result.output
+    assert "not a git ref" in result.output
+    assert victim.read_text(encoding="utf-8") == "keep me"
+
+
+def test_ci_run_command_bad_base(git_repo: GitRepo) -> None:
+    repo = sample_repo_with_map(git_repo)
+    args = ["ci", "run", "--project", str(repo.root), "--mode", "selected", "--base", "nope"]
+    result = runner.invoke(app, args)
+    assert result.exit_code == 2, result.output
+    assert "nope" in result.output
 
 
 def test_run_command_runs_affected_tests_and_updates_map(git_repo: GitRepo) -> None:

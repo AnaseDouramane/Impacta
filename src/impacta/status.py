@@ -5,7 +5,7 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 from pathlib import Path
 
-from impacta.git import GitError, run_git
+from impacta.git import GitError, check_ref, run_git
 from impacta.store import CoverageMap, file_sha
 
 
@@ -61,6 +61,7 @@ def map_status(store: CoverageMap, root: Path) -> MapStatus:
         return status
     if status.commit:
         try:
+            check_ref(status.commit)
             run_git(root, "merge-base", "--is-ancestor", status.commit, status.head)
             count = run_git(root, "rev-list", "--count", f"{status.commit}..{status.head}")
             status.commits_behind = int(count.strip())

@@ -23,6 +23,7 @@ from impacta.git import (
     FileLineChanges,
     GitError,
     changed_lines,
+    check_ref,
     run_git,
     working_tree_changes,
 )
@@ -172,6 +173,8 @@ def _select(
     root = config.root
     language = language_for(config)
     analysis = language.analyze(config)
+    if base is not None:
+        check_ref(base)
     selection = EngineSelection(base=base)
     line_changes: list[FileLineChanges] = []
     precise_test_code: set[str] = set()
@@ -360,7 +363,7 @@ def _git_reader(root: Path, ref: str | None) -> Reader:
         if ref is None:
             return None
         try:
-            return run_git(root, "show", f"{ref}:{path}")
+            return run_git(root, "show", f"{check_ref(ref)}:{path}")
         except GitError:
             return None
 
@@ -872,8 +875,8 @@ def _open_usable_map(config: Config) -> CoverageMap | None:
 
 def _is_strict_ancestor(root: Path, older: str, newer: str) -> bool:
     try:
-        older_sha = run_git(root, "rev-parse", older).strip()
-        newer_sha = run_git(root, "rev-parse", newer).strip()
+        older_sha = run_git(root, "rev-parse", check_ref(older)).strip()
+        newer_sha = run_git(root, "rev-parse", check_ref(newer)).strip()
         if older_sha == newer_sha:
             return False
         run_git(root, "merge-base", "--is-ancestor", older_sha, newer_sha)

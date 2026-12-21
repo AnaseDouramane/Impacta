@@ -57,9 +57,22 @@ def run_git(root: Path, *args: str) -> str:
     return result.stdout
 
 
+def check_ref(ref: str) -> str:
+    """``ref``, unless git would read it as an option.
+
+    Refs come from the command line, CI inputs and agents, and some of git's
+    options write files: ``git diff --output=FILE``. No ref starts with a dash.
+    """
+    if ref.startswith("-"):
+        raise GitError(f"not a git ref: {ref!r}")
+    return ref
+
+
 def changed_files(root: Path, base: str, head: str = "HEAD") -> list[ChangedFile]:
     """List the files that differ between two refs, sorted by path."""
-    output = run_git(root, "diff", "--name-status", "-z", "--find-renames", base, head)
+    refs = (check_ref(base), check_ref(head))
+    # The "--" keeps git from taking a ref it does not know for a path.
+    output = run_git(root, "diff", "--name-status", "-z", "--find-renames", *refs, "--")
     return sorted(_in_project(root, parse_name_status(output)), key=lambda change: change.path)
 
 
@@ -95,7 +108,7 @@ def working_tree_changes(root: Path, base: str = "HEAD") -> list[ChangedFile]:
     ignored by ``.gitignore``.
     """
     tracked = parse_name_status(
-        run_git(root, "diff", "--name-status", "-z", "--find-renames", base)
+        run_git(root, "diff", "--name-status", "-z", "--find-renames", check_ref(base), "--")
     )
     # Untracked files of the whole repository, like the diff: a monorepo's
     # other packages count too.
@@ -182,9 +195,10 @@ class FileLineChanges:
 def changed_lines(root: Path, base: str, head: str | None = None) -> list[FileLineChanges]:
     """Lines changed between ``base`` and ``head`` (the working tree when ``head`` is None)."""
     args = ["-c", "core.quotePath=false", "diff", "-U0", "--no-color", "--no-ext-diff"]
-    args += ["--find-renames", base]
+    args += ["--find-renames", check_ref(base)]
     if head is not None:
-        args.append(head)
+        args.append(check_ref(head))
+    args.append("--")
     rebase = _rebaser(root)
     changes = parse_unified_diff(run_git(root, *args))
     for change in changes:

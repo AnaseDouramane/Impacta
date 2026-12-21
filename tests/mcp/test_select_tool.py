@@ -1,4 +1,9 @@
-from conftest import call
+from typing import Any
+
+import pytest
+from mcp.client.client import Client
+
+from conftest import call, with_client
 from helpers import GitRepo, edit_line
 
 
@@ -37,3 +42,22 @@ def test_select_tests_full_suite_and_untraced(repo: GitRepo) -> None:
 def test_select_tests_budget(repo: GitRepo) -> None:
     edit_line(repo.root / "src/shop/money.py", 2, "    return int(amount * 100)")
     assert call(repo, "select_tests", {"budget_seconds": 0})["tests"] == []
+
+
+@pytest.mark.parametrize(
+    ("tool", "arguments"),
+    [
+        ("select_tests", {}),
+        ("run_impacted_tests", {}),
+        ("explain_selection", {"nodeid": "tests/test_discounts.py"}),
+    ],
+)
+def test_base_cannot_be_a_git_option(repo: GitRepo, tool: str, arguments: dict[str, Any]) -> None:
+    victim = repo.write("notes.txt", "keep me")
+    arguments = {**arguments, "base": f"--output={victim.as_posix()}"}
+
+    async def body(client: Client) -> bool:
+        return bool((await client.call_tool(tool, arguments)).is_error)
+
+    assert with_client(repo, body)
+    assert victim.read_text(encoding="utf-8") == "keep me"

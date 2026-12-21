@@ -1,3 +1,4 @@
+from collections.abc import Callable
 from pathlib import Path
 
 import pytest
@@ -74,6 +75,26 @@ def test_no_changes(repo: GitRepo) -> None:
 def test_unknown_ref_raises(repo: GitRepo) -> None:
     with pytest.raises(GitError, match="does-not-exist"):
         changed_files(repo.root, "does-not-exist")
+
+
+@pytest.mark.parametrize("read", [changed_files, changed_lines, working_tree_changes])
+def test_ref_that_git_would_read_as_an_option(repo: GitRepo, read: Callable[..., object]) -> None:
+    repo.write("src/app/core.py", "VALUE = 2\n")
+    with pytest.raises(GitError, match="not a git ref"):
+        read(repo.root, "--output=README.md")
+    assert (repo.root / "README.md").read_text(encoding="utf-8") == "# demo\n"
+
+
+def test_head_that_git_would_read_as_an_option(repo: GitRepo) -> None:
+    for read in (changed_files, changed_lines):
+        with pytest.raises(GitError, match="not a git ref"):
+            read(repo.root, "HEAD", "--output=README.md")
+
+
+@pytest.mark.parametrize("read", [changed_files, changed_lines, working_tree_changes])
+def test_path_is_not_taken_for_a_ref(repo: GitRepo, read: Callable[..., object]) -> None:
+    with pytest.raises(GitError, match="src"):
+        read(repo.root, "src")
 
 
 def test_not_a_repository_raises(tmp_path: Path) -> None:

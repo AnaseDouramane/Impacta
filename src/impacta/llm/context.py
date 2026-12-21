@@ -8,7 +8,7 @@ from pathlib import Path, PurePosixPath
 
 from impacta.baseline import unified_diff
 from impacta.config import Config
-from impacta.git import GitError, run_git
+from impacta.git import GitError, check_ref, run_git
 from impacta.languages import language_for
 
 MAX_DIFF_LINES = 60
@@ -46,7 +46,7 @@ def change_excerpt(root: Path, path: str, base: str | None, before: str | None =
         diff = unified_diff(path, before, _read(root / path)) if before is not None else ""
     else:
         try:
-            diff = run_git(root, "diff", "--no-color", "-U2", base, "--", path)
+            diff = run_git(root, "diff", "--no-color", "-U2", check_ref(base), "--", path)
         except GitError:
             diff = ""
     if not diff.strip():

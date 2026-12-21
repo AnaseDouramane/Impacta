@@ -12,7 +12,7 @@ from pathlib import Path
 
 from impacta.config import Config
 from impacta.engine import EngineSelection, select
-from impacta.git import GitError, run_git
+from impacta.git import GitError, check_ref, run_git
 from impacta.languages import language_for
 from impacta.results import CoverageRunError
 from impacta.runs import RunReport, run_selection
@@ -155,7 +155,7 @@ def run_ci(
     if not 1 <= shard_index <= shards:
         raise ValueError(f"shard {shard_index} of {shards} does not exist")
     mode = choose_mode(mode, env)
-    base = resolve_base(config.root, base, env)
+    base = check_ref(resolve_base(config.root, base, env))
     if shards > 1:
         result = _run_shard(config, base, mode, pytest_args, shard_index, shards)
     elif mode == "full":

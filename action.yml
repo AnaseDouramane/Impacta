@@ -69,11 +69,24 @@ runs:
       id: run
       shell: bash
       working-directory: ${{ inputs.working-directory }}
-      run: >-
-        impacta ci run --base "${{ inputs.base }}" --mode "${{ inputs.mode }}"
-        --comment-file "${{ runner.temp }}/impacta-comment.md"
-        --shard "${{ inputs.shard }}" --shards "${{ inputs.shards }}"
-        -- ${{ inputs.pytest-args }}
+      # Inputs reach the script as variables, never as part of its text: a value
+      # such as a branch name must not be able to run a command.
+      env:
+        INPUT_BASE: ${{ inputs.base }}
+        INPUT_MODE: ${{ inputs.mode }}
+        INPUT_SHARD: ${{ inputs.shard }}
+        INPUT_SHARDS: ${{ inputs.shards }}
+        INPUT_PYTEST_ARGS: ${{ inputs.pytest-args }}
+      run: |
+        # Split as a shell would, quotes included, without running anything.
+        python -I -c 'import os, shlex, sys
+        for arg in shlex.split(os.environ["INPUT_PYTEST_ARGS"]):
+            sys.stdout.buffer.write(os.fsencode(arg) + b"\0")' > "$RUNNER_TEMP/impacta-pytest-args"
+        args=()
+        while IFS= read -r -d '' arg; do args+=("$arg"); done < "$RUNNER_TEMP/impacta-pytest-args"
+        impacta ci run --base "$INPUT_BASE" --mode "$INPUT_MODE" \
+          --comment-file "$RUNNER_TEMP/impacta-comment.md" \
+          --shard "$INPUT_SHARD" --shards "$INPUT_SHARDS" -- "${args[@]}"
 
     - name: Save the coverage map
       if: always() && steps.run.outputs.map-rebuilt == 'true'
