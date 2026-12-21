@@ -117,8 +117,20 @@ version can change behaviour or configuration.
   what they run.
 - A test the change deleted is never asked for, so the run does not fail on it.
 
+### Security
+
+- A base starting with a dash is refused. git read it as an option, so
+  `--base=--output=FILE` overwrote FILE, from the command line, the GitHub Action
+  and the MCP tools, `select_tests` included.
+- The GitHub Action passes its inputs to the shell as variables instead of pasting
+  them into the script, where a branch name used as `base` could run a command.
+  Variables and wildcards in `pytest-args` are no longer expanded.
+
 ### Fixed
 
+- A base that is not a ref but names a file or folder is an error. git took it for
+  a path, and tests were selected from the wrong comparison.
+- `impacta ci run` reports a base git does not know as an error, not a traceback.
 - A project installed without `-e` (`pip install .`) had its changes select nothing:
   its tests import the copy in `site-packages`, which was not measured, so a pull
   request that broke a test could pass. The copy is measured now, and what runs in it

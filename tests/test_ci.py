@@ -1,5 +1,9 @@
+import os
+import subprocess
+import sys
 from pathlib import Path
 
+import pytest
 import yaml
 from typer.testing import CliRunner
 
@@ -17,6 +21,50 @@ def test_action_metadata_is_valid() -> None:
     assert {"base", "pytest-args", "working-directory"} <= set(action["inputs"])
     commands = " ".join(step.get("run", "") for step in action["runs"]["steps"])
     assert "impacta ci run" in commands
+
+
+def test_action_scripts_do_not_contain_inputs() -> None:
+    """An input pasted into a script could run a command; it must come as a variable."""
+    for step in yaml.safe_load(ACTION.read_text(encoding="utf-8"))["runs"]["steps"]:
+        assert "${{ inputs." not in step.get("run", ""), step["name"]
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="bash may be the one of WSL")
+def test_action_passes_inputs_as_they_are(tmp_path: Path) -> None:
+    steps = yaml.safe_load(ACTION.read_text(encoding="utf-8"))["runs"]["steps"]
+    step = next(s for s in steps if s.get("id") == "run")
+    impacta = tmp_path / "impacta"
+    impacta.write_text("#!/bin/sh\nprintf '%s\\n' \"$@\" > received\n", encoding="utf-8")
+    impacta.chmod(0o755)
+    inputs = {
+        "base": "$(touch hacked)",
+        "mode": 'auto"; touch hacked; "',
+        "shard": "1",
+        "shards": "2",
+        "pytest-args": "-x -k 'a or b' \"$(touch hacked)\" ; touch hacked",
+    }
+    env = {
+        name: inputs[value.split("inputs.")[1].rstrip(" }")] for name, value in step["env"].items()
+    }
+    path = os.pathsep.join([str(tmp_path), str(Path(sys.executable).parent), os.environ["PATH"]])
+    subprocess.run(
+        ["bash", "--noprofile", "--norc", "-eo", "pipefail", "-c", step["run"]],
+        cwd=tmp_path,
+        env={**os.environ, **env, "PATH": path, "RUNNER_TEMP": str(tmp_path)},
+        check=True,
+    )
+    received = (tmp_path / "received").read_text(encoding="utf-8").splitlines()
+    assert received[:6] == ["ci", "run", "--base", inputs["base"], "--mode", inputs["mode"]]
+    assert received[received.index("--") + 1 :] == [
+        "-x",
+        "-k",
+        "a or b",
+        "$(touch hacked)",
+        ";",
+        "touch",
+        "hacked",
+    ]
+    assert not (tmp_path / "hacked").exists()
 
 
 def test_run_ci_runs_selected_tests(git_repo: GitRepo) -> None:

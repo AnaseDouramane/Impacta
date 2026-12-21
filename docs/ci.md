@@ -96,7 +96,7 @@ are only posted by unsharded runs.
 | --- | --- | --- |
 | `base` | `auto` | Ref to compare against; `auto` is the merge base on pull requests, the previous commit otherwise |
 | `mode` | `auto` | `selected`, `full`, or `auto` (by event, as above) |
-| `pytest-args` | | Extra pytest arguments |
+| `pytest-args` | | Extra pytest arguments; quotes work, variables and wildcards are not expanded |
 | `working-directory` | `.` | Where the Python project is |
 | `shard`, `shards` | `1`, `1` | This job's shard and the number of shards |
 | `comment` | `true` | Post and update a pull request comment |

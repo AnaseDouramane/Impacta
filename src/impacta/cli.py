@@ -554,7 +554,7 @@ def ci_run(
         result = run_ci(
             config, base, mode=mode, pytest_args=ctx.args, shard_index=shard, shards=shards
         )
-    except ValueError as exc:
+    except (ValueError, GitError) as exc:
         raise typer.BadParameter(str(exc)) from exc
     for note in result.notes:
         typer.echo(f"impacta: {note}")
