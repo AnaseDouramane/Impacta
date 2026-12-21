@@ -8,7 +8,7 @@ tests a change can affect and runs only those, locally or in CI, with the full
 suite kept as the safety net.
 
 ```bash
-pip install impacta
+pip install "git+https://github.com/AnaseDouramane/Impacta.git"
 impacta map build     # once: record which lines each test runs
 impacta run           # then: run the tests your changes affect
 ```

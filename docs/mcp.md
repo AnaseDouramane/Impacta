@@ -5,7 +5,7 @@ can check its own changes before it pushes: ask which tests matter, run only tho
 and read failures in a form it can act on.
 
 ```bash
-pip install "impacta[mcp]"
+pip install "impacta[mcp] @ git+https://github.com/AnaseDouramane/Impacta.git"
 impacta map build      # once, in the project, for line-level selection
 impacta mcp            # what the client starts; it speaks MCP over stdio
 ```
@@ -34,7 +34,7 @@ Without installing anything globally, through uv:
   "mcpServers": {
     "impacta": {
       "command": "uvx",
-      "args": ["--from", "impacta[mcp]", "impacta", "mcp"]
+      "args": ["--from", "impacta[mcp] @ git+https://github.com/AnaseDouramane/Impacta.git", "impacta", "mcp"]
     }
   }
 }
