@@ -10,6 +10,10 @@ from impacta.llm.client import LLMClient, LLMError
 from impacta.llm.usage import Prices
 
 OFFLINE_VARIABLE = "IMPACTA_OFFLINE"
+NEEDS_EXTRA = (
+    "the model layer needs an extra: pip install "
+    '"impacta[llm] @ git+https://github.com/AnaseDouramane/Impacta.git"'
+)
 
 
 @dataclass(frozen=True)
@@ -39,12 +43,12 @@ def llm_from_config(
     try:
         from impacta.llm.client import make_client
     except ImportError:  # pragma: no cover - the client module has no extra imports
-        return LLMSetup(None, note="install impacta[llm]")
+        return LLMSetup(None, note=NEEDS_EXTRA)
     try:
         import httpx  # noqa: F401
         import pydantic  # noqa: F401
     except ImportError:
-        return LLMSetup(None, note="install impacta[llm] to use the model layer")
+        return LLMSetup(None, note=NEEDS_EXTRA)
     api_key = os.environ.get(settings.api_key_env) if settings.api_key_env else None
     try:
         client = make_client(

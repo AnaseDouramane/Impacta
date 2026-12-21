@@ -215,7 +215,8 @@ def test_mcp_command_without_the_extra(
     monkeypatch.setitem(sys.modules, "impacta.mcp_server", None)
     result = runner.invoke(app, ["mcp", "--project", str(sample_project)])
     assert result.exit_code == 1
-    assert "pip install 'impacta[mcp]'" in result.output
+    command = 'pip install "impacta[mcp] @ git+https://github.com/AnaseDouramane/Impacta.git"'
+    assert command in result.output
 
 
 def test_run_ignores_selected_tests_that_no_longer_exist(git_repo: GitRepo) -> None:

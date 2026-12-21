@@ -1,3 +1,4 @@
+import sys
 from pathlib import Path
 
 import pytest
@@ -77,6 +78,16 @@ def test_missing_key_is_a_note(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) 
     setup = llm_from_config(config)
     assert setup.client is None
     assert setup.note == "no API key: set OPENROUTER_API_KEY"
+
+
+def test_missing_extra_is_a_note(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.delenv("IMPACTA_OFFLINE", raising=False)
+    monkeypatch.setitem(sys.modules, "httpx", None)
+    config = load_config(_config(tmp_path, 'enabled = true\nmodel = "m"\n'))
+    setup = llm_from_config(config)
+    assert setup.client is None
+    command = 'pip install "impacta[llm] @ git+https://github.com/AnaseDouramane/Impacta.git"'
+    assert setup.note is not None and command in setup.note
 
 
 def test_cli_reports_skipped_model_layer(
