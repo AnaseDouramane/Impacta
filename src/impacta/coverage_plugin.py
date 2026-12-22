@@ -3,8 +3,8 @@
 Impacta loads it with ``-p impacta.coverage_plugin`` and passes its settings
 through environment variables. Lines run while a test executes are recorded
 under a coverage *context* named after the test's node id. Lines run outside
-any test, such as module-level code executed at import time, are recorded
-under the empty context.
+any test are recorded under the empty context, and those run while a module of
+the project is imported under a context naming it (see ``impacta.importing``).
 
 A fixture with a wider scope than the function runs once, inside whichever
 test needs it first. Its setup is recorded under a context of its own, and
@@ -18,10 +18,14 @@ that Impacta knows which tests a run left out on purpose.
 from __future__ import annotations
 
 import contextlib
+import functools
+import importlib
+import importlib.machinery
 import json
 import os
 import re
 import sys
+import threading
 from collections.abc import Iterable, Sequence
 from pathlib import Path
 from typing import Any
@@ -29,6 +33,7 @@ from typing import Any
 import coverage
 import pytest
 
+from impacta.importing import IMPORT_CONTEXT, ImportReport
 from impacta.installed import Copy, SourceFinder, find_copies, unmeasured, write_report
 
 ENV_DATA_FILE = "IMPACTA_COVERAGE_DATA"
@@ -131,6 +136,7 @@ def start() -> None:
             before=_count_fork, after_in_child=_measure_forked_child, after_in_parent=_note_forked
         )
         _fork_hook.append(True)
+    _watch_imports()
     _coverage.start()
 
 
@@ -218,13 +224,7 @@ def _switch(context: str) -> None:
     _touch_context = context
     if _coverage is None:
         return
-    _coverage.switch_context(context)
-    if _sysmon:
-        # Lines already seen were turned off: the new context must see them again.
-        # (Turning the events of just the code that ran off and on again costs
-        # more: each object is instrumented twice, in Python, against once,
-        # lazily, in C.)
-        sys.monitoring.restart_events()  # type: ignore[attr-defined,unused-ignore]
+    _measure(context)
     if not _child_config or os.getpid() != _owner:
         return
     # Only while a test or fixture runs: processes started between tests
@@ -237,8 +237,102 @@ def _switch(context: str) -> None:
         os.environ.pop(COVERAGE_PROCESS_START, None)
 
 
+def _measure(context: str) -> None:
+    """Record the lines this process runs from now on under ``context``."""
+    global _measuring
+    if _coverage is None:
+        return
+    _measuring = context
+    _coverage.switch_context(context)
+    if _sysmon:
+        # Lines already seen were turned off: the new context must see them again.
+        # (Turning the events of just the code that ran off and on again costs
+        # more: each object is instrumented twice, in Python, against once,
+        # lazily, in C.)
+        sys.monitoring.restart_events()  # type: ignore[attr-defined,unused-ignore]
+
+
 _owner = 0  # the process that started measuring
 _sysmon = False  # measuring with sys.monitoring
+_measuring = ""  # the context lines are being recorded under
+_imports = ImportReport()
+_watching_imports: list[bool] = []
+# The import system's own frames are left out of tracebacks and of what
+# ``warnings.warn(stacklevel=2)`` counts, by file name: so must be these.
+_IMPORT_FRAMES = "<frozen importlib._bootstrap_external>"
+
+
+def _watch_imports() -> None:
+    """Record what each project module runs on import under a context of its own.
+
+    Modules are run by their loader: Python's for source files, or pytest's,
+    which rewrites assertions. Import statements that find a module loaded are
+    read from the source later; only names built at run time are noted here.
+    """
+    if _watching_imports:
+        return
+    _watching_imports.append(True)
+    from _pytest.assertion.rewrite import AssertionRewritingHook
+
+    for loader in (importlib.machinery.SourceFileLoader, AssertionRewritingHook):
+        loader.exec_module = _recorded(loader.exec_module)  # type: ignore[method-assign]
+
+    real_import = importlib.import_module
+
+    @functools.wraps(real_import)
+    def import_module(name: str, package: str | None = None) -> Any:
+        module = real_import(name, package)
+        path = _module_path(module)
+        if path is not None:
+            _imports.loads[_measuring].add(path)
+        return module
+
+    importlib.import_module = _as_import_frame(import_module)
+
+
+def _recorded(real: Any) -> Any:
+    @functools.wraps(real)
+    def exec_module(self: Any, module: Any) -> Any:
+        path = _module_path(module)
+        if path is None:
+            return real(self, module)
+        _imports.names[path].add(module.__name__)
+        _imports.loads[_measuring].add(path)
+        if threading.current_thread() is not threading.main_thread():
+            return real(self, module)  # the context belongs to what the main thread runs
+        outer = _measuring
+        _measure(IMPORT_CONTEXT + path)
+        try:
+            return real(self, module)
+        finally:
+            _measure(outer)
+
+    return _as_import_frame(exec_module)
+
+
+def _as_import_frame(function: Any) -> Any:
+    function.__code__ = function.__code__.replace(co_filename=_IMPORT_FRAMES)
+    return function
+
+
+_THIRD_PARTY = re.compile(r"(^|/)(site|dist)-packages/")
+
+
+def _module_path(module: Any) -> str | None:
+    """Where a module of the project is, relative to its root; None for any other."""
+    if _coverage is None or os.getpid() != _owner:
+        return None
+    file = getattr(module, "__file__", None)
+    if not isinstance(file, str) or not file.endswith(".py"):
+        return None
+    try:
+        path = _relative(file, code_too=True)
+        if path is None and any(file.startswith(source + os.sep) for source in _sources):
+            # Another package of the monorepo, beyond the project's root.
+            path = os.path.relpath(file, _touch_root).replace(os.sep, "/")
+    except (OSError, ValueError):  # the working folder is gone: never break an import
+        return None
+    return None if path is None or _THIRD_PARTY.search(path) else path
 
 
 COLLECT_CONTEXT = "@collect:"
@@ -279,7 +373,6 @@ def _watch_files(data_file: Path) -> None:
 
 def _wrap_file_calls() -> None:
     import builtins
-    import functools
     import io
 
     real_open, real_os_open = builtins.open, os.open
@@ -928,6 +1021,8 @@ def finish() -> None:
     _coverage.stop()
     _coverage.save()
     data_file = os.environ.get(ENV_DATA_FILE)
+    if data_file and _imports.names:
+        _imports.write(Path(data_file).parent)
     missed = unmeasured(_installed, _project_root())
     if data_file and missed:
         write_report(Path(data_file).parent, _installed.copies, missed)

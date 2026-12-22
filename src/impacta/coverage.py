@@ -12,7 +12,7 @@ import threading
 import time
 import warnings
 from collections import defaultdict
-from collections.abc import Mapping, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from pathlib import Path
 
 import coverage
@@ -30,6 +30,9 @@ from impacta.coverage_plugin import (
     ENV_SOURCES,
     FIXTURE_CONTEXT,
 )
+from impacta.importing import IMPORT_CONTEXT, ImportedCode, ImportReport, Layout
+from impacta.importing import REPORT as IMPORT_REPORT
+from impacta.imports import ImportStatement, parse_file
 from impacta.installed import REPORT, SourceFinder, read_reports
 from impacta.log import event, get_logger
 from impacta.results import Collection, CoverageRun, CoverageRunError, TestResult
@@ -40,7 +43,8 @@ logger = get_logger("coverage")
 _POLL_SECONDS = 0.2
 
 # pytest exit codes that still produce usable coverage data.
-_USABLE_EXIT_CODES = {0, 1, 5}  # all passed, some failed, no tests collected
+_NO_TESTS = 5
+_USABLE_EXIT_CODES = {0, 1, _NO_TESTS}  # all passed, some failed, no tests collected
 
 
 def read_results(path: Path) -> dict[str, TestResult]:
@@ -189,13 +193,20 @@ def run_with_coverage(
     returncode, output = _run(command, config, env, timeout, cancel)
     if returncode not in _USABLE_EXIT_CODES:
         raise CoverageRunError(f"pytest exited with code {returncode}:\n{output[-2000:]}")
+    collection = read_collection(collection_file)
+    if collection is None and returncode != _NO_TESTS:
+        # The plugin reports when pytest ends. Something ended the process first
+        # (os._exit, as pytest-timeout does): what it did not reach is unknown.
+        raise CoverageRunError(
+            f"pytest stopped before the end of the run (code {returncode}):\n{output[-2000:]}"
+        )
     combine_data(work_dir, data_file)
     return CoverageRun(
         data_file=data_file,
         returncode=returncode,
         output=output,
         results=read_results(report_file),
-        collection=read_collection(collection_file),
+        collection=collection,
     )
 
 
@@ -242,6 +253,7 @@ def clear_work_dir(work_dir: Path) -> None:
         *work_dir.glob("collection.json*"),
         *work_dir.glob("run-only.json"),
         *work_dir.glob(f"{REPORT}.*"),
+        *work_dir.glob(f"{IMPORT_REPORT}.*"),
         *work_dir.glob("fork-exec-*"),
     ]:
         leftover.unlink()
@@ -342,6 +354,8 @@ def read_coverage_data(
     root: Path,
     results: Mapping[str, TestResult] | None = None,
     outside: Sequence[str] = (),
+    layout: Layout | None = None,
+    parse: Callable[[Path], Sequence[ImportStatement]] = parse_file,
 ) -> CoverageSnapshot:
     """Read a coverage.py data file and group executed lines by test and file.
 
@@ -356,10 +370,14 @@ def read_coverage_data(
 
     Lines run in an installed copy of the project count for its source file;
     every line of it does when the copy is not the same (``impacta.installed``).
+
+    What a module ran on import goes to the tests that depend on it
+    (``impacta.importing``); ``layout`` says which files are the library's own.
     """
     by_test: dict[str, dict[str, bytes]] = defaultdict(dict)
     fixtures: dict[str, dict[str, bytes]] = defaultdict(dict)
     import_time: dict[str, bytes] = {}
+    importing: dict[str, dict[str, bytes]] = defaultdict(dict)
     root = root.resolve()
     # Packages of the same monorepo, beyond root: kept as ../ paths.
     beyond = [(root / folder).resolve() for folder in outside]
@@ -417,7 +435,11 @@ def read_coverage_data(
                 continue
             context = contexts.get(int(context_id), "")
             bits = ran(measured, bytes(numbits))
-            if context.startswith(FIXTURE_CONTEXT):
+            if context.startswith(IMPORT_CONTEXT):
+                module = importing[context.removeprefix(IMPORT_CONTEXT)]
+                module[relative] = numbits_union(module.get(relative, b""), bits)
+                continue
+            elif context.startswith(FIXTURE_CONTEXT):
                 target = fixtures[context.removeprefix(FIXTURE_CONTEXT)]
             elif context:
                 target = by_test[context]
@@ -429,7 +451,33 @@ def read_coverage_data(
         raise CoverageRunError(f"cannot read coverage data {data_file}: {exc}") from exc
     finally:
         connection.close()
+    layout = layout or Layout()
+    imported = ImportedCode(
+        root,
+        ImportReport.read(data_file.parent),
+        importing,
+        layout,
+        packages=[s for s in layout.sources if (root / s / "__init__.py").is_file()],
+        parse=parse,
+    )
+    for file, bits in imported.own().items():
+        import_time[file] = numbits_union(import_time.get(file, b""), bits)
+    # A module first imported inside a test or a fixture ran as part of it.
+    for context in imported.contexts:
+        ran_there = (
+            fixtures[context.removeprefix(FIXTURE_CONTEXT)]
+            if context.startswith(FIXTURE_CONTEXT)
+            else by_test[context]
+        )
+        for loaded in imported.first_loaded(context):
+            for file, bits in importing.get(loaded, {}).items():
+                ran_there[file] = numbits_union(ran_there.get(file, b""), bits)
     for nodeid, result in (results or {}).items():
+        contexts_used = [FIXTURE_CONTEXT + name for name in result.fixtures]
+        for file, line_sets in imported.for_test(nodeid, contexts_used).items():
+            for bits in line_sets:
+                mine = by_test[nodeid].get(file)
+                by_test[nodeid][file] = numbits_union(mine, bits) if mine is not None else bits
         for name in result.fixtures:
             for file, bits in fixtures.get(name, {}).items():
                 mine = by_test[nodeid].get(file)

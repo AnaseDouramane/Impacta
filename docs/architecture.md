@@ -60,7 +60,8 @@ ref are kept, which is how CI asks about a pull request alone.
    line numbers match what the map recorded. A pure insertion has no old line, so the
    lines around it count: code inserted into a function body runs whenever its
    neighbours run.
-2. **Lines inside function bodies** select exactly the tests that ran them.
+2. **Lines inside function bodies** select exactly the tests that ran them, and those
+   that depend on a module whose import ran them, below.
 3. **A changed function signature** selects the tests that run the function's body:
    every call runs the body, and calls are what a signature change affects.
 4. **Everything else that runs at import time** (imports, constants, class
@@ -80,6 +81,24 @@ ref are kept, which is how CI asks about a pull request alone.
    runs the full suite. A `pyproject.toml` change counts only when tests can see it:
    dependencies, Python version, entry points, the build, pytest settings. A version
    bump or a new linter rule does not.
+
+## Library code run by importing the tests
+
+A test file that says `@app.get("/items")` at module level runs the library's routing
+code when it is imported: once, before any of its tests. A helper such as
+`tests/main.py`, or an example application the tests load, does so for whoever
+imports it first, and the others find it loaded.
+
+While a module of the project is imported, the lines that run are recorded under a
+context naming it, along with what loaded it. After the run, each test gets the lines
+of the modules it depends on: its own file, the `conftest.py` files above it, and
+everything those import, directly or not. Import statements are read from the source;
+modules named at run time (`importlib.import_module(name)`) are noted as they are
+asked for. A module pytest loads by itself, such as a plugin, counts for every test.
+
+What a library module runs inside its own package on import is not handed out this
+way, since every test would get it: a change there is followed by name, as below,
+through the functions that call it on import too.
 
 ## Import-time changes, by name
 
@@ -185,6 +204,7 @@ added by implementing the required methods and registering it with
 | `coverage_plugin.py`, `coverage.py` | Python: run pytest with per-test contexts |
 | `installed.py` | Python: find installed copies of the project and compare them with its source |
 | `imports.py`, `graph.py`, `discovery.py`, `cache.py` | Python: the import graph |
+| `importing.py` | Python: give each test the lines run by importing the modules it uses |
 | `bindings.py`, `import_time.py`, `test_changes.py` | Python: following names |
 | `store.py`, `status.py`, `results.py` | The SQLite map, its freshness, run results |
 | `git.py` | Changed files and line ranges |

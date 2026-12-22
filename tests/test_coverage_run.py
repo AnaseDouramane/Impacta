@@ -31,17 +31,18 @@ def test_records_a_context_per_test(sample_project: Path) -> None:
     assert "tests/test_strings.py::test_slugify" not in body
 
 
-def test_import_time_lines_use_the_empty_context(sample_project: Path) -> None:
+def test_import_time_lines_use_a_context_naming_the_module(sample_project: Path) -> None:
     run = run_with_coverage(load_config(sample_project))
     lines = _contexts_by_line(run.data_file, sample_project / "src/shop/money.py")
-    assert "" in lines[1]  # the def line runs when the module is imported
+    assert lines[1] == ["@import:src/shop/money.py"]  # the def line runs on import
 
 
 def test_runs_only_the_requested_tests(sample_project: Path) -> None:
     run = run_with_coverage(load_config(sample_project), ["tests/test_strings.py"])
     data = coverage.CoverageData(basename=str(run.data_file))
     data.read()
-    assert data.measured_contexts() == {"", "tests/test_strings.py::test_slugify"}
+    tests = {c for c in data.measured_contexts() if c and not c.startswith("@import:")}
+    assert tests == {"tests/test_strings.py::test_slugify"}
 
 
 def test_failing_tests_still_produce_data(sample_project: Path) -> None:
@@ -55,6 +56,15 @@ def test_failing_tests_still_produce_data(sample_project: Path) -> None:
 def test_broken_invocation_raises(sample_project: Path) -> None:
     with pytest.raises(CoverageRunError):
         run_with_coverage(load_config(sample_project), pytest_args=["--no-such-option"])
+
+
+def test_a_run_that_dies_half_way_is_an_error(sample_project: Path) -> None:
+    # pytest-timeout ends the process with exit code 1, the code of a failed test.
+    (sample_project / "tests/test_dies.py").write_text(
+        "import os\n\n\ndef test_dies() -> None:\n    os._exit(1)\n"
+    )
+    with pytest.raises(CoverageRunError, match="stopped before the end"):
+        run_with_coverage(load_config(sample_project))
 
 
 def test_records_outcome_and_duration_per_test(sample_project: Path) -> None:

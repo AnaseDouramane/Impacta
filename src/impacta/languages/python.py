@@ -26,6 +26,7 @@ from impacta.discovery import kept
 from impacta.git import ChangedFile, FileLineChanges
 from impacta.graph import DependencyGraph, Parser, resolve_import
 from impacta.import_time import ImportTimeTracer, helper_importers
+from impacta.importing import Layout
 from impacta.imports import parse_file
 from impacta.languages import Analysis, ContentPair, Language
 from impacta.outlines import OutlineCache
@@ -289,7 +290,15 @@ class PythonLanguage(Language):
         )
 
     def read_coverage(self, run: CoverageRun, config: Config) -> CoverageSnapshot:
-        return read_coverage_data(run.data_file, config.root, run.results, config.outside_paths)
+        return read_coverage_data(
+            run.data_file,
+            config.root,
+            run.results,
+            config.outside_paths,
+            Layout.of(config),
+            # Read only: saving it would drop what this run did not look at.
+            ImportCache(config.store_path / "imports.json").parse,
+        )
 
     def runs_whole_suite(self, args: Sequence[str]) -> bool:
         return pytest_runs_whole_suite(args)

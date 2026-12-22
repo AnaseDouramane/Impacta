@@ -35,7 +35,7 @@ from impacta.results import TestResult
 
 logger = get_logger("store")
 
-SCHEMA_VERSION = 12
+SCHEMA_VERSION = 13
 MAP_FILENAME = "map.sqlite"
 COMPLETE = "complete"  # meta key: the map was built from the whole suite
 HISTORY_RUNS = 200
@@ -180,7 +180,9 @@ CREATE TABLE IF NOT EXISTS savings (
 
 
 
--- Lines executed outside any test, mostly module-level code run at import.
+-- Lines executed outside any test, mostly module-level code run at import. What
+-- importing a test file or another package runs is not here: it counts as
+-- coverage of the tests that depend on that import.
 CREATE TABLE IF NOT EXISTS import_time (
     file_id INTEGER PRIMARY KEY REFERENCES file (id) ON DELETE CASCADE,
     numbits BLOB NOT NULL
@@ -405,10 +407,7 @@ class CoverageMap:
             test_ids = self._ids("test", "nodeid")
             self._insert_coverage(snapshot, test_ids, file_ids)
             self._insert_touches(results, test_ids)
-            self.connection.executemany(
-                "INSERT INTO import_time (file_id, numbits) VALUES (?, ?)",
-                ((file_ids[path], packed(lines)) for path, lines in snapshot.import_time.items()),
-            )
+            self._insert_import_time(snapshot, file_ids)
         return self.stats()
 
     def stamp(self, root: Path, manifest: Manifest | None = None) -> None:
@@ -528,11 +527,7 @@ class CoverageMap:
                 (json.dumps(sorted(test_ids.values())),),
             )
             self._insert_touches(results, test_ids)
-            self.connection.executemany(
-                "INSERT INTO import_time (file_id, numbits) VALUES (?, ?) "
-                "ON CONFLICT (file_id) DO UPDATE SET numbits = excluded.numbits",
-                ((file_ids[path], packed(lines)) for path, lines in snapshot.import_time.items()),
-            )
+            self._insert_import_time(snapshot, file_ids)
             self.connection.executemany(
                 "DELETE FROM test WHERE nodeid = ?",
                 ((nodeid,) for nodeid in removed_tests if nodeid not in ran),
@@ -618,6 +613,13 @@ class CoverageMap:
             if row is not None:
                 self._store_lines("import_time", None, None, file_id, row[0], mapping)
         self.connection.execute("UPDATE file SET sha = ? WHERE id = ?", (new_sha, file_id))
+
+    def _insert_import_time(self, snapshot: CoverageSnapshot, file_ids: Mapping[str, int]) -> None:
+        self.connection.executemany(
+            "INSERT INTO import_time (file_id, numbits) VALUES (?, ?) "
+            "ON CONFLICT (file_id) DO UPDATE SET numbits = excluded.numbits",
+            ((file_ids[path], packed(lines)) for path, lines in snapshot.import_time.items()),
+        )
 
     def _insert_coverage(
         self,

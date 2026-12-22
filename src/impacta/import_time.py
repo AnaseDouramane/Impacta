@@ -34,6 +34,7 @@ from impacta.bindings import (
     Bindings,
     Matcher,
     ModuleUse,
+    Reader,
     Untraceable,
     _is_docstring,
     bound_names,
@@ -206,6 +207,7 @@ class ImportTimeTracer:
                             raise Untraceable(f"{self.graph.modules[name].path}: {exc}") from exc
                     state.add(name, use.names | imported)  # re-exported names belong here too
                     state.attributes |= use.attributes
+                    self._called_on_import(name, use.readers, state)
                 if state.size() == before:
                     break
             else:
@@ -226,6 +228,25 @@ class ImportTimeTracer:
                 for nodeid in self.store.tests_covering(path, set(reader.reads or reader.body)):
                     traced.add(nodeid, f"runs {reader.name}(), which uses {shown}")
         self._test_files(module, state, shown, traced)
+
+    def _called_on_import(self, module: str, readers: Iterable[Reader], state: _State) -> None:
+        """Count as rebound each function the library calls on import that reads a rebound name.
+
+        ``HOME = norm("/home")`` runs ``norm``, and ``norm`` calls ``check``: a
+        change to ``check`` changes ``HOME``, though the code binding it only
+        names ``norm``. Its tests see that through ``HOME``.
+        """
+        ran = None
+        for reader in readers:
+            if ran is None:
+                ran = self.store.import_time_lines(str(self.graph.modules[module].path))
+            if not ran & (reader.reads or reader.body):
+                continue
+            if reader.owner is None:
+                state.add(module, {reader.name})
+            else:
+                state.add(module, {reader.owner})
+                state.attributes.add(reader.name)
 
     def _uses_of(
         self, key: object, tree: ast.Module, matcher: Matcher, *, strict: bool = True

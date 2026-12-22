@@ -447,7 +447,9 @@ def _unexplained_failures(state: _Session) -> list[str]:
 
 
 def _record(state: _Session) -> Recorded:
+    from impacta.cache import ImportCache
     from impacta.coverage import combine_data, read_collection, read_coverage_data, read_results
+    from impacta.importing import Layout
     from impacta.recording import finish_run
 
     assert state.start is not None
@@ -457,7 +459,12 @@ def _record(state: _Session) -> Recorded:
     collection = read_collection(state.work_dir / "collection.json")
     if data_file.is_file():
         snapshot = read_coverage_data(
-            data_file, state.project.root, results, state.project.outside_paths
+            data_file,
+            state.project.root,
+            results,
+            state.project.outside_paths,
+            Layout.of(state.project),
+            ImportCache(state.project.store_path / "imports.json").parse,
         )
     else:
         from impacta.store import CoverageSnapshot

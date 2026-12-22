@@ -137,6 +137,19 @@ version can change behaviour or configuration.
   counts for the source file. An installed copy that is out of date is reported, and
   one that cannot be compared or measured runs the full suite. Maps recorded before
   this are rebuilt by the next run.
+- A change to library code that runs while a test file is imported could leave out
+  tests it breaks: `@app.get("/items")` at module level runs the routing code once,
+  before any test. Those lines now count for every test of the file, and for every
+  test that uses the module that ran them (`tests/main.py`, an example application),
+  whoever imported it first. Maps recorded before this are rebuilt by the next run.
+- A change to a function the library calls only through another one while it is
+  imported (`HOME = clean("/home")`, where `clean` calls the changed function)
+  selected no test.
+- A test run killed half way with exit code 1 (pytest-timeout ends the process so)
+  was recorded as a complete map, and the tests it never reached were not selected
+  afterwards. It is an error now, and the map is left as it was.
+- Benchmark: a test the suite never reached, because the change made the session
+  stop early, no longer counts as failing.
 - The package check read Impacta's own environment, not the tests', when both
   are virtual environments linked to the same Python: an upgraded package in
   the project's environment did not run the whole suite.

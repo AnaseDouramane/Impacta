@@ -11,10 +11,11 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 from impacta.config import Config, pytest_norecursedirs, pytest_python_files
-from impacta.coverage import read_coverage_data, read_results, run_with_coverage
-from impacta.coverage_plugin import ENV_REPORT
+from impacta.coverage import read_collection, read_results, run_with_coverage
+from impacta.coverage_plugin import ENV_COLLECTION, ENV_REPORT
 from impacta.environment import ProbeError, probe, project_name
 from impacta.git import changed_lines
+from impacta.languages import language_for
 from impacta.llm.client import LLMClient
 from impacta.results import TestResult
 from impacta.store import MAP_FILENAME, CoverageMap
@@ -90,7 +91,7 @@ def build_parent_map(env: RepoEnv, commit: SampledCommit, age: int = 0) -> MapBu
     )
     with CoverageMap.open(config) as store:
         stats = store.replace_all(
-            read_coverage_data(run.data_file, env.root, run.results),
+            language_for(config).read_coverage(run, config),
             env.root,
             run.results,
             complete=True,
@@ -116,6 +117,8 @@ class SuiteRun:
     results: dict[str, TestResult]
     seconds: float
     timed_out: bool = False
+    # Tests collected that never ran: the session stopped before reaching them.
+    unreached: set[str] = field(default_factory=set)
 
     @property
     def failing(self) -> set[str]:
@@ -126,6 +129,7 @@ def run_suite(env: RepoEnv, tests: list[str] | None = None) -> SuiteRun:
     """Run every test, or only ``tests``, and record each one's outcome and duration."""
     with tempfile.TemporaryDirectory(prefix="impacta-bench-") as tmp:
         report = Path(tmp) / "results.json"
+        collected = Path(tmp) / "collection.json"
         # Nothing from an Impacta run this one may be nested in (its own tests).
         environment = {
             key: value
@@ -133,6 +137,7 @@ def run_suite(env: RepoEnv, tests: list[str] | None = None) -> SuiteRun:
             if not key.startswith("IMPACTA_") and key != "COVERAGE_PROCESS_START"
         }
         environment[ENV_REPORT] = str(report)
+        environment[ENV_COLLECTION] = str(collected)
         command = [
             str(env.python),
             "-m",
@@ -162,7 +167,11 @@ def run_suite(env: RepoEnv, tests: list[str] | None = None) -> SuiteRun:
             )
         except subprocess.TimeoutExpired:
             return SuiteRun({}, time.perf_counter() - started, timed_out=True)
-        return SuiteRun(read_results(report), time.perf_counter() - started)
+        seconds = time.perf_counter() - started
+        results = read_results(report)
+        collection = read_collection(collected)
+        items = set(collection.items) if collection is not None else set()
+        return SuiteRun(results, seconds, unreached=items - set(results))
 
 
 def commit_mutants(
@@ -301,7 +310,8 @@ class GroundTruth:
 
     def broken_files(self) -> set[str]:
         """Files with a killer that no longer collect: none of their tests ran."""
-        ran = {nodeid.split("::", 1)[0] for nodeid in self.suite.results}
+        collected = [*self.suite.results, *self.suite.unreached]
+        ran = {nodeid.split("::", 1)[0] for nodeid in collected}
         return {k.split("::", 1)[0] for k in self.killers} - ran
 
     def durations(self) -> dict[str, float]:
@@ -331,7 +341,8 @@ def ground_truth(
     nor, with ``confirm``, failing tests that a second run with the mutant and
     one without it show to be flaky.
     Given the ``baseline`` run, a test that passed there and no longer runs
-    counts as a killer: its file failed to import, which running it shows.
+    counts as a killer: its file failed to import, which running it shows. One
+    the session collected but stopped before reaching does not.
     """
     checkout(env.root, commit.sha)
     mutant.apply_to(env.root)
@@ -346,8 +357,10 @@ def ground_truth(
     if baseline is not None:
         # A test that passed and no longer runs, because its file no longer
         # imports. One whose name merely changed (a parameter id with the time
-        # in it) still runs under its base name, and does not count.
-        ran = {_base(n) for n in suite.results}
+        # in it) still runs under its base name, and does not count. Nor does
+        # one that was collected and never reached, because the change made the
+        # session stop early: nothing says it would fail.
+        ran = {_base(n) for n in [*suite.results, *suite.unreached]}
         passed = {n for n, r in baseline.results.items() if r.outcome == "passed"}
         failing |= {n for n in passed - set(suite.results) if _base(n) not in ran}
     killers = failing - baseline_failures

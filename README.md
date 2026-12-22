@@ -204,8 +204,9 @@ enabled = false
 ## How it works
 
 1. A small pytest plugin switches the coverage.py *context* to each test's node id,
-   so every executed line is attributed to the test that ran it. Lines run at import
-   time are kept apart. The map is a SQLite file in `.impacta/` that also keeps the
+   so every executed line is attributed to the test that ran it. Library code run by
+   importing a test file or a helper counts for the tests that use it; other lines run
+   at import time are kept apart. The map is a SQLite file in `.impacta/` that also keeps the
    project's files as it recorded them.
 2. `select` diffs the files on disk against that copy, with git's diff algorithm, so
    changed line numbers match what the map recorded, with or without git. `--base`

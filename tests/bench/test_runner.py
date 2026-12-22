@@ -231,6 +231,30 @@ def test_a_test_file_that_no_longer_imports_counts_as_failing(tiny_env: RepoEnv)
     assert evaluate("x", ["tests/test_add.py"], False, truth).total_tests == 3
 
 
+def test_tests_an_interrupted_suite_never_reached_are_not_failures(tiny_env: RepoEnv) -> None:
+    # A change that makes one test stop the whole session (Ctrl-C, pytest.exit):
+    # the tests after it did not run, and nothing says they would fail.
+    (commit,) = sample_commits(tiny_env.root, tiny_env.spec, 5)
+    baseline = run_suite(tiny_env)
+    assert not baseline.unreached
+    first = tiny_env.root / "tests" / "test_add.py"
+
+    class Stopping:
+        id = "stopping"
+        paths = ("tests/test_add.py",)
+
+        def apply_to(self, root: Path) -> None:
+            source = first.read_text(encoding="utf-8")
+            first.write_text(
+                source + "\n\ndef test_stop():\n    raise KeyboardInterrupt\n", encoding="utf-8"
+            )
+
+    truth = ground_truth(tiny_env, commit, Stopping(), set(), baseline=baseline)
+    assert "tests/test_checks.py::test_clamp" in truth.suite.unreached
+    assert not truth.killers
+    assert not truth.broken_files()
+
+
 def test_a_renamed_parameter_id_is_not_a_failure() -> None:
     from impacta.results import TestResult
     from impacta_bench.runner import GroundTruth, SuiteRun, _base
