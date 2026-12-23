@@ -13,12 +13,13 @@ from __future__ import annotations
 import ast
 import difflib
 import hashlib
+import itertools
 import os
 import re
 import stat as _stat
 import subprocess
 import tempfile
-from collections.abc import Callable, Iterable, Iterator, Mapping
+from collections.abc import Callable, Collection, Iterable, Iterator, Mapping
 from dataclasses import dataclass
 from pathlib import Path, PurePosixPath
 from typing import cast
@@ -51,6 +52,8 @@ SKIPPED_DIRS = frozenset(
 )
 # Text kept for diffing; bigger files count as changed everywhere when they change.
 MAX_TEXT_BYTES = 1024 * 1024
+# Files git ignores can be of any size: bigger ones are not read to be hashed.
+MAX_HASHED_BYTES = 32 * 1024 * 1024
 
 
 @dataclass(frozen=True)
@@ -87,6 +90,7 @@ def scan(
     *,
     skip: Iterable[str] = (),
     outside: Iterable[str] = (),
+    extra: Iterable[str] = (),
 ) -> Manifest:
     """Hash every project file under ``root``.
 
@@ -97,14 +101,37 @@ def scan(
     (relative to ``root``) to leave out, such as Impacta's own store.
     ``outside`` names folders beyond ``root`` to include too (``../core/src``:
     another package of the same monorepo); their files keep the ``../`` path.
+    ``extra`` names files to include though git ignores them.
     """
     previous = previous or {}
     skipped = {s.strip("/") for s in skip}
+    more = set(extra)
+    return _hashed(root, _stat_files(root, skipped, outside, more), previous, more)
+
+
+def scan_only(root: Path, paths: Iterable[str], previous: Mapping[str, FileState]) -> Manifest:
+    """Hash just ``paths``, those that exist, as ``scan`` does its ``extra`` files."""
+    paths = set(paths)
+    return _hashed(root, _stat_each(root, sorted(paths)), previous, paths)
+
+
+def _hashed(
+    root: Path,
+    files: Iterable[tuple[str, os.stat_result]],
+    previous: Mapping[str, FileState],
+    unread: Collection[str],
+) -> Manifest:
+    """The state of each file; a big one among ``unread`` is not read to know it."""
     manifest: Manifest = {}
-    for relative, stat in _stat_files(root, skipped, outside):
+    for relative, stat in files:
         old = previous.get(relative)
         if old is not None and old.size == stat.st_size and old.mtime_ns == stamp(stat):
             manifest[relative] = old
+            continue
+        if stat.st_size > MAX_HASHED_BYTES and relative in unread:
+            # A model, a database: told apart by when it was written.
+            sha = content_sha(f"{stat.st_size}:{stamp(stat)}".encode())
+            manifest[relative] = FileState(sha, stat.st_size, stamp(stat))
             continue
         try:
             with open(os.path.join(root, relative), "rb") as handle:
@@ -116,17 +143,36 @@ def scan(
 
 
 def _stat_files(
-    root: Path, skipped: set[str], outside: Iterable[str]
+    root: Path, skipped: set[str], outside: Iterable[str], extra: Iterable[str] = ()
 ) -> Iterator[tuple[str, os.stat_result]]:
     """Each project file with its ``stat``: one system call a file, no ``Path`` objects."""
+    files = _all_files(root, skipped, outside)
+    yield from _stat_each(root, dict.fromkeys(itertools.chain(files, sorted(extra))))
+
+
+def _stat_each(root: Path, files: Iterable[str]) -> Iterator[tuple[str, os.stat_result]]:
     base = os.path.join(root, "")
-    for relative in _all_files(root, skipped, outside):
+    for relative in files:
         try:
             stat = os.stat(base + relative)
         except OSError:
             continue
         if _stat.S_ISREG(stat.st_mode):
             yield relative, stat
+        elif _stat.S_ISDIR(stat.st_mode):
+            yield from _stat_inside(root, relative.rstrip("/"))
+
+
+def _stat_inside(root: Path, folder: str) -> Iterator[tuple[str, os.stat_result]]:
+    """The files of a folder git lists as one entry: a submodule, or a link to a folder.
+
+    A link to a folder of the project itself adds nothing: its files are there.
+    """
+    path = os.path.join(root, folder)
+    if os.path.islink(path) and Path(path).resolve().is_relative_to(root.resolve()):
+        return
+    for relative, stat in _stat_files(Path(path), set(), ()):
+        yield f"{folder}/{relative}", stat
 
 
 def _all_files(root: Path, skipped: set[str], outside: Iterable[str]) -> Iterator[str]:
@@ -173,13 +219,17 @@ def _walk(root: Path, directory: Path | str, skipped: set[str], prefix: str = ""
 
 
 def stat_all(
-    root: Path, *, skip: Iterable[str] = (), outside: Iterable[str] = ()
+    root: Path,
+    *,
+    skip: Iterable[str] = (),
+    outside: Iterable[str] = (),
+    extra: Iterable[str] = (),
 ) -> dict[str, tuple[int, int]]:
     """Size and modification time of every project file: a cheap way to notice edits."""
     skipped = {s.strip("/") for s in skip}
     return {
         relative: (stat.st_size, stamp(stat))
-        for relative, stat in _stat_files(root, skipped, outside)
+        for relative, stat in _stat_files(root, skipped, outside, extra)
     }
 
 

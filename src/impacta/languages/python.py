@@ -6,7 +6,7 @@ import ast
 import re
 import sys
 import threading
-from collections.abc import Callable, Iterable, Sequence
+from collections.abc import Callable, Collection, Iterable, Mapping, Sequence
 from pathlib import Path, PurePosixPath
 
 from impacta import discovery, rules
@@ -27,7 +27,8 @@ from impacta.git import ChangedFile, FileLineChanges
 from impacta.graph import DependencyGraph, Parser, resolve_import
 from impacta.import_time import ImportTimeTracer, helper_importers
 from impacta.importing import Layout
-from impacta.imports import parse_file
+from impacta.imports import absolute_module, parse_file
+from impacta.kept_values import KeptValues
 from impacta.languages import Analysis, ContentPair, Language
 from impacta.outlines import OutlineCache
 from impacta.parsing import definitions, parse
@@ -205,6 +206,44 @@ def function_spans(source: str) -> list[FunctionSpan]:
     return spans
 
 
+def import_time_code(tree: ast.Module) -> set[str]:
+    """What a module runs on import, piece by piece, whatever the order and the layout.
+
+    Of a function only what defining it runs; an import, by name.
+    """
+    pieces: set[str] = set()
+
+    def visit(statements: list[ast.stmt], place: str) -> None:
+        for statement in statements:
+            if isinstance(statement, ast.Import | ast.ImportFrom):
+                module = getattr(statement, "module", None)
+                level = getattr(statement, "level", 0)
+                pieces.update(
+                    f"{place}import {level} {module} {alias.name} {alias.asname}"
+                    for alias in statement.names
+                )
+            elif isinstance(statement, ast.FunctionDef | ast.AsyncFunctionDef):
+                header = [
+                    *statement.decorator_list,
+                    *statement.args.defaults,
+                    *(d for d in statement.args.kw_defaults if d is not None),
+                    *_annotations(statement),
+                ]
+                pieces.add(f"{place}def {statement.name} {_dump(header)}")
+            elif isinstance(statement, ast.ClassDef):
+                header = [*statement.decorator_list, *statement.bases]
+                header += [keyword.value for keyword in statement.keywords]
+                pieces.add(f"{place}class {statement.name} {_dump(header)}")
+                visit(statement.body, f"{place}{statement.name}.")
+            elif not (
+                isinstance(statement, ast.Expr) and isinstance(statement.value, ast.Constant)
+            ):
+                pieces.add(place + _dump([statement]))
+
+    visit(tree.body, "")
+    return pieces
+
+
 # The reason the coverage map gives for a file whose change runs when it is imported.
 IMPORT_TIME = "changes code that runs at import time"
 CONFTEST = "conftest.py"
@@ -319,6 +358,23 @@ class PythonLanguage(Language):
         return rules.conftest_scopes(changes)
 
 
+def _helper_names(files: Iterable[PurePosixPath]) -> dict[str, set[PurePosixPath]]:
+    """The test helpers by every name an import can give them.
+
+    pytest puts the folder of each test file on ``sys.path``, or the folder
+    above its packages: ``tests/api/fakes.py`` is ``fakes``, ``api.fakes`` or
+    ``tests.api.fakes``.
+    """
+    names: dict[str, set[PurePosixPath]] = {}
+    for file in files:
+        if file.name == CONFTEST or discovery.is_test_file(file):
+            continue
+        parts = file.parent.parts if file.name == "__init__.py" else file.with_suffix("").parts
+        for start in range(len(parts)):
+            names.setdefault(".".join(parts[start:]), set()).add(file)
+    return names
+
+
 class PythonAnalysis(Analysis):
     """The import graph from ``ast``, plus the analyses that follow Python names."""
 
@@ -331,6 +387,10 @@ class PythonAnalysis(Analysis):
         self.parse: Parser = self._cache.parse if self._cache is not None else parse_file
         self._graph: DependencyGraph | None = None
         self._reaching: tuple[frozenset[str] | None, set[str]] = (None, set())
+        self._lines_read: dict[str, set[int]] = {}  # those reading a name changed on import
+        self._helpers: dict[str, set[PurePosixPath]] | None = None
+        self._direct: dict[PurePosixPath, tuple[set[str], set[PurePosixPath]]] = {}
+        self._loaded: dict[PurePosixPath, set[str]] = {}
 
     @property
     def graph(self) -> DependencyGraph:
@@ -354,14 +414,58 @@ class PythonAnalysis(Analysis):
         direct = self._imported_by(test_file)
         if not direct & self._reaching[1]:
             return set()
+        if len(modules) == 1:
+            return set(modules)
         return self.graph.reachable_from(direct) & modules
 
     def _imported_by(self, test_file: PurePosixPath) -> set[str]:
-        current = ".".join(test_file.with_suffix("").parts)
-        direct: set[str] = set()
-        for statement in self.parse(self.config.root / test_file):
-            direct |= resolve_import(statement, current, self.graph.modules)
-        return direct
+        """The project modules a test file loads: itself, or through the test code it uses.
+
+        That is the ``conftest.py`` and ``__init__.py`` files of its folders,
+        the helper modules any of them imports, and the helpers of those.
+        """
+        loaded = self._loaded.get(test_file)
+        if loaded is not None:
+            return loaded
+        root = self.config.root
+        pending = [test_file]
+        for folder in test_file.parents:
+            pending += [
+                folder / name
+                for name in (CONFTEST, "__init__.py")
+                if (root / folder / name).is_file()
+            ]
+        modules: set[str] = set()
+        seen = set(pending)
+        while pending:
+            direct, helpers = self._imports_of(pending.pop())
+            modules |= direct
+            pending += helpers - seen
+            seen |= helpers
+        self._loaded[test_file] = modules
+        return modules
+
+    def _imports_of(self, file: PurePosixPath) -> tuple[set[str], set[PurePosixPath]]:
+        """The project modules and the test helpers a file of the test code imports."""
+        known = self._direct.get(file)
+        if known is not None:
+            return known
+        if self._helpers is None:
+            self._helpers = _helper_names(python_files(self.config.root, self.config.test_paths))
+        package = file.name == "__init__.py"
+        parts = file.parent.parts if package else file.with_suffix("").parts
+        current = ".".join(parts)
+        modules: set[str] = set()
+        helpers: set[PurePosixPath] = set()
+        for statement in self.parse(self.config.root / file):
+            modules |= resolve_import(statement, current, self.graph.modules, is_package=package)
+            base = absolute_module(statement, current, is_package=package)
+            if base is None or statement.type_checking:
+                continue
+            for name in (base, *(f"{base}.{name}" for name in statement.names)):
+                helpers |= self._helpers.get(name, set())
+        self._direct[file] = modules, helpers
+        return modules, helpers
 
     def save(self) -> None:
         if self._cache is not None:
@@ -370,7 +474,11 @@ class PythonAnalysis(Analysis):
             self._outlines.save()
 
     def trace_fallbacks(
-        self, store: CoverageMap, line_changes: Sequence[FileLineChanges], fallback: dict[str, str]
+        self,
+        store: CoverageMap,
+        line_changes: Sequence[FileLineChanges],
+        fallback: dict[str, str],
+        signatures: Collection[str] = (),
     ) -> dict[str, list[str]]:
         """Follow import-time changes by the names they rebind, not by whole files.
 
@@ -378,6 +486,7 @@ class PythonAnalysis(Analysis):
         by name; the reason says why.
         """
         pending = {path for path, why in fallback.items() if why.startswith(IMPORT_TIME)}
+        pending |= set(signatures) - fallback.keys()
         if not pending:
             return {}
         config = self.config
@@ -417,9 +526,12 @@ class PythonAnalysis(Analysis):
             try:
                 traced = tracer.trace(path, module, (old_source, set(change.old_lines)), new)
             except Untraceable as exc:
-                fallback[path] += f"; not followed by name: {exc}"
+                if path in fallback:  # else its callers were found all the same
+                    fallback[path] += f"; not followed by name: {exc}"
                 continue
-            del fallback[path]
+            fallback.pop(path, None)
+            for file, lines in traced.lines.items():
+                self._lines_read.setdefault(file, set()).update(lines)
             for nodeid, reasons in traced.tests.items():
                 kept = selected.setdefault(nodeid, [])
                 kept.extend(reason for reason in reasons if reason not in kept)
@@ -474,6 +586,23 @@ class PythonAnalysis(Analysis):
                 )
         return selected
 
+    def trace_kept_values(
+        self,
+        store: CoverageMap,
+        lines: Mapping[str, set[int]],
+        readers: Collection[str],
+        starters: Collection[str],
+    ) -> dict[str, list[str]]:
+        kept_values = KeptValues(
+            store=store,
+            graph=lambda: self.graph,
+            modules=discovery.discover_modules(self.config.root, self.config.source_paths),
+            test_files=python_files(self.config.root, self.config.test_paths),
+            root=self.config.root,
+            outlines=self._outlines or OutlineCache(None),
+        )
+        return kept_values.trace(lines, self._lines_read, readers, starters)
+
     def function_body_lines(self, source: str) -> set[int] | None:
         try:
             tree = parse(source)
@@ -486,6 +615,12 @@ class PythonAnalysis(Analysis):
                 # The docstring or first statement on, so the def line and decorators stay out.
                 lines.update(range(first.lineno, (node.end_lineno or first.lineno) + 1))
         return lines
+
+    def loads_differently(self, before: str, after: str) -> bool:
+        try:
+            return import_time_code(parse(before)) != import_time_code(parse(after))
+        except SyntaxError:
+            return True
 
     def tests_holding(self, test_file: str, source: str, lines: set[int]) -> list[str]:
         return tests_containing(source, test_file, lines)

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import re
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -43,6 +44,39 @@ def estimate_savings(config: Config, result: CIResult) -> Savings | None:
     return Savings(len(results), full_seconds, ran, ran_seconds)
 
 
+def _code(text: str) -> str:
+    """``text`` as inline code, whatever it holds: a file name can hold anything.
+
+    The comment is posted with the workflow's token, so text from a pull request
+    must not become a link, an image or a mention in it.
+    """
+    text = " ".join(text.split())
+    longest = max((len(run) for run in re.findall("`+", text)), default=0)
+    if not longest:
+        return f"`{text}`"
+    fence = "`" * (longest + 1)
+    return f"{fence} {text} {fence}"
+
+
+def _plain(text: str) -> str:
+    """``text`` as Markdown that shows it as it is, on one line."""
+    text = " ".join(text.split()).replace("&", "&amp;").replace("<", "&lt;").replace("@", "&#64;")
+    return re.sub(r"([\\`*\[\]|~])", r"\\\1", text).replace("://", ":&#47;&#47;")
+
+
+def _block(text: str) -> str:
+    """``text`` as a code block that nothing in it can close."""
+    longest = max((len(run) for run in re.findall("`+", text)), default=0)
+    fence = "`" * max(3, longest + 1)
+    return f"{fence}\n{text}\n{fence}"
+
+
+def _note(note: str) -> str:
+    """A note: a sentence, or the end of pytest's output when a run stopped early."""
+    first, newline, rest = note.partition("\n")
+    return f"_{_plain(first)}_" + (f"\n\n{_block(rest)}" if newline and rest.strip() else "")
+
+
 def render_comment(config: Config, result: CIResult) -> str:
     """A pull request comment: what ran, what was skipped, and why."""
     lines = [COMMENT_MARKER, "### Impacta", ""]
@@ -51,7 +85,7 @@ def render_comment(config: Config, result: CIResult) -> str:
     if result.mode == "selected" and selection and selection.tests:
         lines += ["", "<details><summary>Why these tests</summary>", ""]
         for test in selection.tests[:MAX_LISTED]:
-            lines.append(f"- `{test.path}`: {'; '.join(test.reasons)}")
+            lines.append(f"- {_code(test.path)}: {_plain('; '.join(test.reasons))}")
         if len(selection.tests) > MAX_LISTED:
             lines.append(f"- ... and {len(selection.tests) - MAX_LISTED} more")
         lines += ["", "</details>"]
@@ -59,17 +93,17 @@ def render_comment(config: Config, result: CIResult) -> str:
         lines += [
             "",
             "Not traced, no test selected for them: "
-            + ", ".join(f"`{path}`" for path in selection.untraced_changes),
+            + ", ".join(_code(path) for path in selection.untraced_changes),
         ]
     if result.misses:
         lines += [
             "",
             f"**Selection check:** {len(result.misses)} failing test(s) would not have been "
-            "selected: " + ", ".join(f"`{n}`" for n in result.misses),
+            "selected: " + ", ".join(_code(n) for n in result.misses),
         ]
     for note in result.notes:
         if not note.startswith("selection would have missed"):
-            lines += ["", f"_{note}_"]
+            lines += ["", _note(note)]
     return "\n".join(lines) + "\n"
 
 
@@ -77,20 +111,20 @@ def _headline(config: Config, result: CIResult) -> list[str]:
     report = result.report
     base = (result.base or "")[:12]
     if report is None:
-        return [f"No tests affected by the changes since `{base}`."]
-    verdict = "all passed" if not report.failed else f"**{report.failed} failed**"
+        return [f"No tests affected by the changes since {_code(base)}."]
+    verdict = report.verdict if report.exit_code == 0 else f"**{report.verdict}**"
     if result.mode == "full":
         reasons = result.selection.full_suite_reasons if result.selection else []
-        why = f" ({'; '.join(reasons)})" if reasons else ""
+        why = f" ({_plain('; '.join(reasons))})" if reasons else ""
         head = [f"Ran the **full suite**{why}: {report.ran} tests, {verdict}."]
     else:
         changed = len(result.selection.changed_files) if result.selection else 0
         head = [
             f"Ran **{report.ran} test(s)** affected by {changed} changed file(s) since "
-            f"`{base}`: {verdict}."
+            f"{_code(base)}: {verdict}."
         ]
     savings = estimate_savings(config, result)
-    if savings and result.mode == "selected":
+    if savings and result.mode == "selected" and report.exit_code in (0, 1):
         share = report.ran / savings.total_tests if savings.total_tests else 0
         head += [
             "",
@@ -110,7 +144,7 @@ def render_summary(config: Config, result: CIResult) -> str:
     if report and report.failures:
         body += "\n#### Failures\n"
         for failure in report.failures[:MAX_LISTED]:
-            body += f"\n`{failure['nodeid']}`\n\n```\n{failure['message']}\n```\n"
+            body += f"\n{_code(failure['nodeid'])}\n\n{_block(failure['message'])}\n"
     return body
 
 

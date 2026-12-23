@@ -84,6 +84,27 @@ def build_map(repo: GitRepo) -> None:
         store.stamp(repo.root)
 
 
+def record_map(repo: GitRepo) -> None:
+    """Build the map as ``impacta map build`` does, with the packages and files it follows."""
+    from impacta.config import load_config
+    from impacta.languages import language_for
+    from impacta.recording import finish_run, start_build
+
+    config = load_config(repo.root)
+    language = language_for(config)
+    start = start_build(config)
+    run = language.run_with_coverage(config)
+    recorded = finish_run(
+        config,
+        start,
+        run.results,
+        language.read_coverage(run, config),
+        collection=run.collection,
+        whole_suite=True,
+    )
+    assert recorded.action == "built", recorded
+
+
 def edit_line(path: Path, number: int, text: str) -> None:
     lines = path.read_text(encoding="utf-8").splitlines()
     lines[number - 1] = text

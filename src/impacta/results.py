@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from collections.abc import Mapping
 from dataclasses import dataclass, field
 from functools import cached_property
 from pathlib import Path
@@ -24,11 +25,10 @@ class TestResult:
     # Project files loaded when the test forked a process (multiprocessing with
     # fork): the child can run any of their lines, unmeasured.
     forked: tuple[str, ...] = ()
-    # Project files the test opened to read, and folders it listed, while it
-    # ran (its fixtures and its file's collection included): data the coverage
-    # of code cannot show.
-    reads: tuple[str, ...] = ()
-    lists: tuple[str, ...] = ()
+    # Project files the test read, folders it listed, paths it looked for, by
+    # kind (see impacta.touches), while it ran, its fixtures and its file's
+    # collection included: what the coverage of code cannot show.
+    touched: Mapping[str, tuple[str, ...]] = field(default_factory=dict)
 
 
 @dataclass(frozen=True)

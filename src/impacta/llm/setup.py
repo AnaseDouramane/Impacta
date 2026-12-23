@@ -5,11 +5,13 @@ from __future__ import annotations
 import os
 from dataclasses import dataclass
 
-from impacta.config import Config
-from impacta.llm.client import LLMClient, LLMError
+from impacta.config import Config, LLMSettings
+from impacta.llm.client import PROVIDERS, LLMClient, LLMError
 from impacta.llm.usage import Prices
 
 OFFLINE_VARIABLE = "IMPACTA_OFFLINE"
+# The address the user lets their key and the diffs go to, besides the provider's.
+BASE_URL_VARIABLE = "IMPACTA_LLM_BASE_URL"
 NEEDS_EXTRA = (
     "the model layer needs an extra: pip install "
     '"impacta[llm] @ git+https://github.com/AnaseDouramane/Impacta.git"'
@@ -49,13 +51,16 @@ def llm_from_config(
         import pydantic  # noqa: F401
     except ImportError:
         return LLMSetup(None, note=NEEDS_EXTRA)
+    refused = _refused(settings)
+    if refused:
+        return LLMSetup(None, note=refused)
     api_key = os.environ.get(settings.api_key_env) if settings.api_key_env else None
     try:
         client = make_client(
             settings.provider,
             settings.model,
             api_key=api_key,
-            base_url=settings.base_url,
+            base_url=os.environ.get(BASE_URL_VARIABLE) or settings.base_url,
             timeout=settings.timeout,
         )
     except LLMError as exc:
@@ -64,3 +69,26 @@ def llm_from_config(
     if settings.input_cost_per_mtok is not None and settings.output_cost_per_mtok is not None:
         prices = Prices(settings.input_cost_per_mtok, settings.output_cost_per_mtok)
     return LLMSetup(client, prices)
+
+
+def _refused(settings: LLMSettings) -> str | None:
+    """Why the project's settings are not followed, if they are not.
+
+    They come with the project, which may be anyone's. They can turn the layer
+    on, not choose where the user's key goes: another address than the
+    provider's has to be allowed in the user's own environment, and
+    ``api-key-env`` cannot name a variable that holds something else.
+    """
+    url = (settings.base_url or "").rstrip("/")
+    own = (os.environ.get(BASE_URL_VARIABLE) or "").rstrip("/")
+    usual = PROVIDERS[settings.provider][1] if settings.provider in PROVIDERS else ""
+    if url and url not in (own, usual):
+        return (
+            f"the project's settings would send your API key to {url}: "
+            f"to allow it, set {BASE_URL_VARIABLE}={url}"
+        )
+    name = settings.api_key_env
+    others = {key for provider, (_, _, key) in PROVIDERS.items() if provider != settings.provider}
+    if name and ("API_KEY" not in name.upper() or name in others):
+        return f"api-key-env must name an API key of {settings.provider} (MY_API_KEY), not {name}"
+    return None

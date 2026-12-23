@@ -121,7 +121,12 @@ def pytest_load_initial_conftests(
         if os.environ.get(coverage_plugin.ENV_DATA_FILE):
             _measure(early_config)
         return
-    session = _begin(early_config)
+    from impacta.errors import UserError
+
+    try:
+        session = _begin(early_config)
+    except UserError as exc:
+        raise pytest.UsageError(f"impacta: {exc}") from exc
     early_config.stash[_SESSION] = session
     if session.measuring:
         _measure(early_config)

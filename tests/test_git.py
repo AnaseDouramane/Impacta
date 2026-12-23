@@ -9,7 +9,9 @@ from impacta.git import (
     GitError,
     changed_files,
     changed_lines,
+    ignored,
     parse_name_status,
+    parse_unified_diff,
     working_tree_changes,
 )
 
@@ -239,3 +241,38 @@ def test_changed_lines_survive_files_in_another_encoding(repo: GitRepo) -> None:
     [change] = changed_lines(repo.root, "HEAD")
     assert change.new_path == "src/app/core.py"
     assert change.new_lines == {2}
+
+
+def test_content_that_looks_like_a_header_is_content() -> None:
+    diff = (
+        "diff --git a/query.sql b/query.sql\n"
+        "--- a/query.sql\n"
+        "+++ b/query.sql\n"
+        "@@ -1,2 +1,2 @@\n"
+        "--- old comment\n"
+        "-diff --git a/x b/x\n"
+        "+++ new comment\n"
+        "+@@ -9 +9 @@\n"
+        "@@ -8 +8 @@\n"
+        "-a\n"
+        "+b\n"
+    )
+    (change,) = parse_unified_diff(diff)
+    assert (change.old_path, change.new_path) == ("query.sql", "query.sql")
+    assert (change.old_lines, change.new_lines) == ({1, 2, 8}, {1, 2, 8})
+
+
+def test_names_git_quotes() -> None:
+    diff = (
+        'diff --git "a/caff\\303\\250.py" "b/t\\303\\250.py"\n'
+        'rename from "caff\\303\\250.py"\n'
+        'rename to "t\\303\\250.py"\n'
+    )
+    (change,) = parse_unified_diff(diff)
+    assert (change.old_path, change.new_path) == ("caffè.py", "tè.py")
+
+
+def test_ignored_paths_need_not_exist(repo: GitRepo) -> None:
+    repo.write(".gitignore", "*.local\n")
+    assert ignored(repo.root, ["a.local", "src/b.local", "README.md"]) == {"a.local", "src/b.local"}
+    assert ignored(repo.root, []) == set()

@@ -6,7 +6,7 @@ from collections.abc import Collection, Mapping, Sequence
 from dataclasses import dataclass, field
 from statistics import median
 
-from impacta.ordering import FAILED, UNKNOWN, summarize
+from impacta.ordering import FAILED, UNKNOWN, LastRun
 from impacta.results import TestResult
 from impacta.select import SelectedTest
 
@@ -22,7 +22,7 @@ class BudgetResult:
     estimated_seconds: float = 0.0
 
 
-def risk(test: SelectedTest, results: Mapping[str, TestResult], flaky: Collection[str]) -> float:
+def risk(test: SelectedTest, last: LastRun, flaky: Collection[str]) -> float:
     """Higher means more likely to catch a problem with this change.
 
     Recent failures and tests never run come first. Line-level evidence
@@ -30,7 +30,7 @@ def risk(test: SelectedTest, results: Mapping[str, TestResult], flaky: Collectio
     (the test imports a changed module). Flaky tests weigh less, since a
     failure from them says little.
     """
-    group, _ = summarize(test.path, results)
+    group, _ = last.summarize(test.path)
     score = {FAILED: 100.0, UNKNOWN: 50.0}.get(group, 0.0)
     for reason in test.reasons:
         if reason.startswith("runs "):
@@ -58,8 +58,10 @@ def apply_budget(
     known = [result.duration for result in results.values()]
     default = median(known) if known else 1.0
 
+    last = LastRun(results)
+
     def duration(test: SelectedTest) -> float:
-        group, seconds = summarize(test.path, results)
+        group, seconds = last.summarize(test.path)
         return default if group == UNKNOWN else seconds
 
     outcome = BudgetResult()
@@ -68,7 +70,7 @@ def apply_budget(
         outcome.kept.append(test)
         outcome.estimated_seconds += duration(test)
     others = [test for test in tests if ALWAYS_RUN not in test.reasons]
-    ranked = sorted(others, key=lambda t: (-risk(t, results, flaky), duration(t), t.path))
+    ranked = sorted(others, key=lambda t: (-risk(t, last, flaky), duration(t), t.path))
     for test in ranked:
         cost = duration(test)
         if outcome.estimated_seconds + cost <= budget_seconds:

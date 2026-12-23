@@ -2,6 +2,7 @@ from helpers import GitRepo, edit_line, sample_repo_with_map
 from impacta.budget import ALWAYS_RUN, apply_budget, risk
 from impacta.config import load_config
 from impacta.engine import select
+from impacta.ordering import LastRun
 from impacta.results import TestResult
 from impacta.select import SelectedTest
 
@@ -25,7 +26,7 @@ TESTS = [
 
 def test_risk_ranking() -> None:
     flaky = {"tests/test_c.py::test_flaky"}
-    scores = {test.path: risk(test, RESULTS, flaky) for test in TESTS}
+    scores = {test.path: risk(test, LastRun(RESULTS), flaky) for test in TESTS}
     assert scores["tests/test_a.py::test_failed_before"] > scores["tests/test_new.py"]
     assert scores["tests/test_new.py"] > scores["tests/test_a.py::test_line_hit"]
     assert scores["tests/test_a.py::test_line_hit"] > scores["tests/test_b.py::test_import_only"]

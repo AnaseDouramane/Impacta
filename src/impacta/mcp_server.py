@@ -17,13 +17,15 @@ from typing import Any
 
 import anyio
 from mcp.server.mcpserver import MCPServer
+from mcp.server.mcpserver.exceptions import ToolError
 from mcp.types import ToolAnnotations
 
 from impacta import __version__
 from impacta.config import Config, load_config
 from impacta.engine import EngineSelection, select
+from impacta.errors import UserError
 from impacta.results import CoverageRunError
-from impacta.runs import load_last_run, run_selection
+from impacta.runs import load_last_run, run_selection, settle
 from impacta.status import map_status
 from impacta.store import CoverageMap
 
@@ -47,6 +49,14 @@ def create_server(project: Path | None = None) -> MCPServer:
         version=__version__,
         description=f"Test selection for {config.root.name}",
     )
+    root = config.root
+
+    def settings() -> Config:
+        """The settings as they are now: the server outlives edits to them."""
+        try:
+            return load_config(root)
+        except UserError as exc:
+            raise ToolError(str(exc)) from exc
 
     @server.tool(annotations=ToolAnnotations(read_only_hint=True))
     def select_tests(
@@ -59,7 +69,7 @@ def create_server(project: Path | None = None) -> MCPServer:
                 every change since the last recorded run, committed or not.
             budget_seconds: If set, keep only the riskiest tests that fit in this time.
         """
-        return selection_report(_select(config, base, budget_seconds))
+        return selection_report(_select(settings(), base, budget_seconds))
 
     @server.tool()
     async def run_impacted_tests(
@@ -80,8 +90,9 @@ def create_server(project: Path | None = None) -> MCPServer:
             budget_seconds: If set, run only the riskiest tests that fit in this time.
             timeout_seconds: Stop the run after this many seconds.
         """
+        config = settings()
         selection = await anyio.to_thread.run_sync(_select, config, base, budget_seconds)
-        if not selection.needs_full_suite and not selection.tests:
+        if not settle(selection):
             return {"summary": f"No tests affected by changes since {selection.since}.", "ran": 0}
         cancel = threading.Event()
         try:
@@ -95,9 +106,8 @@ def create_server(project: Path | None = None) -> MCPServer:
             cancel.set()  # the worker thread kills pytest
             raise
         scope = "full suite" if report.full_suite else f"{len(selection.tests)} selected"
-        verdict = "all passed" if not report.failed else f"{report.failed} failed"
         return {
-            "summary": f"Ran {report.ran} test(s) ({scope}): {verdict}.",
+            "summary": f"Ran {report.ran} test(s) ({scope}): {report.verdict}.",
             **report.to_dict(),
         }
 
@@ -110,7 +120,7 @@ def create_server(project: Path | None = None) -> MCPServer:
             base: Git ref to count changes from; leave it out for every change
                 since the last recorded run.
         """
-        return explain(_select(config, base, None), nodeid)
+        return explain(_select(settings(), base, None), nodeid)
 
     @server.resource(
         "impacta://last-run",
@@ -119,7 +129,7 @@ def create_server(project: Path | None = None) -> MCPServer:
         mime_type="application/json",
     )
     def last_run() -> str:
-        return json.dumps(load_last_run(config) or {"available": False}, indent=2)
+        return json.dumps(load_last_run(settings()) or {"available": False}, indent=2)
 
     @server.tool(annotations=ToolAnnotations(read_only_hint=True))
     def map_status() -> dict[str, Any]:
@@ -128,7 +138,7 @@ def create_server(project: Path | None = None) -> MCPServer:
         Without a usable map, selection still works from the import graph, at
         file level instead of line level.
         """
-        return status_report(config)
+        return status_report(settings())
 
     return server
 
@@ -185,9 +195,16 @@ def _select(config: Config, base: str | None, budget_seconds: float | None) -> E
     from impacta.llm.setup import llm_from_config
 
     setup = llm_from_config(config)
-    return select(
-        config, base=base, budget_seconds=budget_seconds, llm=setup.client, llm_prices=setup.prices
-    )
+    try:
+        return select(
+            config,
+            base=base,
+            budget_seconds=budget_seconds,
+            llm=setup.client,
+            llm_prices=setup.prices,
+        )
+    except UserError as exc:  # the agent is told what to put right
+        raise ToolError(str(exc)) from exc
 
 
 def selection_report(selection: EngineSelection, max_tests: int = MAX_TESTS) -> dict[str, Any]:

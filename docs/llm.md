@@ -42,14 +42,36 @@ export OPENROUTER_API_KEY=...
 enabled = true
 provider = "openrouter"        # openrouter, openai, groq or anthropic
 model = "<model id>"
-# api-key-env = "MY_KEY"       # defaults to the provider's usual variable
-# base-url = "http://localhost:8000/v1"   # any OpenAI-compatible server
+# api-key-env = "MY_API_KEY"   # defaults to the provider's usual variable
+# base-url = "http://localhost:8000/v1"   # any OpenAI-compatible server: see below
 input-cost-per-mtok = 0.15     # optional, in USD, to report cost
 output-cost-per-mtok = 0.60
 ```
 
 `impacta select --no-llm` or `--offline` (or `IMPACTA_OFFLINE=1`) skips the model
 for one run; `--llm` turns it on for one run.
+
+### Where your key goes
+
+These settings come with the project, which may not be yours. They can turn the
+layer on, not send your API key and your changes somewhere else: an address other
+than the provider's is used only when your own environment allows it, too.
+
+```bash
+export IMPACTA_LLM_BASE_URL=http://localhost:8000/v1
+```
+
+`api-key-env` has to name an API key (`MY_API_KEY`), and not that of another provider.
+
+### Files with secrets
+
+A file whose name says it holds secrets (`.env`, `*.pem`, `credentials.json`,
+`secrets.yaml`) is never shown to the model, only named. In the other files, the
+values of lines such as `password: ...` or `API_KEY=...`, passwords in addresses and
+well-known kinds of tokens are replaced with `[withheld]`. The coverage map keeps
+the hash of such a file, not its text. Names and patterns do not catch everything:
+keep secrets out of the project folder, or in files git ignores. The map keeps only
+the hash of those your tests read, and the model never sees what is in them.
 
 ## Evaluation
 

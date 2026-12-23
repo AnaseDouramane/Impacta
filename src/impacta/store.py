@@ -2,8 +2,10 @@
 
 from __future__ import annotations
 
+import contextlib
 import hashlib
 import json
+import os
 import sqlite3
 import zlib
 from collections.abc import Collection, Iterable, Mapping
@@ -14,7 +16,7 @@ from types import TracebackType
 
 from coverage.numbits import numbits_to_nums, nums_to_numbits, register_sqlite_functions
 
-from impacta import __version__
+from impacta import __version__, touches
 from impacta.baseline import (
     MAX_TEXT_BYTES,
     FileState,
@@ -28,14 +30,16 @@ from impacta.baseline import (
 )
 from impacta.config import Config
 from impacta.environment import Environment
+from impacta.errors import UserError
 from impacta.git import GitError, head_state
 from impacta.installed import InstalledCode
 from impacta.log import event, get_logger
 from impacta.results import TestResult
+from impacta.sensitive import is_sensitive
 
 logger = get_logger("store")
 
-SCHEMA_VERSION = 13
+SCHEMA_VERSION = 14
 MAP_FILENAME = "map.sqlite"
 COMPLETE = "complete"  # meta key: the map was built from the whole suite
 HISTORY_RUNS = 200
@@ -116,14 +120,24 @@ CREATE TABLE IF NOT EXISTS coverage (
     PRIMARY KEY (file_id, lines_id, test_id)
 ) WITHOUT ROWID;
 
--- Project files a test opened to read ("read") and folders it listed
--- ("list") while it ran: data files, templates, fixtures on disk. A change
--- to the file, or a file added to or removed from the folder, selects it.
+-- What a test touched in the project while it ran, by kind: files it read,
+-- folders it listed, paths it looked for (see impacta.touches). A change to
+-- the file, or something added to or removed from the folder or at the path,
+-- selects it.
 CREATE TABLE IF NOT EXISTS touch (
     path    TEXT NOT NULL,
     kind    TEXT NOT NULL,
     test_id INTEGER NOT NULL REFERENCES test (id) ON DELETE CASCADE,
     PRIMARY KEY (path, kind, test_id)
+) WITHOUT ROWID;
+
+-- The same for what a module touched while it was imported: a change there
+-- selects the tests that use the module.
+CREATE TABLE IF NOT EXISTS import_touch (
+    path   TEXT NOT NULL,
+    kind   TEXT NOT NULL,
+    module TEXT NOT NULL,
+    PRIMARY KEY (path, kind, module)
 ) WITHOUT ROWID;
 
 -- Every test run Impacta records, and the outcome of each test in it.
@@ -200,6 +214,7 @@ _TABLES = (
     "result",
     "run",
     "import_time",
+    "import_touch",
     "touch",
     "coverage",
     "lines",
@@ -208,8 +223,17 @@ _TABLES = (
     "meta",
 )
 
+# Why a test that touched something is selected, by kind (see impacta.touches).
+TOUCH_REASONS = {
+    touches.READ: "read {} while running",
+    touches.LIST: "listed {} while running, where a file came or went",
+    touches.SEEN: "looked for {} while running, which came or went",
+    touches.TREE: "gave {}, where something changed, to a program",
+    touches.CODE: "ran Python code that could not be measured, and the project's code changed",
+}
 
-class StoreError(RuntimeError):
+
+class StoreError(UserError, RuntimeError):
     """Raised when the coverage map cannot be read or written."""
 
 
@@ -241,6 +265,8 @@ class CoverageSnapshot:
     # and their sources; and loaded copies that could not be measured.
     installed: dict[str, str] = field(default_factory=dict)
     unmeasured: list[str] = field(default_factory=list)
+    # What each module imported in the run touched while it was (impacta.touches).
+    import_touched: dict[str, dict[str, set[str]]] = field(default_factory=dict)
 
     @property
     def files(self) -> set[str]:
@@ -320,6 +346,10 @@ class CoverageMap:
         self._cache_changes = -1
 
     def _connect(self) -> None:
+        # It holds the project's text: for its owner's eyes. SQLite gives its
+        # journal files the mode of the database.
+        with contextlib.suppress(OSError):  # there already, or a folder it cannot write to
+            os.close(os.open(self.path, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600))
         self.connection = sqlite3.connect(self.path)
         try:
             self.connection.execute("PRAGMA foreign_keys = ON")
@@ -390,7 +420,16 @@ class CoverageMap:
         self.set_meta(COMPLETE, "1" if complete else "0")
         results = results or {}
         with self.connection:
-            for table in ("pending", "import_time", "touch", "coverage", "lines", "test", "file"):
+            for table in (
+                "pending",
+                "import_time",
+                "import_touch",
+                "touch",
+                "coverage",
+                "lines",
+                "test",
+                "file",
+            ):
                 self.connection.execute(f"DELETE FROM {table}")
             self.connection.executemany(
                 "INSERT INTO file (path, sha) VALUES (?, ?)",
@@ -407,6 +446,7 @@ class CoverageMap:
             test_ids = self._ids("test", "nodeid")
             self._insert_coverage(snapshot, test_ids, file_ids)
             self._insert_touches(results, test_ids)
+            self._insert_import_touches(snapshot)
             self._insert_import_time(snapshot, file_ids)
         return self.stats()
 
@@ -442,7 +482,19 @@ class CoverageMap:
     def scan(self, root: Path, previous: Manifest | None = None) -> Manifest:
         """The project's files now, reusing the hashes of files that look untouched."""
         known = self.manifest() if previous is None else previous
-        return scan(root, known, skip=self.skip_dirs(root), outside=self.outside)
+        return scan(
+            root, known, skip=self.skip_dirs(root), outside=self.outside, extra=self.extra_files()
+        )
+
+    def extra_files(self) -> list[str]:
+        """Files git ignores that the tests depend on all the same: tracked with the others."""
+        try:
+            return [str(path) for path in json.loads(self.get_meta("extra_files") or "[]")]
+        except (ValueError, TypeError):
+            return []
+
+    def set_extra_files(self, paths: Iterable[str]) -> None:
+        self.set_meta("extra_files", json.dumps(sorted(paths)))
 
     @property
     def commit(self) -> str | None:
@@ -527,6 +579,7 @@ class CoverageMap:
                 (json.dumps(sorted(test_ids.values())),),
             )
             self._insert_touches(results, test_ids)
+            self._insert_import_touches(snapshot)
             self._insert_import_time(snapshot, file_ids)
             self.connection.executemany(
                 "DELETE FROM test WHERE nodeid = ?",
@@ -616,8 +669,9 @@ class CoverageMap:
 
     def _insert_import_time(self, snapshot: CoverageSnapshot, file_ids: Mapping[str, int]) -> None:
         self.connection.executemany(
-            "INSERT INTO import_time (file_id, numbits) VALUES (?, ?) "
-            "ON CONFLICT (file_id) DO UPDATE SET numbits = excluded.numbits",
+            # Empty: the file was imported, and its lines not seen this time.
+            "INSERT INTO import_time (file_id, numbits) VALUES (?, ?) ON CONFLICT (file_id) "
+            "DO UPDATE SET numbits = excluded.numbits WHERE length(excluded.numbits) > 0",
             ((file_ids[path], packed(lines)) for path, lines in snapshot.import_time.items()),
         )
 
@@ -705,11 +759,16 @@ class CoverageMap:
 
         A file read now whose content no longer matches the manifest keeps no
         text: its every line then counts as changed, which is the safe side.
+        Nor does one that holds secrets by its name, or that git ignores: it is
+        not meant to leave this folder, and the map does (the cache of a CI).
         """
+        private = {path for path in manifest if is_sensitive(path)} | set(self.extra_files())
         known = {str(row[0]) for row in self.connection.execute("SELECT sha FROM blob")}
         blobs: dict[str, bytes] = {}
         for path, state in manifest.items():
             if state.sha in known or state.sha in blobs or state.size > MAX_TEXT_BYTES:
+                continue
+            if path in private:
                 continue
             try:
                 data = (root / path).read_bytes()
@@ -726,7 +785,10 @@ class CoverageMap:
             self.connection.executemany(
                 "INSERT OR IGNORE INTO blob (sha, data) VALUES (?, ?)", blobs.items()
             )
-            self.connection.execute("DELETE FROM blob WHERE sha NOT IN (SELECT sha FROM manifest)")
+            kept = {state.sha for path, state in manifest.items() if path not in private}
+            self.connection.executemany(
+                "DELETE FROM blob WHERE sha = ?", ((sha,) for sha in sorted(known - kept))
+            )
 
     def baseline_text(self, path: str) -> str | None:
         """The text of ``path`` as the map saw it, if it existed and was text."""
@@ -791,27 +853,50 @@ class CoverageMap:
                 (path, kind, test_ids[nodeid])
                 for nodeid, result in results.items()
                 if nodeid in test_ids
-                for kind, paths in (("read", result.reads), ("list", result.lists))
+                for kind, paths in result.touched.items()
                 for path in paths
             ),
         )
 
-    def tests_touching(self, files: Iterable[str], folders: Iterable[str]) -> dict[str, list[str]]:
-        """Tests that read one of ``files``, or listed one of ``folders``, and why."""
+    def _insert_import_touches(self, snapshot: CoverageSnapshot) -> None:
+        modules = snapshot.import_touched
+        self.connection.executemany(
+            "DELETE FROM import_touch WHERE module = ?", ((module,) for module in modules)
+        )
+        self.connection.executemany(
+            "INSERT INTO import_touch (path, kind, module) VALUES (?, ?, ?)",
+            (
+                (path, kind, module)
+                for module, touched in modules.items()
+                for kind, paths in touched.items()
+                for path in paths
+            ),
+        )
+
+    def tests_touching(self, touched: Mapping[str, Iterable[str]]) -> dict[str, list[str]]:
+        """Tests that touched one of the paths, given by kind, while they ran, and why."""
         found: dict[str, list[str]] = {}
-        for kind, paths, why in (
-            ("read", sorted(set(files)), "read {} while running"),
-            ("list", sorted(set(folders)), "listed {} while running, where a file came or went"),
-        ):
-            if not paths:
-                continue
+        for kind, paths in touched.items():
             rows = self.connection.execute(
                 "SELECT touch.path, test.nodeid FROM touch JOIN test ON test.id = touch.test_id "
                 "WHERE touch.kind = ? AND touch.path IN (SELECT value FROM json_each(?))",
-                (kind, json.dumps(paths)),
+                (kind, json.dumps(sorted(paths))),
             )
             for path, nodeid in rows:
-                found.setdefault(str(nodeid), []).append(why.format(path))
+                found.setdefault(str(nodeid), []).append(TOUCH_REASONS[kind].format(path))
+        return found
+
+    def modules_touching(self, touched: Mapping[str, Iterable[str]]) -> dict[str, set[str]]:
+        """Modules that touched one of the paths, given by kind, on import, and which."""
+        found: dict[str, set[str]] = {}
+        for kind, paths in touched.items():
+            rows = self.connection.execute(
+                "SELECT module, path FROM import_touch "
+                "WHERE kind = ? AND path IN (SELECT value FROM json_each(?))",
+                (kind, json.dumps(sorted(paths))),
+            )
+            for module, path in rows:
+                found.setdefault(str(module), set()).add(str(path))
         return found
 
     def _ids(self, table: str, key: str) -> dict[str, int]:
@@ -937,6 +1022,11 @@ class CoverageMap:
             for nodeid in tests.get(lines_id, ()):
                 found[nodeid] = set(hit)
         return found
+
+    def line_sets(self, path: str) -> list[tuple[int, list[str]]]:
+        """Each set of lines of ``path`` that tests ran, as bits, with those tests."""
+        masks, tests = self._file_coverage(path)
+        return [(mask, tests.get(lines_id, [])) for lines_id, mask in masks.items()]
 
     def _file_coverage(self, path: str) -> tuple[dict[int, int], dict[int, list[str]]]:
         """The distinct line sets recorded for ``path``, as integer bit sets, and their tests.

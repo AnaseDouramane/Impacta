@@ -10,13 +10,15 @@ known to cause one, what Impacta does about each, and what you can do.
 | --- | --- | --- | --- |
 | Dynamic imports | `importlib.import_module(f"plugins.{name}")` | Not in the import graph; caught by coverage only if a test ran that path when the map was built. Renaming or deleting such a module runs the full suite | Rebuild the map; add the test to `always-run` |
 | Modules loaded with `__import__` | `__import__(name)` with a name built at run time | What the module runs on import counts only for the first test that loads it (`importlib.import_module` counts for every test that asks) | Use `importlib.import_module`; add the test to `always-run` |
-| Files read where Impacta does not look | A test starts a script that opens a data file; a C extension opens a file itself | Files are recorded when the test's own process opens them through `open`, `os.open`, `os.listdir` or `os.scandir` (pathlib, glob and most libraries go through these); reads in a child process, or by native code opening files directly, are not | `always-run` for those tests; full runs in CI catch it |
+| Files read where Impacta does not look | A C extension opens a data file itself; a program that is not Python reads one nobody names on its command line | Files are recorded when Python opens, lists or looks for them (`open`, `os.open`, `os.stat`, `os.listdir`, `os.scandir` and what is built on them), in the test's process or in a Python process it starts, and when a test hands them to another program by name. Files opened by native code, or with `io.FileIO`, are not | `always-run` for those tests; full runs in CI catch it |
 | Code no test ran when it was recorded | A new branch inside an existing function, reached only by a new test | The new test file is selected because it changed; an old test reaching the branch only through new code is not until it runs again | `pytest --impacta-all` now and then; full runs in CI catch it |
 | State outside the code | Environment variables, databases, network services | Invisible | `always-run` for those tests, or the full suite |
-| A test that depends on another one | A test passes only because an earlier test left a global, a cache entry or a row behind | A change to a function that modifies module state in place (appends to a module's list, fills its dict, rebinds a `global`) selects the tests that read that state. Other shared state (caches inside objects, databases) is not seen: a run points out a failure nothing in the change explains, and `impacta check-order TEST` finds the test it depends on; from then on selecting either runs both | Run `impacta check-order` when Impacta points one out; full runs in CI find the rest |
-| Side effects at import time | Registering handlers when a module is imported | Changes are followed by the names they rebind; code run for its effect goes to the import graph, which is conservative | Usually covered; check `explain_selection` |
+| A test that depends on another one | A test passes only because an earlier test left a row behind, or took the first value of a shared generator | A change to a function that modifies module state in place (appends to a module's list, fills its dict, rebinds a `global`) selects the tests that read that state, and a change to code behind a value kept for other tests selects those tests (next row). Other shared state (a database, the position of a generator) is not seen: a run points out a failure nothing in the change explains, and `impacta check-order TEST` finds the test it depends on; from then on selecting either runs both | Run `impacta check-order` when Impacta points one out; full runs in CI find the rest |
+| Values kept from one test to the next | `functools.lru_cache`, `cached_property`, a global filled on first use, a singleton: only the first test runs the code that makes the value | The code behind the value is followed from what the source says: imported names, methods of `self`, classes, objects seen made from one. A step only the run knows is not: a callback passed as a parameter, `getattr` with a computed name on an unknown object, a method several unrelated classes have on an object of unknown class | Clear the cache in a fixture; `always-run`; full runs in CI catch it |
+| Registrations at import time | `@register("pdf")`, a new subclass, a handler added when a module is imported | The table a decorator, a base class or a metaclass of the project fills is found, and the tests that read it are selected. A registry kept by an installed library is not looked into | Usually covered; `always-run` for the tests that list what a library registered |
 | Names reached by strings built elsewhere | A registry keyed by name, `operator.attrgetter(name)` | `getattr(obj, name)`, `hasattr`, `vars(obj)` and `obj.__dict__` count as reading every attribute of `obj`; other ways of turning a string into a name are not followed | Add the test to `always-run`; full runs in CI catch it |
 | Docstrings read through a library | A docstring a framework reads at run time without a decorator, or under a decorator Impacta does not know | Docstrings under decorators known to read them (click and typer commands, API routes, MCP tools, pytest fixtures) count as code; any other docstring change selects its doctests and the tests that read `__doc__` (or `inspect.getdoc`) themselves | `always-run`; full runs in CI catch it |
+| Line numbers | A test compares the line number in a traceback or a log record | Adding a line above a function moves it without changing it: that selects nothing | Do not compare line numbers; `always-run` |
 
 ## What Impacta does to stay on the safe side
 
@@ -43,18 +45,25 @@ known to cause one, what Impacta does about each, and what you can do.
   change for tested; when the copy is not the one the map was made with, it runs the
   full suite. A copy it cannot measure (compiled modules, a package the build
   renames) leaves no map, so every run is a full one.
-- Every file a test opens to read, and every folder it lists, while it runs (in its
-  fixtures and while its file is collected too) is recorded: a change to the file, or
-  a file added to or removed from the folder, selects the test, however the path was
-  built. A renamed file counts as gone from its old path.
+- Every file a test opens to read, every folder it lists and every path it looks for,
+  while it runs (in its fixtures, in the hooks of a `conftest.py`, in Python processes
+  it starts and while its file is collected too) is recorded: a change to the file, a
+  file added to or removed from the folder, or one that appears where a test looked,
+  selects the test, however the path was built. That holds for files git ignores too
+  (a local `.env`, a generated module). A renamed file counts as gone from its old path.
+- What a module or session fixture runs, its teardown included, counts for every test
+  that uses it, also when a test asks for it by name (`request.getfixturevalue`).
 - The map compares file contents, not commits, so it stays correct on any branch and
   after a rebase. An edit is noticed even when it keeps the file's size and puts its
   modification time back. Tests a change affected that did not run stay pending until they
   run and pass, and a new Python or package version runs the full suite once.
 - In CI, every full run checks what selection would have skipped and reports any
-  failing test it would have missed. A pull request without a usable map (none
-  cached yet, or a damaged one) runs the full suite rather than a selection the
-  import graph alone would make.
+  failing test it would have missed. Without a usable map (none yet, or a damaged
+  one) a run, on a pull request or not, is of the full suite rather than of a selection
+  the import graph alone would make; parallel shards split it between them.
+- The map keeps a copy of the project's text files. The content of files that usually
+  hold secrets (`.env`, private keys, `credentials.json`), and of files git ignores,
+  is left out of it: only a hash is kept, to notice a change.
 - The environment is that of the interpreter running the tests: running them with
   another Python or virtual environment than the one the map was made with runs the
   full suite if anything differs.

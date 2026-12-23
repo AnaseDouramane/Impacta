@@ -43,15 +43,22 @@ class ImportReport:
     ``loads`` maps a coverage context (a test, a wider fixture, the import of
     another module, or "" for pytest itself) to the modules first imported, or
     asked for by a name built at run time, while it was the current one.
+    ``touched`` holds the project files each module read on import, and the
+    folders it listed (see ``impacta.touches``).
     """
 
     names: dict[str, set[str]] = field(default_factory=lambda: defaultdict(set))
     loads: dict[str, set[str]] = field(default_factory=lambda: defaultdict(set))
+    touched: dict[str, dict[str, set[str]]] = field(default_factory=lambda: defaultdict(dict))
 
     def write(self, folder: Path) -> None:
         payload = {
             "names": {path: sorted(names) for path, names in self.names.items()},
             "loads": {context: sorted(paths) for context, paths in self.loads.items()},
+            "touched": {
+                module: {kind: sorted(paths) for kind, paths in touched.items()}
+                for module, touched in self.touched.items()
+            },
         }
         (folder / f"{REPORT}.{os.getpid()}").write_text(json.dumps(payload), encoding="utf-8")
 
@@ -68,6 +75,9 @@ class ImportReport:
                 report.names[path].update(names)
             for context, paths in raw.get("loads", {}).items():
                 report.loads[context].update(paths)
+            for module, touched in raw.get("touched", {}).items():
+                for kind, paths in touched.items():
+                    report.touched[module].setdefault(kind, set()).update(paths)
         return report
 
 

@@ -35,6 +35,9 @@ class CoverageSelection:
     tests: dict[str, list[str]] = field(default_factory=dict)  # node id -> reasons
     fallback: dict[str, str] = field(default_factory=dict)  # path -> reason
     never_imported: list[str] = field(default_factory=list)  # no test imported these
+    # Files with a changed signature: known here by its callers, but code can
+    # also look at it by name, without a call.
+    signatures: set[str] = field(default_factory=set)
 
     def add(self, nodeid: str, reason: str) -> None:
         self.tests.setdefault(nodeid, []).append(reason)
@@ -82,18 +85,29 @@ def select_by_coverage(
         at_import = change.old_lines & recorded
         source = read_source(change.old_path) if read_source and spans else None
         found = spans(source) if spans and source else []
-        if not recorded and found:
+        if not recorded and source is not None and spans:
             # No import of the file was measured: it was loaded before measuring
-            # began (by the test runner or a plugin), or first inside a test.
+            # began (by the test runner or a plugin), in a thread, or first
+            # inside a test. Or it had nothing to run (an empty __init__.py).
             # Either way every changed line outside the functions runs at import.
-            inside = set().union(*(span.body | span.signature for span in found))
+            inside = {line for span in found for line in span.body | span.signature}
             at_import |= change.old_lines - inside
+            if not source.strip() and change.new_lines:
+                at_import.add(1)
+        current = read_current(change.new_path) if read_current is not None else None
+        if spans and current is not None and (is_source is None or is_source(change.old_path)):
+            # A definition added after a function: the old lines around it are
+            # in that function's body, and only the new ones say it runs at import.
+            bodies = {line for span in spans(current) for line in span.body}
+            if not at_import and bodies and change.new_lines - bodies:
+                at_import = set(change.old_lines) or {1}
         for span in found:
             # A signature runs at import, recorded or not: every call sees the change.
             touched = change.old_lines & span.signature
             if not touched:
                 continue
             at_import -= touched
+            selection.signatures.add(change.old_path)
             reason = f"calls {span.name}(), whose signature changed (line {_format_lines(touched)})"
             for nodeid in sorted(store.tests_covering(change.old_path, set(span.body))):
                 selection.add(nodeid, reason)
@@ -116,12 +130,10 @@ def select_by_coverage(
             if is_source is None or is_source(change.old_path):
                 for nodeid in store.tests_in_file(change.old_path):
                     selection.add(nodeid, f"a docstring of {change.old_path} changed")
-        if inert is not None and read_current is not None and source is not None:
-            current = read_current(change.new_path)
-            if current is not None:
-                # Tests that only defined the function (imported its module) cannot
-                # see a signature change that runs nothing new when defining it.
-                lines = lines - inert(source, current, set(lines))
+        if inert is not None and source is not None and current is not None:
+            # Tests that only defined the function (imported its module) cannot
+            # see a signature change that runs nothing new when defining it.
+            lines = lines - inert(source, current, set(lines))
         hits = store.tests_covering(change.old_path, lines)
         for nodeid, lines in sorted(hits.items()):
             selection.add(nodeid, f"runs {change.old_path}:{_format_lines(lines)}")

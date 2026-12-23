@@ -30,16 +30,21 @@ class ImportStatement:
         return self.level > 0
 
 
-def extract_imports(source: str, filename: str = "<source>") -> list[ImportStatement]:
+def extract_imports(source: str | bytes, filename: str = "<source>") -> list[ImportStatement]:
     """Return every import statement in ``source``, in source order.
 
     Imports inside functions, classes, ``try`` and ``if`` blocks are included,
     since they run whenever that code runs. Imports under ``if TYPE_CHECKING:``
-    are flagged, because they never run.
+    are flagged, because they never run. The modules a file names in pytest's
+    ``pytest_plugins`` are imported too, by pytest. Bytes are read in the
+    encoding they declare.
     """
     tree = ast.parse(source, filename=filename)
     collector = _ImportCollector()
     collector.visit(tree)
+    collector.imports += [
+        ImportStatement(module=name, lineno=line) for name, line in pytest_plugins(tree)
+    ]
     return sorted(collector.imports, key=lambda statement: statement.lineno)
 
 
@@ -69,8 +74,8 @@ def absolute_module(
 def parse_file(path: Path) -> list[ImportStatement]:
     """Extract imports from a file. Unreadable or invalid files yield no imports."""
     try:
-        return extract_imports(path.read_text(encoding="utf-8"), filename=str(path))
-    except (OSError, UnicodeDecodeError, SyntaxError, ValueError) as exc:
+        return extract_imports(path.read_bytes(), filename=str(path))
+    except (OSError, SyntaxError, ValueError) as exc:
         logger.warning(event("cannot parse file", path=path, error=type(exc).__name__))
         return []
 
@@ -111,6 +116,25 @@ class _ImportCollector(ast.NodeVisitor):
                 self.visit(child)
         else:
             self.generic_visit(node)
+
+
+def pytest_plugins(tree: ast.Module) -> list[tuple[str, int]]:
+    """The names a module gives in ``pytest_plugins = ["tests.fixtures"]``, with their line."""
+    found = []
+    for node in tree.body:
+        if isinstance(node, ast.Assign):
+            targets, value = node.targets, node.value
+        elif isinstance(node, ast.AnnAssign | ast.AugAssign) and node.value is not None:
+            targets, value = [node.target], node.value
+        else:
+            continue
+        if any(isinstance(t, ast.Name) and t.id == "pytest_plugins" for t in targets):
+            found += [
+                (part.value, node.lineno)
+                for part in ast.walk(value)
+                if isinstance(part, ast.Constant) and isinstance(part.value, str) and part.value
+            ]
+    return found
 
 
 def _is_type_checking(test: ast.expr) -> bool:

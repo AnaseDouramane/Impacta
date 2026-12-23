@@ -188,7 +188,7 @@ None of it is needed: without `src` or `tests`, the project root is used.
 
 ```toml
 [tool.impacta]
-source-paths = ["src"]                # where your package lives
+source-paths = ["src"]                # where your code lives; code outside src/ is found too
 test-paths = ["tests"]
 ignore = ["docs/*"]                   # changes that never need tests
 always-run = ["tests/test_smoke.py"]  # run whenever anything changes
@@ -196,6 +196,7 @@ check-environment = true              # a new package version runs every test on
 measure-children = true               # code tests run in subprocesses counts too
 skip-dirs = ["tests/typing_cases"]    # never collected; default: pytest's norecursedirs
 test-files = ["test_*.py", "check_*.py"]  # default: pytest's python_files
+store-dir = ".impacta"                # where the map is kept
 
 [tool.impacta.llm]                    # optional, see docs/llm.md
 enabled = false
@@ -227,8 +228,8 @@ enabled = false
 - Python with pytest only.
 - Imports done dynamically (`importlib.import_module`, plugins loaded by name)
   are not traced.
-- Non-Python files are traced when a test reads them in its own process or code names
-  them; a file only a child process reads is reported as untraced unless the optional
+- Non-Python files are traced when a test, or a Python process it starts, reads them,
+  or when code names them; the others are reported as untraced unless the optional
   model layer is enabled.
 - A test whose outcome depends on another test running first (state left behind)
   cannot be seen in coverage. Impacta points out failures nothing in the change

@@ -25,6 +25,7 @@ from __future__ import annotations
 
 import ast
 from collections.abc import Callable, Iterable
+from contextlib import suppress
 from dataclasses import dataclass, field
 from pathlib import PurePosixPath
 from typing import cast
@@ -45,9 +46,10 @@ from impacta.bindings import (
 )
 from impacta.discovery import is_test_file
 from impacta.graph import DependencyGraph
-from impacta.imports import ImportStatement, absolute_module
+from impacta.imports import ImportStatement, absolute_module, pytest_plugins
 from impacta.outlines import Outline, OutlineCache, outline_of
 from impacta.parsing import parse
+from impacta.registering import Registering, Tables
 from impacta.rules import is_in_scope
 from impacta.store import CoverageMap
 from impacta.test_changes import is_test_class
@@ -62,6 +64,10 @@ class TracedChange:
 
     tests: dict[str, list[str]] = field(default_factory=dict)
     names: set[str] = field(default_factory=set)
+    # Folders whose every test a pytest hook reading a changed name can affect.
+    everywhere: set[PurePosixPath] = field(default_factory=set)
+    # The lines inside the library's functions that read a changed name, by file.
+    lines: dict[str, set[int]] = field(default_factory=dict)
 
     def add(self, nodeid: str, reason: str) -> None:
         reasons = self.tests.setdefault(nodeid, [])
@@ -116,6 +122,7 @@ class ImportTimeTracer:
     # a changed binding. None works each one out from the parsed file.
     outlines: OutlineCache | None = None
     _outlined: dict[tuple[str, bool], Outline | None] = field(default_factory=dict)
+    _registering: Registering | None = None
 
     def trace(
         self,
@@ -166,30 +173,115 @@ class ImportTimeTracer:
             body = set(range(function.body[0].lineno, (function.end_lineno or 0) + 1))
             for nodeid in self.store.tests_covering(path, body):
                 traced.add(nodeid, f"runs {function.name}(), whose definition changed in {path}")
-        if bindings.names or bindings.attributes:
-            state = _State(names={module: set(bindings.names)}, attributes=set(bindings.attributes))
+        rebound = {module: set(bindings.names)}
+        if bindings.decorators or bindings.bases:
+            sources = [old[0]] if new is None else [old[0], new[0]]
+            tables = self._tables(module, sources, bindings)
+            for other, registered in tables.names.items():
+                rebound.setdefault(other, set()).update(registered)
+            bindings.attributes |= tables.attributes
+        if any(rebound.values()) or bindings.attributes:
+            state = _State(names=rebound, attributes=set(bindings.attributes))
             # A docstring changed and nothing else: only the code that reads
             # __doc__ sees it. Through the library it does not spread further:
             # help text built from it is a value like any other output.
-            spread = bool(bindings.names) or bindings.attributes != {"__doc__"}
+            spread = any(rebound.values()) or bindings.attributes != {"__doc__"}
             self._follow(module, state, traced, spread=spread)
+        for owner, name in bindings.signatures:
+            self._replaced_by_name(module, owner, name, traced)
         return traced
+
+    def _tables(self, module: str, sources: list[str], bindings: Bindings) -> Tables:
+        """The tables that take note of the definitions the change adds, removes or edits."""
+        if self._registering is None:
+            self._registering = Registering(
+                {name: info.is_package for name, info in self.graph.modules.items()},
+                lambda name: self._tree(str(self.graph.modules[name].path)),
+            )
+        trees = []
+        for source in sources:
+            with suppress(SyntaxError):
+                trees.append(parse(source))
+        return self._registering.tables(module, trees, bindings.decorators, bindings.bases)
+
+    def _replaced_by_name(
+        self, module: str, owner: str | None, name: str, traced: TracedChange
+    ) -> None:
+        """Tests that name a function whose signature changed, though they may never run it.
+
+        ``patch("shop.api.fetch", autospec=True)`` refuses the calls the new
+        signature does not allow. Through the test's own name for it only.
+        """
+        for file in self.test_files:
+            outline = self._outline(str(file), current=True)
+            if outline is None or not is_test_file(file):
+                continue
+            matcher = Matcher(modules={module}, module_attributes={owner or name})
+            if owner is not None:
+                matcher.modules.add(f"{module}.{owner}")
+                matcher.module_attributes.add(name)
+            dotted = ".".join(file.with_suffix("").parts)
+            for base, aliases in _placed_imports(outline, dotted, False):
+                for imported, alias in aliases:
+                    place = imported if base is None else f"{base}.{imported}"
+                    if (alias and place == module) or (base is not None and imported == owner):
+                        matcher.modules.add(alias)
+                    elif base == module and imported == name:
+                        matcher.names.add(alias)
+            if not matcher.may_match_reads(outline.reads):
+                continue
+            tree = self._tree(str(file), current=True)
+            assert tree is not None
+            everything, tests = _reads_in_test_file(tree, matcher, set())
+            for test in [None] if everything else sorted(tests):
+                nodeid = str(file) if test is None else f"{file}::{test}"
+                traced.add(nodeid, f"names {name}(), whose signature changed")
 
     def trace_names(self, module: str, names: set[str]) -> TracedChange:
         """Tests that read any of ``names`` of ``module``, through any import of it."""
         traced = TracedChange(names=set(names))
-        if names:
-            self._follow(module, _State(names={module: set(names)}), traced)
+        state = _State(names={module: set(names)})
+        if names and module in self.graph.modules:
+            self._follow(module, state, traced)
+        elif names:  # a module of the test code
+            self._test_files(module, state, _show(state), traced)
         return traced
+
+    def tests_reading(self, attribute: str) -> set[str]:
+        """Tests that read an attribute of this name, of whatever object."""
+        matcher = Matcher(attributes={attribute})
+        found: set[str] = set()
+        for info in self.graph.modules.values():
+            self._running_readers(str(info.path), matcher, found)
+        for file in self.test_files:
+            path = str(file)
+            if not is_test_file(file):
+                self._running_readers(path, matcher, found)
+                continue
+            outline = self._outline(path, current=True)
+            tree = self._tree(path, current=True)
+            if outline is None or tree is None or not matcher.may_match_reads(outline.reads):
+                continue
+            everything, tests = _reads_in_test_file(tree, matcher, set())
+            found |= {path} if everything else {f"{path}::{test}" for test in tests}
+        return found
+
+    def _running_readers(self, path: str, matcher: Matcher, found: set[str]) -> None:
+        outline, tree = self._outline(path), self._tree(path)
+        if outline is None or tree is None or not matcher.may_match_reads(outline.reads):
+            return
+        for reader in self._uses_of(("file", path), tree, matcher, strict=False).readers:
+            found.update(self.store.tests_covering(path, set(reader.reads or reader.body)))
 
     def _follow(
         self, module: str, state: _State, traced: TracedChange, *, spread: bool = True
     ) -> None:
         # A package's __main__ runs only as `python -m package`, never on import.
+        changed = {module, *(name for name in state.names if name in self.graph.modules)}
         modules = sorted(
             name
-            for name in self.graph.affected_by({module}) | {module}
-            if name == module or name.split(".")[-1] != "__main__"
+            for name in self.graph.affected_by(changed) | changed
+            if name in changed or name.split(".")[-1] != "__main__"
         )
         if spread:
             for _ in range(MAX_ROUNDS):
@@ -207,7 +299,7 @@ class ImportTimeTracer:
                             raise Untraceable(f"{self.graph.modules[name].path}: {exc}") from exc
                     state.add(name, use.names | imported)  # re-exported names belong here too
                     state.attributes |= use.attributes
-                    self._called_on_import(name, use.readers, state)
+                    self._called_on_import(name, use.readers, state, traced)
                 if state.size() == before:
                     break
             else:
@@ -225,11 +317,15 @@ class ImportTimeTracer:
             path = str(self.graph.modules[name].path)
             for reader in self._uses_of(("module", name), tree, matcher).readers:
                 # Only a test that ran a line reading the binding saw its new value.
-                for nodeid in self.store.tests_covering(path, set(reader.reads or reader.body)):
+                lines = set(reader.reads or reader.body)
+                traced.lines.setdefault(path, set()).update(lines)
+                for nodeid in self.store.tests_covering(path, lines):
                     traced.add(nodeid, f"runs {reader.name}(), which uses {shown}")
         self._test_files(module, state, shown, traced)
 
-    def _called_on_import(self, module: str, readers: Iterable[Reader], state: _State) -> None:
+    def _called_on_import(
+        self, module: str, readers: Iterable[Reader], state: _State, traced: TracedChange
+    ) -> None:
         """Count as rebound each function the library calls on import that reads a rebound name.
 
         ``HOME = norm("/home")`` runs ``norm``, and ``norm`` calls ``check``: a
@@ -242,6 +338,8 @@ class ImportTimeTracer:
                 ran = self.store.import_time_lines(str(self.graph.modules[module].path))
             if not ran & (reader.reads or reader.body):
                 continue
+            if _runs_outside_tests(reader.name):
+                traced.everywhere.add(PurePosixPath("."))  # a hook of a plugin of the project
             if reader.owner is None:
                 state.add(module, {reader.name})
             else:
@@ -317,6 +415,12 @@ class ImportTimeTracer:
             # what it imports from there may be reading that one. Library
             # code reading __doc__ reads it of whatever it is given.
             matcher.attributes.add("__doc__")
+        if tests:
+            # patch("shop.api.fetch") names the module, without importing it here.
+            for name, rebound in state.names.items():
+                if rebound and "." in name:
+                    matcher.modules.add(name)
+                    matcher.module_attributes |= rebound
         matcher.names |= imported
         return matcher, imported
 
@@ -347,6 +451,13 @@ class ImportTimeTracer:
                     tree = self._tree(str(file), current=True)
                     assert tree is not None  # it has an outline: it parses
                     use = self._uses_of(("file", file), tree, matcher, strict=False)
+                    if not is_test_file(file) and any(
+                        _runs_outside_tests(reader.name) for reader in use.readers
+                    ):
+                        # The hooks of a conftest.py serve the tests below it, those of
+                        # a plugin module kept with the tests may serve any of them.
+                        conftest = file.name == "conftest.py"
+                        traced.everywhere.add(file.parent if conftest else PurePosixPath("."))
                     state.add(name, use.names)
                     state.add(
                         name,  # helper functions of the file
@@ -371,6 +482,9 @@ class ImportTimeTracer:
             if not is_test_file(file):
                 continue
             path = str(file)
+            if any(is_in_scope(path, directory) for directory in traced.everywhere):
+                traced.add(path, f"a pytest hook uses {shown}")
+                continue
             if file in autouse or any(is_in_scope(path, directory) for directory in scopes):
                 traced.add(path, f"an autouse fixture uses {shown}")
                 continue
@@ -518,6 +632,14 @@ _XUNIT = {
 def _is_hook(name: str) -> bool:
     """Functions pytest calls for the whole file: hooks and module-level setup."""
     return name.startswith("pytest_") or name in _XUNIT
+
+
+def _runs_outside_tests(name: str) -> bool:
+    """Whether a function is a pytest hook that runs while no test does.
+
+    What ``pytest_runtest_setup`` and the like run is recorded for each test.
+    """
+    return name.startswith("pytest_") and not name.startswith("pytest_runtest_")
 
 
 def _affected(
@@ -706,6 +828,8 @@ def imports_any(
     if not helpers:
         return False
     stems = {h.stem if h.name != "__init__.py" else h.parent.name for h in helpers}
+    if any(name.split(".")[-1] in stems for name, _line in pytest_plugins(tree)):
+        return True
     for node in ast.walk(tree):
         if isinstance(node, ast.Import):
             if any(alias.name.split(".")[-1] in stems for alias in node.names):

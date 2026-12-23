@@ -15,6 +15,7 @@ the caller falls back to the import graph.
 from __future__ import annotations
 
 import ast
+import re
 from collections.abc import Collection, Iterable, Iterator
 from contextlib import suppress
 from dataclasses import dataclass, field
@@ -52,6 +53,10 @@ class Bindings:
     signatures: dict[tuple[str | None, str], ast.FunctionDef | ast.AsyncFunctionDef] = field(
         default_factory=dict
     )
+    # What may take note of a definition that changed, came or went, in dotted
+    # form: its decorators from elsewhere (``app.route``), and its base classes.
+    decorators: set[str] = field(default_factory=set)
+    bases: set[str] = field(default_factory=set)
 
 
 def changed_bindings(source: str, lines: Iterable[int], other: str | None = None) -> Bindings:
@@ -112,6 +117,8 @@ def compare(old: Bindings, new: Bindings) -> Bindings:
         attributes=old.attributes | new.attributes,
         headers=list(old.headers),
         signatures=dict(old.signatures),
+        decorators=old.decorators | new.decorators,
+        bases=old.bases | new.bases,
     )
     for owner, name in new.signatures.keys() - old.signatures.keys():
         # Its lines before the change are unknown: follow it by name instead.
@@ -382,10 +389,9 @@ def _read_index(statements: list[ast.stmt]) -> _ReadIndex:
                 if isinstance(child, ast.Name):
                     if not isinstance(child.ctx, ast.Store):
                         index.names.setdefault(child.id, []).append(span)
-                else:
+                elif not _of_text(child):
                     index.attributes.setdefault(child.attr, []).append((_root_name(child), span))
-            dynamic = _dynamic_read(child)
-            if dynamic is not None:
+            for dynamic in _dynamic_reads(child):
                 start = getattr(child, "lineno", None) or statement.lineno
                 end = getattr(child, "end_lineno", None) or start
                 index.attributes.setdefault(dynamic[0], []).append(
@@ -432,7 +438,7 @@ def reads(node: ast.AST) -> tuple[frozenset[str], dict[str, frozenset[str | None
         if isinstance(current, ast.Name):  # asked about a single read itself
             if not isinstance(current.ctx, ast.Store):
                 names.add(current.id)
-        elif isinstance(current, ast.Attribute):
+        elif isinstance(current, ast.Attribute) and not _of_text(current):
             attributes.setdefault(current.attr, set()).add(_root_name(current))
         stack = [current]
         while stack:
@@ -446,10 +452,9 @@ def reads(node: ast.AST) -> tuple[frozenset[str], dict[str, frozenset[str | None
                 if isinstance(child, ast.Name):
                     if not isinstance(child.ctx, ast.Store):
                         names.add(child.id)
-                elif isinstance(child, ast.Attribute):
+                elif isinstance(child, ast.Attribute) and not _of_text(child):
                     attributes.setdefault(child.attr, set()).add(_root_name(child))
-                dynamic = _dynamic_read(child)
-                if dynamic is not None:
+                for dynamic in _dynamic_reads(child):
                     attributes.setdefault(dynamic[0], set()).add(dynamic[1])
                 stack.append(child)
         setattr(
@@ -600,18 +605,31 @@ def _visit_block(
             if header & wanted and not unchanged:
                 if _shape(statement, owner) in scope.known:
                     result.signatures[(owner, statement.name)] = statement
+                    # A route's parameters are part of what its application knows.
+                    result.names |= _registries(statement, scope, strict=False)
                 else:
                     _bind(result, _function_names(statement, owner), owner)
                     result.names |= _registries(statement, scope)
+                result.decorators |= _foreign_decorators(statement, scope)
                 result.headers.append(statement)
             if _docstring_lines(statement) & wanted:
                 _docstring_changed(result, statement, _function_names(statement, owner), owner)
+                if _reads_its_docstring(statement):
+                    result.names |= _registries(statement, scope, strict=False)
+                    result.decorators |= _foreign_decorators(statement, scope)
             continue  # body lines run when called, not at import
         if isinstance(statement, ast.ClassDef):
             header = set(range(_first_line(statement), statement.body[0].lineno))
             if header & wanted and not unchanged:
                 _bind(result, {statement.name}, owner)
                 result.names |= _registries(statement, scope)
+                result.decorators |= _foreign_decorators(statement, scope)
+                result.bases |= {name for base in statement.bases if (name := dotted(base))}
+                result.bases |= {
+                    name
+                    for keyword in statement.keywords
+                    if keyword.arg == "metaclass" and (name := dotted(keyword.value))
+                }
             elif _docstring_lines(statement) & wanted:
                 _docstring_changed(result, statement, {statement.name}, owner)
             _visit_block(statement.body, wanted, result, scope, owner=statement.name)
@@ -644,10 +662,16 @@ def _docstring_changed(
     turn it into a command's help): under one of those the definition counts
     as rebound. Otherwise only code reading ``__doc__`` sees it.
     """
-    if any(_decorator_name(d) in _DOCSTRING_CONSUMERS for d in definition.decorator_list):
+    if _reads_its_docstring(definition):
         _bind(result, names, owner)
     else:
         result.attributes.add("__doc__")
+
+
+def _reads_its_docstring(
+    definition: ast.FunctionDef | ast.AsyncFunctionDef | ast.ClassDef,
+) -> bool:
+    return any(_decorator_name(d) in _DOCSTRING_CONSUMERS for d in definition.decorator_list)
 
 
 # Decorators known to make a docstring behaviour: a command's help (click,
@@ -768,8 +792,29 @@ def _function_names(
     return {function.name}
 
 
-def _registries(
+def dotted(node: ast.expr) -> str | None:
+    """``a.b.c`` for a name or a chain of attributes, whatever is called or indexed on the way."""
+    parts: list[str] = []
+    while isinstance(node, ast.Attribute | ast.Subscript | ast.Call):
+        if isinstance(node, ast.Attribute):
+            parts.append(node.attr)
+        node = node.func if isinstance(node, ast.Call) else node.value
+    return ".".join([node.id, *reversed(parts)]) if isinstance(node, ast.Name) else None
+
+
+def _foreign_decorators(
     node: ast.FunctionDef | ast.AsyncFunctionDef | ast.ClassDef, scope: _Scope
+) -> set[str]:
+    """The decorators of ``node`` the module did not define itself, in dotted form."""
+    names = {dotted(decorator) for decorator in node.decorator_list}
+    return {name for name in names if name and name.split(".")[0] not in scope.locals}
+
+
+def _registries(
+    node: ast.FunctionDef | ast.AsyncFunctionDef | ast.ClassDef,
+    scope: _Scope,
+    *,
+    strict: bool = True,
 ) -> set[str]:
     """Module-level objects a decorator registers ``node`` with (``@cli.command()``).
 
@@ -788,7 +833,7 @@ def _registries(
             continue
         if not isinstance(call, ast.Name):
             roots.add(root.id)
-        elif not _is_pure(scope.functions.get(call.id), scope.locals):
+        elif strict and not _is_pure(scope.functions.get(call.id), scope.locals):
             raise Untraceable(f"the decorator {root.id} may change module state")
     return roots
 
@@ -839,40 +884,62 @@ def state_writes(source: str, lines: Iterable[int]) -> set[str]:
         if not isinstance(node, ast.FunctionDef | ast.AsyncFunctionDef):
             continue
         body = set(range(node.body[0].lineno, (node.end_lineno or node.lineno) + 1))
-        if not body & wanted:
-            continue
-        declared: set[str] = set()
-        local: set[str] = {a.arg for a in ast.walk(node.args) if isinstance(a, ast.arg)}
-        for child in ast.walk(node):
-            if isinstance(child, ast.Global):
-                declared.update(child.names)
-            elif isinstance(child, ast.Name) and isinstance(child.ctx, ast.Store):
-                local.add(child.id)
-        for child in ast.walk(node):
-            target: ast.expr | None = None
-            if (
-                isinstance(child, ast.Call)
-                and isinstance(child.func, ast.Attribute)
-                and child.func.attr in _MUTATORS
-            ):
-                target = child.func.value  # items.append(...), registry.update(...)
-            elif isinstance(child, ast.Subscript | ast.Attribute) and isinstance(
-                child.ctx, ast.Store | ast.Del
-            ):
-                target = child.value  # table[key] = ..., settings.debug = ...
-            elif isinstance(child, ast.Name) and isinstance(child.ctx, ast.Store | ast.Del):
-                if child.id in declared:
-                    written.add(child.id)
-                continue
-            while isinstance(target, ast.Subscript | ast.Attribute):
-                target = target.value
-            if (
-                isinstance(target, ast.Name)
-                and target.id in module_names
-                and (target.id not in local or target.id in declared)
-            ):
-                written.add(target.id)
+        if body & wanted:
+            written |= modified_names(node) & module_names
     return written
+
+
+def modified_names(function: ast.FunctionDef | ast.AsyncFunctionDef) -> set[str]:
+    """Names from outside ``function`` whose object it changes in place, or rebinds."""
+    parameters = {a.arg for a in ast.walk(function.args) if isinstance(a, ast.arg)}
+    return {name for name, _ in modifications(function)} - parameters
+
+
+def modifications(
+    function: ast.FunctionDef | ast.AsyncFunctionDef,
+) -> set[tuple[str, str | None]]:
+    """What ``function`` changes that outlives it: a name, and the member of it, if one.
+
+    The name comes from outside the function, or is one of its parameters
+    (``cls.registry[name] = cls`` gives ``("cls", "registry")``).
+    """
+    declared: set[str] = set()
+    local: set[str] = set()
+    parameters = {a.arg for a in ast.walk(function.args) if isinstance(a, ast.arg)}
+    for child in ast.walk(function):
+        if isinstance(child, ast.Global):
+            declared.update(child.names)
+        elif isinstance(child, ast.Name) and isinstance(child.ctx, ast.Store):
+            local.add(child.id)
+    found: set[tuple[str, str | None]] = set()
+    for child in ast.walk(function):
+        target: ast.expr | None = None
+        member: str | None = None
+        if (
+            isinstance(child, ast.Call)
+            and isinstance(child.func, ast.Attribute)
+            and child.func.attr in _MUTATORS
+        ):
+            target = child.func.value  # items.append(...), registry.update(...)
+        elif isinstance(child, ast.Subscript | ast.Attribute) and isinstance(
+            child.ctx, ast.Store | ast.Del
+        ):
+            if isinstance(child, ast.Attribute):
+                member = child.attr
+            target = child.value  # table[key] = ..., settings.debug = ...
+        elif isinstance(child, ast.Name) and isinstance(child.ctx, ast.Store | ast.Del):
+            if child.id in declared:
+                found.add((child.id, None))
+            continue
+        while isinstance(target, ast.Subscript | ast.Attribute):
+            if isinstance(target, ast.Attribute):
+                member = target.attr
+            target = target.value
+        if isinstance(target, ast.Name) and (
+            target.id not in local or target.id in declared or target.id in parameters
+        ):
+            found.add((target.id, member))
+    return found
 
 
 # Methods that change a list, dict, set or deque in place.
@@ -1043,14 +1110,23 @@ _FIXED_READERS = {"getdoc": "__doc__"}
 _ALL_READERS = {"vars", "dir", "getmembers", "getmembers_static"}
 
 
-def _dynamic_read(node: ast.AST) -> tuple[str, str | None] | None:
-    """An attribute read that is not ``a.b``: ``getattr(a, "b")``, ``getattr(a, name)``,
-    ``vars(a)``, ``a.__dict__``. Returns the attribute (``ANY_ATTRIBUTE`` when it
-    cannot be known) and the root name it is read from."""
+# Calls that replace something for the length of a test, named by a string:
+# patch("shop.api.fetch"), monkeypatch.setattr("shop.api.fetch", fake).
+_REPLACERS = {"patch", "setattr", "delattr"}
+# The same with the object first: patch.object(api, "fetch"), mocker.spy(api, "fetch").
+_MEMBER_REPLACERS = {"object", "setattr", "delattr", "spy"}
+_DOTTED_NAME = re.compile(r"[^\W\d]\w*(\.[^\W\d]\w*)+")
+
+
+def _dynamic_reads(node: ast.AST) -> list[tuple[str, str | None]]:
+    """Attributes read other than as ``a.b``: ``getattr(a, "b")``, ``getattr(a, name)``,
+    ``vars(a)``, ``a.__dict__``, ``patch("m.b")``. Each is the attribute
+    (``ANY_ATTRIBUTE`` when it cannot be known) and the root name it is read
+    from: for a name in a string, all of the path before the attribute."""
     if isinstance(node, ast.Attribute) and node.attr == "__dict__":
-        return ANY_ATTRIBUTE, _root_name(node.value)
+        return [(ANY_ATTRIBUTE, _root_name(node.value))]
     if not isinstance(node, ast.Call) or not node.args:
-        return None
+        return []
     func = node.func
     called = (
         func.id
@@ -1063,13 +1139,27 @@ def _dynamic_read(node: ast.AST) -> tuple[str, str | None] | None:
     if called in _GETTERS and len(node.args) >= 2:
         name = node.args[1]
         if isinstance(name, ast.Constant) and isinstance(name.value, str):
-            return name.value, _root_name(target)
-        return ANY_ATTRIBUTE, _root_name(target)
+            return [(name.value, _root_name(target))]
+        return [(ANY_ATTRIBUTE, _root_name(target))]
     if called in _ALL_READERS:
-        return ANY_ATTRIBUTE, _root_name(target)
+        return [(ANY_ATTRIBUTE, _root_name(target))]
     if called in _FIXED_READERS:
-        return _FIXED_READERS[called], _root_name(target)
-    return None
+        return [(_FIXED_READERS[called], _root_name(target))]
+    if called in _REPLACERS and isinstance(target, ast.Constant) and isinstance(target.value, str):
+        if _DOTTED_NAME.fullmatch(target.value) is None:
+            return []
+        parts = target.value.split(".")
+        return [(parts[end], ".".join(parts[:end])) for end in range(1, len(parts))]
+    if called in _MEMBER_REPLACERS and len(node.args) >= 2:
+        name = node.args[1]
+        if isinstance(name, ast.Constant) and isinstance(name.value, str):
+            return [(name.value, _root_name(target))]
+    return []
+
+
+def _of_text(node: ast.Attribute) -> bool:
+    """``", ".join``: a method of the text itself, never one of the project's."""
+    return isinstance(node.value, ast.Constant | ast.JoinedStr)
 
 
 def _root_name(node: ast.expr) -> str | None:

@@ -49,6 +49,7 @@ class SelectorResult:
     unmapped_files: list[str] = field(default_factory=list)
     full_suite_reasons: list[str] = field(default_factory=list)
     fallback_files: dict[str, str] = field(default_factory=dict)
+    signatures: set[str] = field(default_factory=set)  # files where one changed
     never_imported: list[str] = field(default_factory=list)
 
     def add(self, nodeid: str, reason: str) -> None:
@@ -152,4 +153,5 @@ class CoverageSelector:
                 result.add(nodeid, reason)
         result.fallback_files = dict(coverage.fallback)
         result.never_imported = list(coverage.never_imported)
+        result.signatures = set(coverage.signatures)
         return result

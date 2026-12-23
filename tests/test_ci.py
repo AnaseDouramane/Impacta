@@ -209,11 +209,11 @@ def test_full_run_reports_what_selection_would_miss(git_repo: GitRepo) -> None:
     from impacta.ci import MISSES_FILE
 
     repo = sample_repo_with_map(git_repo)
-    # A data change nothing names, read by another process: selection cannot see it.
+    # A data change nothing names, read below Python's open(): selection cannot see it.
     repo.write(
         "tests/test_rates.py",
         "import json\nimport subprocess\nimport sys\n\n\ndef test_rates_are_sane() -> None:\n"
-        "    code = 'import glob; print(*(open(p).read() for p in "
+        "    code = 'import glob, io; print(*(io.FileIO(p).read() for p in "
         'glob.glob("src/shop/data/*.json")))\'\n'
         "    out = subprocess.run([sys.executable, '-c', code], capture_output=True, text=True)\n"
         "    assert '99' not in out.stdout\n",
@@ -283,3 +283,15 @@ def test_pull_request_with_a_damaged_map_runs_everything(git_repo: GitRepo) -> N
     result = run_ci(load_config(repo.root), "HEAD", mode="selected", env={})
     assert result.mode == "full"
     assert result.exit_code == 1
+
+
+def test_a_whole_suite_without_a_test_is_a_failure(git_repo: GitRepo) -> None:
+    # A test folder renamed by mistake: pytest says so with exit code 5, and so do we.
+    git_repo.write("pyproject.toml", '[tool.pytest.ini_options]\npythonpath = ["src"]\n')
+    git_repo.write("src/shop/__init__.py", "")
+    git_repo.write("tests/check_shop.py", "def test_a():\n    assert True\n")
+    git_repo.commit("no test file")
+    config = load_config(git_repo.root)
+    result = run_ci(config, "HEAD", mode="full", env={})
+    assert result.exit_code == 5
+    assert result.report is not None and result.report.verdict == "no test was collected"

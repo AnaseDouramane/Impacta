@@ -42,13 +42,13 @@ The step fails when a test fails, like a plain `pytest` step.
 
 ## The coverage map cache
 
-The map is cached under the key `impacta-map-<os>-<commit>`. A run restores the newest
-map saved before it and Impacta checks that the map's commit belongs to the current
-history. If it does not, or if there is no map yet, selection falls back to the import
-graph: still correct, at file level instead of line level.
+The map is cached under the key `impacta-map-<os>-py<version>-<commit>`. A run restores
+the newest map saved before it for the same system and Python version: a map made with
+another one would ask for the full suite.
 
-The first pull request after setting this up has no map yet. Run the workflow once on
-`main` (a push or a manual run) to seed it.
+Without a map (the first pull request after setting this up, or an expired cache) the
+full suite runs; with shards, the jobs split it between them. Run the workflow once on
+`main` (a push or a manual run) to seed the cache.
 
 ## Merge queue and nightly runs
 

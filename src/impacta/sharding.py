@@ -5,7 +5,7 @@ from __future__ import annotations
 from collections.abc import Mapping, Sequence
 from statistics import median
 
-from impacta.ordering import UNKNOWN, summarize
+from impacta.ordering import UNKNOWN, LastRun
 from impacta.results import TestResult
 
 
@@ -24,8 +24,10 @@ def shard(
     known = [r.duration for r in results.values()]
     default = median(known) if known else 1.0
 
+    last = LastRun(results)
+
     def cost(nodeid: str) -> float:
-        group, seconds = summarize(nodeid, results)
+        group, seconds = last.summarize(nodeid)
         return default if group == UNKNOWN else seconds
 
     loads = [0.0] * total

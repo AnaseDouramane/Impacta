@@ -140,3 +140,41 @@ def test_another_interpreter_running_the_tests_is_compared(tmp_path: Path) -> No
     # The same environment through another path to it: nothing to say.
     same = replace(here, executable=str(tmp_path / "elsewhere" / "python"))
     assert check(same, executable=sys.executable) == ([], None)
+
+
+def _program(path: Path, says: Path) -> Path:
+    path.write_text(f"#!/bin/sh\ntouch {says}\n", encoding="utf-8")
+    path.chmod(0o755)
+    return path
+
+
+def test_a_program_named_in_the_map_is_never_run(tmp_path: Path) -> None:
+    # A project can come with a map of its own: what it names may be anything.
+    from impacta.environment import check
+
+    ran = tmp_path / "ran"
+    program = _program(tmp_path / "python", ran)
+    recorded = Environment(str(program), "CPython 3.13", {"six": "1"}, [(str(program), 1)])
+    differences, fresher = check(recorded)
+    assert not ran.exists()
+    assert fresher is None
+    assert len(differences) == 1 and "--python" in differences[0]
+
+
+def test_packages_of_an_interpreter_not_run_are_read_from_their_folders(tmp_path: Path) -> None:
+    from impacta.environment import _stamp, check
+
+    ran = tmp_path / "ran"
+    program = _program(tmp_path / "python", ran)
+    folder = tmp_path / "site-packages"
+    info = folder / "six-1.0.dist-info"
+    info.mkdir(parents=True)
+    (info / "METADATA").write_text("Metadata-Version: 2.1\nName: six\nVersion: 1.0\n")
+    key = [(str(program), _stamp(str(program)) or 0), (str(folder), 1)]  # the folder changed
+    recorded = Environment(str(program), "CPython 3.13", {"six": "1.0"}, key, [str(folder)])
+    differences, fresher = check(recorded)
+    assert differences == []
+    assert fresher is not None and key_unchanged(fresher)
+    recorded.packages["six"] = "0.9"
+    assert check(recorded) == (["six 0.9 -> 1.0"], None)
+    assert not ran.exists()

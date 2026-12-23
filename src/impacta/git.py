@@ -11,6 +11,8 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Literal
 
+from impacta.errors import UserError
+
 ChangeStatus = Literal["added", "modified", "deleted", "renamed"]
 
 _STATUS_CODES: dict[str, ChangeStatus] = {
@@ -23,7 +25,7 @@ _STATUS_CODES: dict[str, ChangeStatus] = {
 }
 
 
-class GitError(RuntimeError):
+class GitError(UserError, RuntimeError):
     """Raised when a git command fails."""
 
 
@@ -55,6 +57,28 @@ def run_git(root: Path, *args: str) -> str:
         message = result.stderr.strip() or f"exit code {result.returncode}"
         raise GitError(f"git {' '.join(args)} failed: {message}")
     return result.stdout
+
+
+def ignored(root: Path, paths: Iterable[str]) -> set[str]:
+    """Those of ``paths``, relative to ``root``, that git ignores; they need not exist."""
+    given = "\0".join(sorted(paths))
+    if not given:
+        return set()
+    try:
+        result = subprocess.run(
+            ["git", "check-ignore", "--stdin", "-z"],
+            cwd=root,
+            input=given,
+            capture_output=True,
+            encoding="utf-8",
+            errors="surrogateescape",
+            check=False,
+        )
+    except FileNotFoundError as exc:
+        raise GitError("git executable not found") from exc
+    if result.returncode not in (0, 1):  # 1: none of them is
+        raise GitError(f"git check-ignore failed: {result.stderr.strip()}")
+    return set(filter(None, result.stdout.split("\0")))
 
 
 def check_ref(ref: str) -> str:
@@ -211,8 +235,11 @@ def parse_unified_diff(diff: str) -> list[FileLineChanges]:
     """Parse ``git diff -U0`` output into per-file line changes."""
     files: list[FileLineChanges] = []
     current: FileLineChanges | None = None
-    for line in diff.splitlines():
-        if line.startswith("diff --git "):
+    inside = 0  # lines of the hunk still to come: they are content, whatever they look like
+    for line in diff.split("\n"):
+        if inside and line[:1] in ("+", "-"):
+            inside -= 1
+        elif line.startswith("diff --git "):
             current = FileLineChanges(old_path=None, new_path=None)
             files.append(current)
         elif current is None:
@@ -222,12 +249,13 @@ def parse_unified_diff(diff: str) -> list[FileLineChanges]:
         elif line.startswith("+++ "):
             current.new_path = _diff_path(line[4:], "b/")
         elif line.startswith("rename from "):
-            current.old_path = line[len("rename from ") :]
+            current.old_path = _diff_path(line[len("rename from ") :], "")
         elif line.startswith("rename to "):
-            current.new_path = line[len("rename to ") :]
+            current.new_path = _diff_path(line[len("rename to ") :], "")
         elif match := _HUNK.match(line):
             old_start, old_count = int(match[1]), int(match[2] or 1)
             new_start, new_count = int(match[3]), int(match[4] or 1)
+            inside = old_count + new_count
             if old_count:
                 current.old_lines.update(range(old_start, old_start + old_count))
             else:
@@ -237,11 +265,13 @@ def parse_unified_diff(diff: str) -> list[FileLineChanges]:
 
 
 def _diff_path(raw: str, prefix: str) -> str | None:
-    raw = raw.rstrip("\t")
+    raw = raw.rstrip("\t\r")
     if raw == "/dev/null":
         return None
-    if raw.startswith('"') and raw.endswith('"'):
-        raw = raw[1:-1].encode("latin-1", "backslashreplace").decode("unicode_escape")
+    if raw.startswith('"') and raw.endswith('"') and len(raw) > 1:
+        # Git quotes a name with special characters as C does, byte by byte.
+        plain = raw[1:-1].encode("latin-1", "backslashreplace").decode("unicode_escape")
+        raw = plain.encode("latin-1", "replace").decode("utf-8", "surrogateescape")
     return raw[len(prefix) :] if raw.startswith(prefix) else raw
 
 

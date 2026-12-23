@@ -31,12 +31,15 @@ def test_body_change_selects_single_tests(repo: GitRepo) -> None:
     assert selection.tests[0].reasons == ("runs src/shop/discounts.py:9",)
 
 
-def test_an_added_import_that_nothing_reads_selects_nothing(repo: GitRepo) -> None:
+def test_an_added_import_that_nothing_reads_only_has_to_load(repo: GitRepo) -> None:
     edit_line(repo.root / "src/shop/discounts.py", 1, "from .money import format_price, to_cents")
     selection = select(load_config(repo.root))
     assert selection.fallback_files == {}
-    # to_cents still comes from the same place; format_price is not read in discounts.
-    assert selection.nodeids == []
+    # to_cents still comes from the same place, and format_price is not read in
+    # discounts: one test that imports it tells whether the new import works.
+    (only,) = selection.tests
+    assert only.reasons == ("loads src/shop/discounts.py, whose import runs other code now",)
+    assert only.path.startswith("tests/")
 
 
 def test_an_import_that_rebinds_a_name_selects_its_readers(repo: GitRepo) -> None:

@@ -25,7 +25,7 @@ from __future__ import annotations
 
 import threading
 from abc import ABC, abstractmethod
-from collections.abc import Callable, Iterable, Sequence
+from collections.abc import Callable, Collection, Iterable, Mapping, Sequence
 from pathlib import Path, PurePosixPath
 from typing import TYPE_CHECKING
 
@@ -181,13 +181,19 @@ class Analysis(ABC):
         """Keep what is worth reusing on the next run (parsed files, say)."""
 
     def trace_fallbacks(
-        self, store: CoverageMap, line_changes: Sequence[FileLineChanges], fallback: dict[str, str]
+        self,
+        store: CoverageMap,
+        line_changes: Sequence[FileLineChanges],
+        fallback: dict[str, str],
+        signatures: Collection[str] = (),
     ) -> dict[str, list[str]]:
         """Follow, more finely than the import graph, files the map answers only at file level.
 
         ``fallback`` maps such files to why the map could not answer. A file
         followed here is removed from it; one that cannot be gets the reason
-        appended. Returns the tests selected, with their reasons.
+        appended. ``signatures`` are files where a function's signature
+        changed: whatever looks at it by name is followed too. Returns the
+        tests selected, with their reasons.
         """
         return {}
 
@@ -197,6 +203,21 @@ class Analysis(ABC):
         """Tests that read state a changed function modifies, with their reasons."""
         return {}
 
+    def trace_kept_values(
+        self,
+        store: CoverageMap,
+        lines: Mapping[str, set[int]],
+        readers: Collection[str],
+        starters: Collection[str],
+    ) -> dict[str, list[str]]:
+        """Tests given a value that changed code made for another test, from a cache.
+
+        ``lines`` are the changed lines of each file, as the map numbers them;
+        ``readers`` the tests seen reading a changed file, and ``starters`` those
+        that ran a program which may use one.
+        """
+        return {}
+
     def function_body_lines(self, source: str) -> set[int] | None:
         """Lines inside function bodies, at any depth; None when the language cannot tell.
 
@@ -204,6 +225,10 @@ class Analysis(ABC):
         definition) runs when the file loads and can reach any test using it.
         """
         return None
+
+    def loads_differently(self, before: str, after: str) -> bool:
+        """Whether importing the file runs other code than before, which could fail."""
+        return False
 
     def tests_holding(self, test_file: str, source: str, lines: set[int]) -> list[str]:
         """Test ids of the tests in ``source`` that contain any of ``lines``."""

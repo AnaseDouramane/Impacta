@@ -1,6 +1,7 @@
 """A coverage.py plugin for the child processes Impacta measures.
 
-It registers nothing: loading it is the point. It keeps a SIGTERM that
+It registers nothing: loading it is the point. It notes the project files the
+child touches (``impacta.touches``) for the test that started it, and keeps a SIGTERM that
 arrives while the process is saving its data at exit from interrupting that
 save. A multiprocessing pool stops its workers with terminate() just as
 they exit; the signal then started a second save over the first and left an
@@ -10,16 +11,36 @@ waits for the save to finish, then ends the process as it would have.
 
 from __future__ import annotations
 
+import contextlib
 import os
 import signal
+from pathlib import Path
 from typing import Any
 
 import coverage.control
 
+from impacta import touches
+from impacta.installed import SourceFinder, read_reports
+
+# As in impacta.coverage_plugin, which needs pytest.
+_CONTEXT = "IMPACTA_CONTEXT"
 _PATCHED = "_impacta_safe_exit"
 
 
+def _watch_files(options: Any) -> None:
+    context = os.environ.get(_CONTEXT)
+    if not context or "root" not in options:
+        return
+    folder = Path(options["folder"])
+    touches.child_variables = tuple(options["variables"])
+    touches.use_copies(SourceFinder(read_reports(folder)[0]))
+    touches.watch(options["root"], tuple(options["skip"]), folder, owner=False)
+    touches.enter(context)
+
+
 def coverage_init(reg: Any, options: Any) -> None:
+    with contextlib.suppress(Exception):  # a child must run as it would unmeasured
+        _watch_files(options)
     cls = coverage.control.Coverage
     if getattr(cls, _PATCHED, False):
         return

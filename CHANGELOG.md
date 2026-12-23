@@ -35,6 +35,8 @@ version can change behaviour or configuration.
   pytest-testmon and pytest-picked.
 - A run says when selected tests no longer exist ("3 selected test(s) no longer
   exist"): renamed or deleted, or made to disappear by a change.
+- Python code outside `src/` (`tools/`, `scripts/`) is measured without a setting.
+- `impacta select --python` compares the packages of the environment the tests run in.
 
 ### Changed
 
@@ -119,6 +121,20 @@ version can change behaviour or configuration.
 
 ### Security
 
+- The interpreter named in a map is never run to compare packages: a map restored
+  from a cache could name any program. Its packages are read from their folders.
+- A project's settings can no longer send your API key and your changes to a server
+  of their choice: an address other than the provider's needs
+  `IMPACTA_LLM_BASE_URL` in your own environment, and `api-key-env` must name an
+  API key.
+- The map keeps the hash, not the text, of files that hold secrets by their name
+  (`.env`, private keys, `credentials.json`) and of files git ignores. The optional
+  model never sees them, nor values that look like passwords or tokens in the others.
+  The map file is readable by its owner only.
+- Text from tests and file names can no longer break out of its block in the pull
+  request comment, or mention people.
+- The actions that the tests, the builds and the GitHub Action use are pinned to a
+  commit, and releases are built without a cache.
 - A base starting with a dash is refused. git read it as an option, so
   `--base=--output=FILE` overwrote FILE, from the command line, the GitHub Action
   and the MCP tools, `select_tests` included.
@@ -128,6 +144,35 @@ version can change behaviour or configuration.
 
 ### Fixed
 
+- Tests a change could break were not selected when the change reached them through:
+  - a value another test had made: `lru_cache`, `cached_property`, a global or an
+    attribute filled on first use, a singleton;
+  - a registration: `@register(...)`, a new subclass, a metaclass or
+    `__init_subclass__` filling a table that other tests read;
+  - a file read, listed or looked for by a Python process the test starts, one that
+    appears where a test looked for it, or one git ignores;
+  - the teardown of a module or session fixture, a fixture asked for with
+    `request.getfixturevalue`, or a hook of a `conftest.py`;
+  - source code read as text (`inspect.getsource`), and the signature copied by
+    `mock.patch(..., autospec=True)`;
+  - an import that no longer works: one test that loads the file always runs.
+- The map of a project installed with setuptools (`pip install -e .`) was never recorded:
+  its `egg-info` was taken for an installed copy.
+- On Python 3.11 and 3.12 a test could wait for ever when async code imported a module
+  under a tool that forbids blocking calls in the event loop.
+- Without a usable map, `impacta run` could run only the tests the import graph finds,
+  and pass while others failed. It runs the whole suite now; in CI, parallel shards
+  split it.
+- A run that did not complete, or a full run that found no test, was reported as
+  passed in the pull request comment and to agents.
+- A deleted line starting with `-- ` (an SQL comment) was read as a file header in
+  the diff, and names with special characters were decoded wrongly.
+- The time and last outcome of a test were mixed with those of tests whose name begins
+  alike, which changed budgets, order and shards.
+- An unknown setting, a bad `--base`, or a file called `.impacta` is reported in one line,
+  by pytest and the MCP tools too, instead of a traceback. The MCP server reads the
+  settings again when they change.
+- The map cached by the GitHub Action is kept per Python version.
 - A change to `conftest.py` no longer selects test files in folders pytest skips
   (`norecursedirs`), which could stop the whole run.
 - A base that is not a ref but names a file or folder is an error. git took it for

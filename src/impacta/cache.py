@@ -16,7 +16,7 @@ from impacta.log import event, get_logger
 
 logger = get_logger("cache")
 
-CACHE_VERSION = 1
+CACHE_VERSION = 2
 
 
 class ImportCache:
@@ -50,8 +50,8 @@ class ImportCache:
             return cached
         self.misses += 1
         try:
-            statements = imports.extract_imports(data.decode("utf-8"), filename=str(file))
-        except (UnicodeDecodeError, SyntaxError, ValueError) as exc:
+            statements = imports.extract_imports(data, filename=str(file))
+        except (SyntaxError, ValueError) as exc:
             logger.warning(event("cannot parse file", path=file, error=type(exc).__name__))
             statements = []
         self._entries[key] = statements
@@ -80,9 +80,9 @@ class ImportCache:
             payload: dict[str, Any] = json.loads(self.path.read_text(encoding="utf-8"))
         except (OSError, ValueError):
             return {}
-        if payload.get("version") != CACHE_VERSION:
-            return {}
         try:
+            if payload["version"] != CACHE_VERSION:
+                return {}
             return {
                 key: [_statement(item) for item in items]
                 for key, items in payload["entries"].items()

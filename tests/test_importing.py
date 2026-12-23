@@ -254,6 +254,34 @@ def test_import_in_async_code_that_forbids_blocking_calls(git_repo: GitRepo) -> 
     assert _selected(root) == {"tests/test_late.py::test_late"}
 
 
+def test_the_standard_library_is_first_imported_while_measured(git_repo: GitRepo) -> None:
+    """Most suites import asyncio and the like from a test: the measuring must stand it."""
+    git_repo.write("pyproject.toml", PYPROJECT)
+    git_repo.write("src/web/__init__.py", "")
+    names = (
+        "asyncio",
+        "concurrent.futures",
+        "multiprocessing",
+        "sqlite3",
+        "zipfile",
+        "http.server",
+    )
+    git_repo.write(
+        "tests/test_first.py",
+        "import sys\n\nHAD_ASYNCIO = 'asyncio' in sys.modules\n\n"
+        + "".join(f"import {name}  # noqa\n" for name in names)
+        + "\n\nasync def answer():\n    return 42\n\n\n"
+        # pytest itself loads it on Python 3.14.
+        "def test_first():\n    assert not HAD_ASYNCIO or sys.version_info >= (3, 14)\n"
+        "    assert asyncio.run(answer()) == 42\n",
+    )
+    git_repo.commit("a test that imports asyncio")
+    plugins = ("-p", "no:asyncio", "-p", "no:anyio", "-p", "no:cacheprovider")
+    out = _run(git_repo.root, "pytest", "--impacta", *plugins)
+    assert "1 passed" in out, out
+    assert "not updated" not in out
+
+
 @pytest.mark.parametrize(
     ("file", "expected"),
     [("/work/app/src/a.py", "src/a.py"), ("/work/lib/b.py", "../lib/b.py")],
@@ -263,7 +291,7 @@ def test_path_from_the_root_by_name(
 ) -> None:
     from impacta import coverage_plugin
 
-    monkeypatch.setattr(coverage_plugin, "_touch_root", f"/work/app{os.sep}")
+    monkeypatch.setattr(coverage_plugin, "_root", "/work/app")
     assert coverage_plugin._from_root(file) == expected
 
 

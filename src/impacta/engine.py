@@ -11,10 +11,11 @@ from dataclasses import dataclass, field
 from fnmatch import fnmatch
 from pathlib import Path, PurePosixPath
 
+from impacta import touches
 from impacta.baseline import Manifest, decode, diff_many, find_renames, line_changes
 from impacta.baseline import changed_files as manifest_changes
 from impacta.budget import apply_budget
-from impacta.config import Config
+from impacta.config import Config, ConfigError
 from impacta.discovery import walks_kept
 from impacta.environment import check as check_environment
 from impacta.environment import project_name
@@ -87,8 +88,18 @@ class EngineSelection:
         return bool(self.full_suite_reasons)
 
     @property
+    def without_map(self) -> bool:
+        """Whether no usable coverage map took part in the selection."""
+        return self.strategy == "static"
+
+    @property
     def warning(self) -> str:
         """What keeps the selected tests from testing the change, if anything."""
+        if self.without_map and not self.needs_full_suite:
+            return (
+                "there is no usable coverage map, so only imports were followed and tests can be "
+                "missing. `impacta run` runs everything once and builds it"
+            )
         if not self.outdated_copies:
             return ""
         from impacta.recording import outdated_copy  # recording imports this module
@@ -121,6 +132,7 @@ class EngineSelection:
             "never_imported": self.never_imported,
             "ignored_files": self.ignored_files,
             "outdated_copies": self.outdated_copies,
+            "warning": self.warning,
             "non_code_changes": self.non_code_changes,
             "references": self.references,
             "untraced_changes": self.untraced_changes,
@@ -149,6 +161,8 @@ def select(
     ``runner`` is the interpreter that will run the tests; when None, the one
     the map was recorded with is assumed.
     """
+    if budget_seconds is not None and not budget_seconds >= 0:  # nor not-a-number
+        raise ConfigError(f"the time budget must be zero seconds or more, not {budget_seconds:g}")
     with walks_kept():
         return _select(
             config,
@@ -232,7 +246,9 @@ def _select(
                 store=store,
             )
             coverage = CoverageSelector().select(context)
-            traced = analysis.trace_fallbacks(store, line_changes, coverage.fallback_files)
+            traced = analysis.trace_fallbacks(
+                store, line_changes, coverage.fallback_files, coverage.signatures
+            )
             for nodeid, reasons in traced.items():
                 for reason in reasons:
                     coverage.add(nodeid, reason)
@@ -278,7 +294,12 @@ def _select(
             selection, analysis, {c.path for c in changes if c.status in ("added", "renamed")}
         )
         if store is not None:
-            _trace_touches(selection, store, changes)
+            # Only comments or blank lines changed: nothing that runs.
+            unaltered = {
+                c.new_path for c in line_changes if c.new_path and not c.old_lines | c.new_lines
+            }
+            seen = _trace_touches(selection, store, changes, unaltered, analysis)
+            _trace_kept_values(selection, store, line_changes, seen, read_before, analysis)
         read_base = read_before if store is None or base is None else _git_reader(root, base)
         # Declared dependencies count once installed, if each run compares installs.
         installs_checked = (
@@ -297,6 +318,9 @@ def _select(
         if store is not None:
             _add_pending(selection, store.pending())
         _drop_deleted_tests(selection, config, read_before if store is not None else None)
+        if store is not None:
+            _widen_to_new_cases(selection, store)
+            _add_loaders(selection, store, line_changes, analysis, read_before)
     finally:
         if store is not None:
             store.close()
@@ -404,6 +428,9 @@ def _changes(
     if base is None:
         return since_map, every
     changes = working_tree_changes(root, base)  # a bad ref is the caller's to report
+    # Git knows nothing of the files it ignores: those changed since the map count.
+    apart = set(store.extra_files()) - {change.path for change in changes}
+    changes += [change for change in since_map if change.path in apart]
     return _narrow_to_base(store, root, base, changes, every)
 
 
@@ -607,26 +634,104 @@ def _trace_references(
     ]
 
 
+def _folders_of(manifest: Manifest) -> set[str]:
+    folders = {"."}
+    for path in manifest:
+        folder = path.rpartition("/")[0]
+        while folder and folder not in folders:
+            folders.add(folder)
+            folder = folder.rpartition("/")[0]
+    return folders
+
+
 def _trace_touches(
-    selection: EngineSelection, store: CoverageMap, changes: Sequence[ChangedFile]
-) -> None:
+    selection: EngineSelection,
+    store: CoverageMap,
+    changes: Sequence[ChangedFile],
+    unaltered: Collection[str],
+    analysis: Analysis,
+) -> tuple[set[str], set[str]]:
     """Add the tests seen reading a changed file, or listing a folder that gained or lost one.
 
     This is what the tests did, recorded while they ran: a path built at run
-    time, a folder walked for cases, a file a fixture loads.
+    time, a folder walked for cases, a file a fixture loads. What a module did
+    on import counts for every test that uses the module. Returns the tests that
+    read something changed, and those that ran a program which may have.
     """
-    files: set[str] = set()
-    folders: set[str] = set()
+    config = analysis.config
+    touched: dict[str, set[str]] = {kind: set() for kind in touches.KINDS}
+    old = _folders_of(store.manifest())
+    new = _folders_of(selection.manifest or {})
     for change in changes:
         for path in {change.path, change.old_path or change.path}:
-            files.add(path)
-            if change.status in ("added", "deleted", "renamed"):
-                folders.add(str(PurePosixPath(path).parent))
-    found = store.tests_touching(files, folders)
-    if not found:
+            touched[touches.READ].add(path)
+            parents = [str(folder) for folder in PurePosixPath(path).parents]
+            touched[touches.TREE].update(parents)
+            if change.status not in ("added", "deleted", "renamed"):
+                continue
+            touched[touches.SEEN].add(path)
+            for folder in parents:
+                touched[touches.LIST].add(folder)
+                if folder in old and folder in new:
+                    break
+                touched[touches.SEEN].add(folder)  # it came, or went, with the file
+        if (
+            change.path.endswith(".py")
+            and not analysis.language.is_test_file(PurePosixPath(change.path))
+            and not (change.status == "modified" and change.path in unaltered)
+        ):
+            touched[touches.CODE].add(".")
+    selected = {test.path: list(test.reasons) for test in selection.tests}
+    for change in changes:
+        # A text file pytest collects tests from (--doctest-glob="*.md").
+        if change.status == "modified" and not change.path.endswith(".py"):
+            for nodeid in store.tests_in_file(change.path):
+                selected.setdefault(nodeid, []).append("test file changed")
+    seen = store.tests_touching(touched)
+    for nodeid, reasons in seen.items():
+        selected.setdefault(nodeid, []).extend(reasons)
+    for module, paths in store.modules_touching(touched).items():
+        file = PurePosixPath(module)
+        name = analysis.language.module_for_path(module, config)
+        if name is None or analysis.language.is_test_file(file) or file.name == "conftest.py":
+            continue  # collected with its tests, which got what it touched
+        static = StaticSelector().select(
+            SelectionContext(
+                config=config, changes=[ChangedFile(module, "modified")], analysis=analysis
+            )
+        )
+        shown = ", ".join(sorted(paths))
+        for nodeid in static.tests:
+            selected.setdefault(nodeid, []).append(f"uses {name}, which reads {shown} on import")
+    selection.tests = [
+        SelectedTest(path=nodeid, reasons=tuple(dict.fromkeys(why)))
+        for nodeid, why in sorted(_fold_into_wider(selected).items())
+    ]
+    programs = {kind: touched.pop(kind) for kind in (touches.TREE, touches.CODE)}
+    return set(store.tests_touching(touched)), set(store.tests_touching(programs))
+
+
+def _trace_kept_values(
+    selection: EngineSelection,
+    store: CoverageMap,
+    line_changes: Sequence[FileLineChanges],
+    seen: tuple[Collection[str], Collection[str]],
+    read_before: Reader,
+    analysis: Analysis,
+) -> None:
+    """Add the tests given a value that changed code made, and a cache kept, for another."""
+    lines: dict[str, set[int]] = {}
+    for change in line_changes:
+        source = read_before(change.old_path) if change.old_path and change.old_lines else None
+        if change.old_path is None or source is None:
+            continue
+        lines[change.old_path] = change.old_lines - analysis.language.docstring_lines(source)
+    readers, starters = seen
+    traced = analysis.trace_kept_values(store, lines, readers, starters)
+    if not traced:
         return
     selected = {test.path: list(test.reasons) for test in selection.tests}
-    for nodeid, reasons in found.items():
+    for nodeid, reasons in traced.items():
         selected.setdefault(nodeid, []).extend(reasons)
     selection.tests = [
         SelectedTest(path=nodeid, reasons=tuple(dict.fromkeys(why)))
@@ -1013,6 +1118,64 @@ def _narrow_changed_test_files(
             static.add(test, "test changed")
 
 
+LOADS = "loads {}, whose import runs other code now"
+
+
+def _add_loaders(
+    selection: EngineSelection,
+    store: CoverageMap,
+    line_changes: list[FileLineChanges],
+    analysis: Analysis,
+    read_before: Reader,
+) -> None:
+    """One test that imports each file changed at import time, when none is selected.
+
+    A changed name no test reads selects nothing, and neither does a new import
+    nobody uses. Either can still stop the file from loading, and then every
+    test importing it fails: running one of them is enough to know.
+    """
+    config, language = analysis.config, analysis.language
+    results: dict[str, TestResult] | None = None
+    for change in line_changes:
+        path = change.new_path
+        source = _read_text(config.root, path) if path is not None else None
+        before = read_before(change.old_path) if change.old_path is not None else None
+        if path is None or source is None or before is None:
+            continue
+        if not analysis.loads_differently(before, source):
+            continue
+        ran = set(store.tests_covering(change.old_path or path, _every_line(before)))
+        if any(test.path in ran for test in selection.tests):
+            continue
+        files = {path} if language.is_test_file(PurePosixPath(path)) else set[str]()
+        module = language.module_for_path(path, config)
+        if module is not None:
+            files |= {
+                str(file)
+                for file in language.test_files(config.root, config.test_paths)
+                if module in analysis.reach_into(file, {module})
+            }
+        if any(test.path.split("::", 1)[0] in files for test in selection.tests):
+            continue
+        if results is None:
+            results = store.test_results()
+        passed = [n for n, result in results.items() if result.outcome == "passed"]
+        candidates = [n for n in passed if n in ran] or [
+            n for n in passed if n.split("::", 1)[0] in files
+        ]
+        if candidates:
+            known = results
+            cheapest = min(candidates, key=lambda n: (known[n].duration, n))
+        elif path in files:
+            cheapest = path  # a test file no test of which passed: pytest still loads it
+        else:
+            continue
+        selection.tests = sorted(
+            [*selection.tests, SelectedTest(path=cheapest, reasons=(LOADS.format(path),))],
+            key=lambda test: test.path,
+        )
+
+
 def _drop_deleted_tests(
     selection: EngineSelection, config: Config, read_before: Reader | None
 ) -> None:
@@ -1049,6 +1212,32 @@ def _drop_deleted_tests(
         if not deleted:
             kept.append(test)
     selection.tests = kept
+
+
+def _widen_to_new_cases(selection: EngineSelection, store: CoverageMap) -> None:
+    """Name a parametrized test itself when every case of it the map knows is selected.
+
+    The cases can come from the changed code (``parametrize("n", cases())``):
+    a new one has an id the map never saw, and only the test's own name brings it.
+    """
+    chosen = {test.path: list(test.reasons) for test in selection.tests}
+    functions = {nodeid.split("[", 1)[0] for nodeid in chosen if "[" in nodeid} - chosen.keys()
+    if not functions:
+        return
+    cases: dict[str, list[str]] = {name: [] for name in functions}
+    for nodeid in store.test_ids():
+        function, case, _ = nodeid.partition("[")
+        if case and function in cases:
+            cases[function].append(nodeid)
+    whole = {name for name, known in cases.items() if known and all(n in chosen for n in known)}
+    merged: dict[str, list[str]] = {}
+    for nodeid, reasons in chosen.items():
+        function = nodeid.split("[", 1)[0]
+        merged.setdefault(function if function in whole else nodeid, []).extend(reasons)
+    selection.tests = [
+        SelectedTest(path=nodeid, reasons=tuple(dict.fromkeys(why)))
+        for nodeid, why in sorted(merged.items())
+    ]
 
 
 def _every_line(source: str) -> set[int]:

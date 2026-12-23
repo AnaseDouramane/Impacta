@@ -4,10 +4,13 @@ import pytest
 from typer.testing import CliRunner
 
 from helpers import GitRepo, edit_line, sample_repo_with_map
-from impacta.ci import run_ci
-from impacta.ci_report import COMMENT_MARKER, estimate_savings, render_comment
+from impacta.ci import CIResult, run_ci
+from impacta.ci_report import COMMENT_MARKER, estimate_savings, render_comment, render_summary
 from impacta.cli import app
-from impacta.config import load_config
+from impacta.config import Config, load_config
+from impacta.engine import EngineSelection
+from impacta.runs import RunReport
+from impacta.select import SelectedTest
 
 
 def test_comment_for_a_selected_run(git_repo: GitRepo) -> None:
@@ -86,3 +89,34 @@ def test_job_summary_includes_failures(
     assert COMMENT_MARKER not in text
     assert "#### Failures" in text
     assert "assert apply_fixed(500, 10) == 0" in text
+
+
+def test_a_run_that_stopped_is_not_a_pass(git_repo: GitRepo) -> None:
+    repo = sample_repo_with_map(git_repo)
+    (repo.root / "tests/test_money.py").write_text("import no_such_module\n", encoding="utf-8")
+    config = load_config(repo.root)
+    result = run_ci(config, "HEAD", mode="selected", env={})
+    assert result.exit_code == 2
+    comment = render_comment(config, result)
+    assert "all passed" not in comment and "Time saved" not in comment
+    assert "**the run did not complete (exit code 2)**" in comment
+
+
+def test_text_of_a_pull_request_stays_text(tmp_path: Path) -> None:
+    # File names and messages come from the change, the comment from the workflow.
+    odd = "tests/`x` <img src=y> @someone.py"
+    selection = EngineSelection(
+        base="main",
+        tests=[SelectedTest(odd, (f"runs {odd}:3", "see [here](https://evil.example)"))],
+        non_code_changes={"a`b.yaml": "data"},
+    )
+    report = RunReport(
+        1, False, failed=1, failures=[{"nodeid": odd, "message": "```\n@someone\n```"}]
+    )
+    result = CIResult("selected", "main", selection, report, ["stopped:\n```\n@someone\n"])
+    comment = render_comment(Config(root=tmp_path), result)
+    assert f"- `` {odd} ``: runs tests/\\`x\\` &lt;img src=y> &#64;someone.py:3" in comment
+    assert "](https://" not in comment
+    assert "`` a`b.yaml ``" in comment
+    assert "_stopped:_\n\n````\n```\n@someone" in comment
+    assert "````\n```\n@someone\n```\n````" in render_summary(Config(root=tmp_path), result)

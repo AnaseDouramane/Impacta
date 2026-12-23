@@ -18,22 +18,25 @@ from __future__ import annotations
 
 import hashlib
 import sys
+import time
 from collections.abc import Collection as Items
 from collections.abc import Mapping
 from dataclasses import dataclass, field
 from pathlib import Path
 
-from impacta.baseline import Manifest, scan
+from impacta.baseline import SKIPPED_DIRS, Manifest, scan, scan_only
 from impacta.config import Config
 from impacta.engine import EngineSelection
 from impacta.engine import select as select_tests
 from impacta.environment import ProbeError, probe, project_name
+from impacta.git import GitError, ignored
 from impacta.installed import InstalledCode, differing
 from impacta.languages import language_for
 from impacta.log import event, get_logger
 from impacta.results import Collection, TestResult
 from impacta.savings import record_savings
 from impacta.store import CoverageMap, CoverageSnapshot
+from impacta.touches import READ, SEEN
 
 logger = get_logger("recording")
 
@@ -57,6 +60,7 @@ class RunStart:
     owed: dict[str, str] = field(default_factory=dict)
     rebuild: bool = True  # no usable map, or a change only the whole suite can answer
     reasons: list[str] = field(default_factory=list)
+    at: int = field(default_factory=time.time_ns)
 
 
 def start_run(config: Config, selection: EngineSelection | None = None) -> RunStart:
@@ -152,6 +156,7 @@ def finish_run(
             return Recorded("kept", f"{', '.join(changed[:3])} changed while the tests ran")
         if snapshot.unmeasured:
             return Recorded("kept", _cannot_measure(snapshot.unmeasured))
+        _track_ignored_files(store, root, start, results, snapshot)
         shas = {path: state.sha for path, state in start.manifest.items()}
         if whole_suite or (start.rebuild and collection is not None):
             store.set_installed_code(
@@ -251,6 +256,56 @@ def _changed_during_run(
         for path in measured
         if path in manifest and (path not in now or now[path].sha != manifest[path].sha)
     )
+
+
+MAX_EXTRA_FILES = 5000
+# Never the project's data, whoever looks there.
+_TOOL_DIRS = SKIPPED_DIRS - {"build", "dist"}
+
+
+def _track_ignored_files(
+    store: CoverageMap,
+    root: Path,
+    start: RunStart,
+    results: Mapping[str, TestResult],
+    snapshot: CoverageSnapshot,
+) -> None:
+    """Follow from now on the files git ignores that this run depended on.
+
+    A generated module, a local ``.env``, a data set too big to commit: the
+    tests read them, and git says nothing when they change. What the run
+    itself wrote is its output, and is not followed.
+    """
+    before = set(store.extra_files())
+    wanted = set(before)
+    for touched in (*(r.touched for r in results.values()), *snapshot.import_touched.values()):
+        wanted.update(touched.get(READ, ()), touched.get(SEEN, ()))
+    wanted |= snapshot.files
+    wanted = {
+        path
+        for path in wanted
+        if (path in before or path not in start.manifest)
+        and not path.startswith("../")
+        and _TOOL_DIRS.isdisjoint(path.split("/"))
+    }
+    new = wanted - before
+    try:
+        # What git does not ignore shows by itself when it changes, or appears.
+        wanted = before | ignored(root, new)
+    except GitError:  # no repository: only the folders of build products are left out
+        wanted = before | {path for path in new if set(path.split("/")[:-1]) & SKIPPED_DIRS}
+    if not wanted:
+        return
+    now = scan_only(root, wanted, start.manifest)
+    for path in sorted(wanted):
+        state, known = now.get(path), start.manifest.get(path)
+        ours = state != known if path in before else state is not None and state.mtime_ns > start.at
+        if ours:
+            wanted.discard(path)
+            start.manifest.pop(path, None)
+        elif state is not None:
+            start.manifest[path] = state
+    store.set_extra_files(sorted(wanted)[:MAX_EXTRA_FILES])
 
 
 def covers(selected: str, nodeid: str) -> bool:

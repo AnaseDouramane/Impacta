@@ -33,6 +33,7 @@ from typing import Any
 import coverage
 import pytest
 
+from impacta import touches
 from impacta.importing import IMPORT_CONTEXT, ImportReport
 from impacta.installed import Copy, SourceFinder, find_copies, unmeasured, write_report
 
@@ -58,7 +59,8 @@ ENV_CORE = "IMPACTA_COVERAGE_CORE"
 # coverage.py's own start-up hook (a .pth file it installs) measures any Python
 # process started while this names a configuration file.
 COVERAGE_PROCESS_START = "COVERAGE_PROCESS_START"
-CHILD_CONFIG = "child-coverage.ini"
+CHILD_CONFIG = "child-coverage.toml"
+CHILD_PLUGIN = "impacta.coverage_child"
 
 _coverage: coverage.Coverage | None = None
 _results: dict[str, dict[str, object]] = {}
@@ -124,11 +126,13 @@ def start() -> None:
             "module-not-measured",
         ],
     )
-    global _owner, _child_config
+    global _owner, _child_config, _root
     _owner = os.getpid()
+    _root = os.path.abspath(_project_root())
     _watch_files(Path(data_file))
     if os.environ.get(ENV_CHILDREN) != "0":
         _child_config = _write_child_config(Path(data_file), sources)
+        touches.child_variables = (COVERAGE_PROCESS_START, ENV_CONTEXT)
     if os.name == "nt" and not _fork_hook:
         _note_multiprocessing_children()
     if hasattr(os, "register_at_fork") and not _fork_hook:
@@ -137,6 +141,10 @@ def start() -> None:
         )
         _fork_hook.append(True)
     _watch_imports()
+    if not _requests_noted:
+        _note_requested_fixtures()
+        _requests_noted.append(True)
+    _judge_files_outside_loop(_coverage)
     _coverage.start()
 
 
@@ -149,6 +157,7 @@ def _add_installed_copies(data_file: Path, sources: Sequence[str]) -> list[str]:
     global _installed
     copies: list[Copy] = find_copies(sources, sys.path, _project_root()) if sources else []
     _installed = SourceFinder(copies)
+    touches.use_copies(_installed)
     if copies:
         # Now, not only at the end: a process that never gets there leaves
         # coverage data all the same, and it could not be told what it is of.
@@ -193,35 +202,56 @@ def _write_child_config(data_file: Path, sources: Sequence[str]) -> str:
     patches = ["_exit"]  # multiprocessing children leave through os._exit
     if os.name != "nt":
         patches += ["fork", "execv"]  # a fork of a fork, and exec, keep measuring
-    lines = [
-        "[run]",
-        f"data_file = {data_file}",
-        "parallel = true",
-        "branch = false",
+    run: dict[str, object] = {
+        "data_file": _literal(str(data_file)),
+        "parallel": True,
+        "branch": False,
         # Not sys.monitoring: in a child it changes where pdb stops (pytest's own
         # debugger tests time out), and a child is measured for one test anyway.
-        "core = ctrace",
-        f"context = ${{{ENV_CONTEXT}}}",
-        f"patch = {', '.join(patches)}",
-        # Makes the save at exit safe from a SIGTERM arriving during it.
-        "plugins = impacta.coverage_child",
-        "disable_warnings = no-data-collected, module-not-measured, "
-        "module-not-imported, no-ctracer, no-sysmon",
-    ]
+        "core": "ctrace",
+        "context": f"${{{ENV_CONTEXT}}}",
+        "patch": patches,
+        # Makes the save at exit safe from a SIGTERM arriving during it, and
+        # notes the files the child touches.
+        "plugins": [CHILD_PLUGIN],
+        "disable_warnings": [
+            "no-data-collected",
+            "module-not-measured",
+            "module-not-imported",
+            "no-ctracer",
+            "no-sysmon",
+        ],
+    }
     if os.name != "nt":
-        lines.append("sigterm = true")  # servers stopped with terminate() still save
+        run["sigterm"] = True  # servers stopped with terminate() still save
     if sources:
-        lines.append("source =")
-        lines.extend(f"    {source}" for source in sources)
+        run["source"] = [_literal(source) for source in sources]
+    root = os.environ.get(ENV_ROOT) or os.getcwd()
+    settings: dict[str, object] = {
+        "root": root,
+        "skip": list(_unwatched(data_file, root)),
+        "folder": str(data_file.parent),
+        "variables": [COVERAGE_PROCESS_START, ENV_CONTEXT],
+    }
+    tables = {"run": run, CHILD_PLUGIN: settings}
+    # A JSON string, list or boolean is written the same in TOML.
+    text = "\n".join(
+        f"[tool.coverage.{name}]\n" + "".join(f"{k} = {json.dumps(v)}\n" for k, v in table.items())
+        for name, table in tables.items()
+    )
     path = data_file.parent / CHILD_CONFIG
-    path.write_text("\n".join(lines) + "\n", encoding="utf-8")
+    path.write_text(text, encoding="utf-8")
     return str(path)
+
+
+def _literal(path: str) -> str:
+    """``path`` for coverage.py's configuration, which reads ``$NAME`` as a variable."""
+    return path.replace("$", "$$")
 
 
 def _switch(context: str) -> None:
     """Record what runs from now on under ``context``, in this process and its children."""
-    global _touch_context
-    _touch_context = context
+    touches.enter(context)
     if _coverage is None:
         return
     _measure(context)
@@ -243,26 +273,46 @@ def _measure(context: str) -> None:
     if _coverage is None:
         return
     _measuring = context
-    # Coverage writes what it holds to its database here. When a module is
-    # imported by async code, tools that forbid blocking calls inside the event
-    # loop (blockbuster) would make the import fail for it: this is not the
-    # test's doing, so it runs as if outside the loop.
-    events = sys.modules.get("asyncio.events")
-    loop = events._get_running_loop() if events is not None else None
-    if events is None or loop is None:
-        _coverage.switch_context(context)
-    else:
-        events._set_running_loop(None)
-        try:
-            _coverage.switch_context(context)
-        finally:
-            events._set_running_loop(loop)
+    # Coverage writes what it holds to its database here, possibly while async
+    # code imports a module.
+    _outside_loop(_coverage.switch_context, context)
     if _sysmon:
         # Lines already seen were turned off: the new context must see them again.
         # (Turning the events of just the code that ran off and on again costs
         # more: each object is instrumented twice, in Python, against once,
         # lazily, in C.)
         sys.monitoring.restart_events()  # type: ignore[attr-defined,unused-ignore]
+
+
+def _outside_loop(call: Any, *args: Any) -> Any:
+    """``call(*args)`` as if no event loop were running in this thread.
+
+    Tools that forbid blocking calls inside the loop (blockbuster) would make
+    the measuring's own fail, and with them the test's code they happen under.
+    """
+    events = sys.modules.get("asyncio.events")
+    # While asyncio itself is being imported, the module is there and still empty.
+    running = getattr(events, "_get_running_loop", None)
+    loop = running() if running is not None else None
+    if events is None or loop is None:
+        return call(*args)
+    events._set_running_loop(None)
+    try:
+        return call(*args)
+    finally:
+        events._set_running_loop(loop)
+
+
+def _judge_files_outside_loop(measuring: Any) -> None:
+    """Let coverage.py look at each new file as if outside the event loop.
+
+    The first time code of a file runs, coverage.py works out whether to
+    measure it, from inside that code: its ``os.path.abspath`` asks for the
+    working folder on Python 3.11 and 3.12.
+    """
+    judge = getattr(measuring, "_should_trace", None)
+    if judge is not None:
+        measuring._should_trace = functools.partial(_outside_loop, judge)
 
 
 _owner = 0  # the process that started measuring
@@ -272,6 +322,7 @@ _imports = ImportReport()
 _watching_imports: list[bool] = []
 # The import system's own frames are left out of tracebacks and of what
 # ``warnings.warn(stacklevel=2)`` counts, by file name: so must be these.
+_root = ""  # the project's, as an absolute path
 _IMPORT_FRAMES = "<frozen importlib._bootstrap_external>"
 
 
@@ -313,11 +364,13 @@ def _recorded(real: Any) -> Any:
         _imports.loads[_measuring].add(path)
         if threading.current_thread() is not threading.main_thread():
             return real(self, module)  # the context belongs to what the main thread runs
-        outer = _measuring
+        outer, importer = _measuring, touches.importing
         _measure(IMPORT_CONTEXT + path)
+        touches.importing = path
         try:
             return real(self, module)
         finally:
+            touches.importing = importer
             _measure(outer)
 
     return _as_import_frame(exec_module)
@@ -328,9 +381,6 @@ def _as_import_frame(function: Any) -> Any:
     return function
 
 
-# Taken before a test can replace it: tools that forbid blocking calls in async
-# code (blockbuster) make it raise, and what is noted here is not the test's doing.
-_getcwd = os.getcwd
 _THIRD_PARTY = re.compile(r"(^|/)(site|dist)-packages/")
 
 
@@ -342,7 +392,7 @@ def _module_path(module: Any) -> str | None:
     if not isinstance(file, str) or not file.endswith(".py"):
         return None
     try:
-        path = _relative(file, code_too=True)
+        path = touches.relative(file)
         if path is None and any(file.startswith(source + os.sep) for source in _sources):
             # Another package of the monorepo, beyond the project's root.
             path = _from_root(file)
@@ -353,212 +403,52 @@ def _module_path(module: Any) -> str | None:
 
 def _from_root(file: str) -> str:
     """``os.path.relpath`` from the project's root, by the names alone."""
-    root, file = os.path.normpath(_touch_root), os.path.normpath(file)
+    root, file = os.path.normpath(_root), os.path.normpath(file)
     common = os.path.commonpath([root, file])
     up = [".."] * len(Path(root).relative_to(common).parts)
     return "/".join([*up, *Path(file).relative_to(common).parts])
 
 
 COLLECT_CONTEXT = "@collect:"
-# Files and folders seen by context (a test, a wider fixture, a collector):
-# what each opened to read, and what each listed.
-_touched: dict[str, tuple[set[str], set[str]]] = {}
-_touch_context = ""
-_touch_root = ""  # the project root, with a trailing separator
-_touch_skip: tuple[str, ...] = ()  # folders under it never recorded (Impacta's store, .git)
-_CODE_SUFFIXES = (".py", ".pyc", ".pyo", ".pyd", ".so", ".dll", ".dylib")
-_wrapped: list[bool] = []
 
 
 def _watch_files(data_file: Path) -> None:
-    """Note the project files each test reads and the folders it lists.
-
-    Coverage shows the code a test runs; a data file, a template or a folder
-    of cases it loads shows only here. ``open``, ``os.open``, ``os.listdir``
-    and ``os.scandir`` are wrapped (pathlib, glob and most libraries go
-    through them), which costs nothing for other calls; an audit hook would
-    see a few more but run on every audited event in the process. Python
-    files are left out: coverage and imports already account for them.
-    """
-    global _touch_root, _touch_skip, _touch_context
+    """Note the project files each test touches (see ``impacta.touches``)."""
     root = os.environ.get(ENV_ROOT) or os.getcwd()
-    _touch_root = os.path.join(os.path.abspath(root), "")
-    store = data_file.resolve().parents[2]  # <store>/<pytest|coverage>/<run>/.coverage
-    _touch_skip = tuple(
-        os.path.join(os.path.abspath(folder), "") for folder in (store, Path(root, ".git"))
-    )
+    touches.watch(root, _unwatched(data_file, root), data_file.parent, owner=True)
     # Until the first test file is collected, what is read (a conftest.py at
     # the root reading settings while pytest starts) counts for every test.
-    _touch_context = COLLECT_CONTEXT
-    if not _wrapped:
-        _wrap_file_calls()
-        _wrapped.append(True)
+    touches.enter(COLLECT_CONTEXT)
 
 
-def _wrap_file_calls() -> None:
-    import builtins
-    import io
-
-    real_open, real_os_open = builtins.open, os.open
-    real_listdir, real_scandir = os.listdir, os.scandir
-
-    @functools.wraps(real_open)
-    def open(file: Any, mode: str = "r", *args: Any, **kwargs: Any) -> Any:
-        if _touch_context:
-            _seen_open(file, mode, None)
-        return real_open(file, mode, *args, **kwargs)
-
-    @functools.wraps(real_os_open)
-    def os_open(path: Any, flags: int, *args: Any, **kwargs: Any) -> Any:
-        if _touch_context:
-            _seen_open(path, None, flags)
-        return real_os_open(path, flags, *args, **kwargs)
-
-    @functools.wraps(real_listdir)
-    def listdir(*args: Any, **kwargs: Any) -> Any:
-        if _touch_context:
-            _seen_listing(args[0] if args else kwargs.get("path"))
-        return real_listdir(*args, **kwargs)
-
-    @functools.wraps(real_scandir)
-    def scandir(*args: Any, **kwargs: Any) -> Any:
-        if _touch_context:
-            _seen_listing(args[0] if args else kwargs.get("path"))
-        return real_scandir(*args, **kwargs)
-
-    builtins.open = io.open = open
-    os.open = os_open
-    os.listdir = listdir
-    os.scandir = scandir
-    # Python 3.13's glob, which pathlib's glob uses, kept its own os.scandir.
-    import glob
-
-    globber = getattr(glob, "_StringGlobber", None)
-    held = vars(globber).get("scandir") if globber is not None else None
-    if isinstance(held, staticmethod) and held.__func__ is real_scandir:
-        globber.scandir = staticmethod(scandir)  # type: ignore[union-attr]
-
-
-# Modules that only carry a file operation out for their caller.
-_PLUMBING = (
-    "os",
-    "posixpath",
-    "ntpath",
-    "genericpath",
-    "pathlib",
-    "glob",
-    "fnmatch",
-    "io",
-    "_pyio",
-    "codecs",
-    "impacta.coverage_plugin",
-)
-# Callers whose file operations are the test machinery's, not the tests':
-# pytest walking folders to collect, the import system, coverage, Impacta.
-_MACHINERY = (
-    "_pytest",
-    "pytest",
-    "pluggy",
-    "xdist",
-    "execnet",
-    "coverage",
-    "impacta",
-    "importlib",
-    "zipimport",
-    "pkgutil",
-    "linecache",
-    "tokenize",
-    "site",
-)
-
-
-def _by_machinery() -> bool:
-    frame: Any = sys._getframe(1)
-    while frame is not None:
-        name = str(frame.f_globals.get("__name__", ""))
-        if name != "impacta.coverage_plugin" and name.split(".", 1)[0] not in _PLUMBING:
-            return name.split(".", 1)[0] in _MACHINERY
-        frame = frame.f_back
-    return False
-
-
-def _seen_open(path: Any, mode: str | None, flags: int | None) -> None:
-    try:
-        if path is None or isinstance(path, int) or not _touch_root:
-            return
-        if mode is not None:
-            if "r" not in mode and "+" not in mode:
-                return
-        elif flags is not None and flags & 3 == os.O_WRONLY:
-            return
-        _note(0, _relative(path, code_too=False))
-    except Exception:  # noting a read must never break the read
-        return
-
-
-def _seen_listing(path: Any) -> None:
-    try:
-        if isinstance(path, int) or not _touch_root:
-            return
-        _note(1, _relative("." if path is None else path, code_too=True))
-    except Exception:
-        return
-
-
-def _note(kind: int, relative: str | None) -> None:
-    # Last, as the dearest check, and only for the project's own files.
-    if relative is not None and not _by_machinery():
-        _touched.setdefault(_touch_context, (set(), set()))[kind].add(relative)
-
-
-def _relative(path: Any, *, code_too: bool) -> str | None:
-    """The path relative to the project, if it is a project file worth recording."""
-    name = os.fsdecode(os.fspath(path))
-    if not code_too and name.endswith(_CODE_SUFFIXES):
-        return None
-    if not os.path.isabs(name):
-        name = os.path.join(_getcwd(), name)
-    name = os.path.normpath(name)
-    if _installed and (copied := _installed.find(name)) is not None:
-        name = copied[1]  # package data read from the installed copy
-    if not name.startswith(_touch_root) and name + os.sep != _touch_root:
-        return None
-    if any(name.startswith(skip) or name + os.sep == skip for skip in _touch_skip):
-        return None
-    relative = name[len(_touch_root) :].replace(os.sep, "/") or "."
-    return None if "__pycache__" in relative else relative
+def _unwatched(data_file: Path, root: str) -> tuple[str, ...]:
+    """The folders whose files are nobody's data: Impacta's store and git's."""
+    store = data_file.resolve().parents[2]  # <store>/<pytest|coverage>/<run>/.coverage
+    return (str(store), os.path.join(root, ".git"))
 
 
 def _attach_touches() -> None:
-    """Give each test what it read: in its own run, its wider fixtures, its collection."""
-    if not _touched:
-        return
+    """Give each test what it touched: in its own run, its wider fixtures, its collection."""
     collected = {
-        context.removeprefix(COLLECT_CONTEXT): seen
-        for context, seen in _touched.items()
-        if context.startswith(COLLECT_CONTEXT)
+        name.removeprefix(COLLECT_CONTEXT): touches.of(name)
+        for name in touches.contexts()
+        if name.startswith(COLLECT_CONTEXT)
     }
     for nodeid, entry in _results.items():
-        reads: set[str] = set()
-        lists: set[str] = set()
+        found: touches.Touched = {}
         fixtures = entry.get("fixtures", ())
-        sources = [_touched.get(nodeid)]
+        touches.merge(found, touches.of(nodeid))
         if isinstance(fixtures, list | tuple):
-            sources += [_touched.get(f"{FIXTURE_CONTEXT}{name}") for name in fixtures]
-        for seen in sources:
-            if seen is not None:
-                reads |= seen[0]
-                lists |= seen[1]
+            for name in fixtures:
+                touches.merge(found, touches.of(f"{FIXTURE_CONTEXT}{name}"))
         # What a test file reads while it is collected counts for its tests. A
         # folder it lists then (cases to parametrize by) gives new cases for
         # new files, which run as new tests, and changes no existing one.
         for key, seen in collected.items():
             if not key or nodeid.startswith(f"{key}::") or nodeid.startswith(f"{key.rstrip('/')}/"):
-                reads |= seen[0]
-        if reads:
-            entry["reads"] = sorted(reads)
-        if lists:
-            entry["lists"] = sorted(lists)
+                touches.merge(found, {k: v for k, v in seen.items() if k != touches.LIST})
+        if found:
+            entry["touched"] = {kind: sorted(paths) for kind, paths in sorted(found.items())}
 
 
 def _use_sysmon() -> bool:
@@ -939,18 +829,16 @@ def pytest_collectreport(report: pytest.CollectReport) -> None:
 def pytest_make_collect_report(collector: pytest.Collector) -> object:
     # A file read while a test file, a package or a folder is collected (data
     # loaded at import, a conftest.py reading its settings) counts for all its tests.
-    global _touch_context
     if not isinstance(collector, pytest.File | pytest.Session) and type(collector).__name__ not in (
         "Package",
         "Dir",
     ):
         return (yield)
-    outer = _touch_context
-    _touch_context = f"{COLLECT_CONTEXT}{project_nodeid(collector.nodeid)}"
+    outer = touches.enter(f"{COLLECT_CONTEXT}{project_nodeid(collector.nodeid)}")
     try:
         return (yield)
     finally:
-        _touch_context = outer
+        touches.enter(outer)
 
 
 @pytest.hookimpl(wrapper=True)
@@ -958,12 +846,12 @@ def pytest_runtest_protocol(item: pytest.Item, nextitem: pytest.Item | None) -> 
     global _current
     nodeid = project_nodeid(item.nodeid)
     result = _results.setdefault(nodeid, {"outcome": "passed", "duration": 0.0})
-    result["fixtures"] = _wider_fixtures(item)
     _current = nodeid
     _switch(nodeid)
     try:
         return (yield)
     finally:
+        result["fixtures"] = _with_requested(nodeid, _wider_fixtures(item))
         _current = ""
         _switch("")
 
@@ -972,11 +860,59 @@ def pytest_runtest_protocol(item: pytest.Item, nextitem: pytest.Item | None) -> 
 def pytest_fixture_setup(fixturedef: pytest.FixtureDef[object], request: object) -> object:
     if _coverage is None or fixturedef.scope == "function":
         return (yield)
+    outer = touches.context  # another wider fixture's, when that one asked for this
     _switch(f"{FIXTURE_CONTEXT}{fixturedef.argname}")
     try:
         return (yield)
     finally:
-        _switch(_current)
+        _switch(outer)
+
+
+# The wider fixtures asked for while a test, or another wider fixture, ran:
+# request.getfixturevalue("name") shows in no signature.
+_asked_for: dict[str, set[str]] = {}
+_requests_noted: list[bool] = []
+
+
+def _note_requested_fixtures() -> None:
+    """Note each wider fixture a test or fixture gets, set up now or found ready.
+
+    And measure its teardown, which happens in the last test that needs it, for
+    every test that uses it, as its setup is.
+    """
+    original = pytest.FixtureDef.execute
+    original_finish = pytest.FixtureDef.finish
+
+    @functools.wraps(original)
+    def execute(self: Any, request: Any) -> Any:
+        if _current and self.scope != "function":
+            _asked_for.setdefault(touches.context, set()).add(self.argname)
+        return original(self, request)
+
+    @functools.wraps(original_finish)
+    def finish(self: Any, request: Any) -> Any:
+        if _coverage is None or self.scope == "function" or not getattr(self, "_finalizers", True):
+            return original_finish(self, request)
+        outer = touches.context
+        _switch(f"{FIXTURE_CONTEXT}{self.argname}")
+        try:
+            return original_finish(self, request)
+        finally:
+            _switch(outer)
+
+    pytest.FixtureDef.execute = execute  # type: ignore[method-assign]
+    pytest.FixtureDef.finish = finish  # type: ignore[method-assign]
+
+
+def _with_requested(nodeid: str, fixtures: Iterable[str]) -> list[str]:
+    """``fixtures`` of a test, with those it asked for and those they asked for in turn."""
+    found: set[str] = set()
+    pending = {*fixtures, *_asked_for.get(nodeid, ())}
+    while pending:
+        name = pending.pop()
+        found.add(name)
+        pending |= _asked_for.get(f"{FIXTURE_CONTEXT}{name}", set()) - found
+    return sorted(found)
 
 
 def _wider_fixtures(item: pytest.Item) -> list[str]:
@@ -1048,6 +984,9 @@ def finish() -> None:
     _coverage.save()
     data_file = os.environ.get(ENV_DATA_FILE)
     if data_file and _imports.names:
+        for path in _imports.names:
+            if seen := touches.of(IMPORT_CONTEXT + path):
+                touches.merge(_imports.touched[path], seen)
         _imports.write(Path(data_file).parent)
     missed = unmeasured(_installed, _project_root())
     if data_file and missed:

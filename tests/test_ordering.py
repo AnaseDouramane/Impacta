@@ -1,7 +1,7 @@
 from helpers import GitRepo, edit_line, sample_repo_with_map
 from impacta.config import load_config
 from impacta.engine import select
-from impacta.ordering import FAILED, PASSED, UNKNOWN, order_tests, summarize
+from impacta.ordering import FAILED, PASSED, UNKNOWN, LastRun, order_tests
 from impacta.results import TestResult
 from impacta.select import SelectedTest
 
@@ -18,10 +18,11 @@ def _tests(*nodeids: str) -> list[SelectedTest]:
 
 
 def test_summarize_single_tests_and_files() -> None:
-    assert summarize("tests/test_a.py::test_fast", RESULTS) == (PASSED, 0.1)
-    assert summarize("tests/test_a.py", RESULTS) == (PASSED, 2.1)
-    assert summarize("tests/test_b.py", RESULTS) == (FAILED, 5.0)
-    assert summarize("tests/test_new.py", RESULTS) == (UNKNOWN, 0.0)
+    last = LastRun(RESULTS)
+    assert last.summarize("tests/test_a.py::test_fast") == (PASSED, 0.1)
+    assert last.summarize("tests/test_a.py") == (PASSED, 2.1)
+    assert last.summarize("tests/test_b.py") == (FAILED, 5.0)
+    assert last.summarize("tests/test_new.py") == (UNKNOWN, 0.0)
 
 
 def test_failures_first_then_new_then_fastest() -> None:

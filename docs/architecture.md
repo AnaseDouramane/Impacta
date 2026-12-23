@@ -100,6 +100,34 @@ What a library module runs inside its own package on import is not handed out th
 way, since every test would get it: a change there is followed by name, as below,
 through the functions that call it on import too.
 
+## Files
+
+While a test runs, the files Python opens, the folders it lists and the paths it looks
+for are recorded next to its coverage, in the processes it starts too. What a module
+reads while it is imported counts for the tests that use the module. A change to a file
+selects the tests that read it; a file that appears selects those that looked for it or
+listed its folder. Files git ignores are followed from the first run that reads them.
+
+## Values kept between tests
+
+The first test to call a cached function runs the code behind it; the next ones get the
+value, and coverage shows none of that code for them. Impacta reads the source for
+functions that keep what they make (`lru_cache`, `cached_property`, a global or an
+attribute filled on first use, a singleton's `__new__`). When a changed line may have
+gone into a kept value, the tests that asked for that value are selected as well.
+
+To tell which code goes into it, the calls are followed from the function that keeps
+the value, as far as the source is certain (imported names, methods of `self`, objects
+seen made from a class) and only through lines that ran in the tests that made the
+value. A call the source cannot settle is not followed: guessing every method of that
+name would select almost every test of a large project.
+
+## Registrations
+
+`@register("pdf")` or a new subclass changes a table that lives in another module.
+Impacta looks at the code behind the decorators, base classes and metaclasses of the
+definitions that changed, finds the names it modifies, and follows those names too.
+
 ## Import-time changes, by name
 
 Code at module level runs once, at import, outside any test, so the coverage map
@@ -205,7 +233,10 @@ added by implementing the required methods and registering it with
 | `installed.py` | Python: find installed copies of the project and compare them with its source |
 | `imports.py`, `graph.py`, `discovery.py`, `cache.py` | Python: the import graph |
 | `importing.py` | Python: give each test the lines run by importing the modules it uses |
-| `bindings.py`, `import_time.py`, `test_changes.py` | Python: following names |
+| `bindings.py`, `import_time.py`, `test_changes.py`, `registering.py` | Python: following names |
+| `kept_values.py`, `keeping.py`, `calling.py` | Python: values one test makes and others are given |
+| `touches.py` | Python: files a test reads, lists or looks for |
+| `sensitive.py` | Files and lines likely to hold secrets |
 | `store.py`, `status.py`, `results.py` | The SQLite map, its freshness, run results |
 | `git.py` | Changed files and line ranges |
 | `coverage_select.py`, `selectors.py`, `engine.py` | Selection |

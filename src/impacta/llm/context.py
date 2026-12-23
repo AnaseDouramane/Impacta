@@ -2,16 +2,19 @@
 
 from __future__ import annotations
 
+import contextlib
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path, PurePosixPath
 
 from impacta.baseline import unified_diff
 from impacta.config import Config
-from impacta.git import GitError, check_ref, run_git
+from impacta.git import GitError, check_ref, ignored, run_git
 from impacta.languages import language_for
+from impacta.sensitive import is_sensitive, without_secrets
 
 MAX_DIFF_LINES = 60
+MAX_LINE_CHARS = 300
 MAX_TESTS_PER_FILE = 15
 MAX_HINTS = 10
 
@@ -41,7 +44,16 @@ def list_test_functions(root: Path, config: Config) -> dict[str, list[str]]:
 
 def change_excerpt(root: Path, path: str, base: str | None, before: str | None = None) -> str:
     """The diff of ``path`` since ``base``, or since ``before`` (its earlier text) when
-    ``base`` is None; the file's beginning when neither knows it."""
+    ``base`` is None; the file's beginning when neither knows it.
+
+    A model provider reads it: nothing of a file that holds secrets by its name or
+    that git ignores, and no value that looks like one in any other.
+    """
+    if is_sensitive(path):
+        return "(contents withheld: the file's name says it holds secrets)"
+    with contextlib.suppress(GitError):  # no repository: nothing is ignored
+        if ignored(root, [path]):
+            return "(contents withheld: git ignores the file)"
     if base is None:
         diff = unified_diff(path, before, _read(root / path)) if before is not None else ""
     else:
@@ -56,9 +68,11 @@ def change_excerpt(root: Path, path: str, base: str | None, before: str | None =
             return "(binary or unreadable file)"
         diff = "\n".join(f"+{line}" for line in lines)
     lines = diff.splitlines()
+    shown = [line[:MAX_LINE_CHARS] for line in lines[:MAX_DIFF_LINES]]
+    text = without_secrets("\n".join(shown))
     if len(lines) > MAX_DIFF_LINES:
-        lines = [*lines[:MAX_DIFF_LINES], f"... ({len(lines) - MAX_DIFF_LINES} more lines)"]
-    return "\n".join(lines)
+        text += f"\n... ({len(lines) - MAX_DIFF_LINES} more lines)"
+    return text
 
 
 def _read(path: Path) -> str | None:

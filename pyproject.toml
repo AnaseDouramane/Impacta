@@ -113,6 +113,7 @@ select = [
 "src/impacta/{baseline,discovery,references}.py" = ["PTH"]
 # The audit hook that notes file reads runs on every file a test opens.
 "src/impacta/coverage_plugin.py" = ["PTH"]
+"src/impacta/touches.py" = ["PTH"]
 
 [tool.ruff.format]
 docstring-code-format = true

@@ -19,9 +19,11 @@ from pathlib import Path
 from typing import Any
 
 from impacta.bindings import reads
+from impacta.calling import Part, Summary, summary
+from impacta.keeping import Keeper, keepers
 from impacta.parsing import parse
 
-OUTLINE_VERSION = 3
+OUTLINE_VERSION = 13
 
 Reads = tuple[frozenset[str], dict[str, frozenset[str | None]]]
 # (module or None for `import x`, level, ((name, alias), ...)); alias "" when none.
@@ -46,6 +48,8 @@ class Outline:
     # Every parameter name and every string in a decorator, anywhere in the file:
     # a test can only ask for a fixture through one of them.
     requests: frozenset[str]
+    keepers: tuple[Keeper, ...] = ()  # its functions that keep the value they make
+    summary: Summary = field(default_factory=Summary)
     worked_out: dict[object, Any] = field(default_factory=dict, compare=False, repr=False)
 
 
@@ -82,7 +86,14 @@ def outline_of(tree: ast.Module) -> Outline:
                 autouse = _fixture(node)
                 if autouse is not None:
                     fixtures.append(FixtureOutline(node.name, autouse, parameters, reads(node)))
-    return Outline(imports, reads(tree), fixtures, frozenset(requests))
+    return Outline(
+        imports,
+        reads(tree),
+        fixtures,
+        frozenset(requests),
+        tuple(keepers(tree)),
+        summary(tree),
+    )
 
 
 def _fixture(function: ast.FunctionDef | ast.AsyncFunctionDef) -> bool | None:
@@ -202,6 +213,17 @@ def _encode(outline: Outline) -> dict[str, Any]:
             for f in outline.fixtures
         ],
         "q": sorted(outline.requests),
+        "b": outline.summary.bases,
+        "m": {name: sorted(kinds) for name, kinds in outline.summary.made.items()},
+        "p": [[p.owner, p.name, p.first, p.last] for p in outline.summary.parts],
+        "k": [
+            [
+                *(keeper.kind, keeper.owner, keeper.name, keeper.first, keeper.last),
+                *(hex(keeper.stores), hex(keeper.decides), sorted(keeper.state)),
+                *(keeper.many, keeper.in_object),
+            ]
+            for keeper in outline.keepers
+        ],
     }
 
 
@@ -217,4 +239,18 @@ def _decode(raw: dict[str, Any]) -> Outline:
             for name, autouse, parameters, r in raw["f"]
         ],
         requests=frozenset(raw["q"]),
+        summary=Summary(
+            parts=tuple(Part(owner, name, *lines) for owner, name, *lines in raw["p"]),
+            bases={name: tuple(bases) for name, bases in raw["b"].items()},
+            made={name: frozenset(kinds) for name, kinds in raw["m"].items()},
+        ),
+        keepers=tuple(
+            Keeper(
+                *(kind, owner, name, int(first), int(last), int(stores, 16), int(decides, 16)),
+                state=frozenset(state),
+                many=bool(many),
+                in_object=bool(in_object),
+            )
+            for kind, owner, name, first, last, stores, decides, state, many, in_object in raw["k"]
+        ),
     )

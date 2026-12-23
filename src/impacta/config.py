@@ -9,10 +9,12 @@ from __future__ import annotations
 import os
 import tomllib
 from dataclasses import dataclass, field, fields
+from fnmatch import fnmatch
 from pathlib import Path
 from typing import Any
 
 from impacta import languages
+from impacta.errors import UserError
 
 PYPROJECT = "pyproject.toml"
 IMPACTA_TOML = "impacta.toml"
@@ -20,7 +22,7 @@ IMPACTA_TOML = "impacta.toml"
 _ROOT_MARKERS = (IMPACTA_TOML, PYPROJECT)
 
 
-class ConfigError(ValueError):
+class ConfigError(UserError, ValueError):
     """Raised when the ``[tool.impacta]`` table is invalid."""
 
 
@@ -133,7 +135,8 @@ def load_config(start: Path | None = None) -> Config:
             raise ConfigError(f"{pyproject}: [tool.impacta] must be a table")
         values = _parse_table(table, pyproject)
     language = languages.get_language(values.get("language", "python"))
-    if "source_paths" not in values:
+    detected = {"source_paths"} - values.keys()
+    if detected:
         defaults = _existing_or_root(root, language.default_source_paths)
         if values.get("language", "python") == "python":
             # Packages of the same monorepo (a uv workspace, a sibling installed
@@ -145,12 +148,27 @@ def load_config(start: Path | None = None) -> Config:
         if testpaths:
             values["test_paths"] = testpaths
     values.setdefault("test_paths", _existing_or_root(root, language.default_test_paths))
+    if (
+        "source_paths" in detected
+        and values.get("language", "python") == "python"
+        and "." not in values["source_paths"]
+        and _has_code_elsewhere(root, (*values["source_paths"], *values["test_paths"]))
+    ):
+        # src/ holds the package, and tools/ or scripts/ code the tests may use too.
+        # Last: names inside src/ are counted from there.
+        values["source_paths"] = (*values["source_paths"], ".")
     if values.get("language", "python") == "python":
         values.setdefault("skip_dirs", pytest_norecursedirs(root))
         values.setdefault("test_files", pytest_python_files(root))
     if "environment" not in values and os.environ.get(ENV_ENVIRONMENT):
         values["environment"] = os.environ[ENV_ENVIRONMENT]
-    return Config(root=root, **values)
+    config = Config(root=root, **values)
+    if config.store_path.exists() and not config.store_path.is_dir():
+        raise ConfigError(
+            f"{config.store_path} is a file, and Impacta keeps its map in a folder of that name: "
+            "move it, or choose another folder with store-dir"
+        )
+    return config
 
 
 ENV_ENVIRONMENT = "IMPACTA_ENV"
@@ -210,6 +228,42 @@ def _existing_or_root(root: Path, defaults: tuple[str, ...]) -> tuple[str, ...]:
     """The default paths that exist; the project root when none does (a flat layout)."""
     existing = tuple(path for path in defaults if (root / path).exists())
     return existing or (".",)
+
+
+# Python files at the top of a project that its tests do not import.
+_PROJECT_SCRIPTS = {"setup.py", "conftest.py", "noxfile.py", "fabfile.py", "dodo.py"}
+_MAX_LOOKED_AT = 5000
+
+
+def _has_code_elsewhere(root: Path, known: tuple[str, ...]) -> bool:
+    """Whether the project keeps Python code outside the folders in ``known``."""
+    from impacta.discovery import SKIPPED_DIRS
+
+    apart = {(root / path).resolve() for path in known}
+    pending = [root]
+    looked_at = 0
+    while pending:
+        folder = pending.pop(0)
+        try:
+            entries = sorted(os.scandir(folder), key=lambda entry: entry.name)
+        except OSError:
+            continue
+        looked_at += len(entries)
+        for entry in entries:
+            if entry.name.startswith(".") or entry.name in SKIPPED_DIRS:
+                continue
+            if entry.is_dir(follow_symlinks=False):
+                path = Path(entry.path)
+                if path.resolve() not in apart and not (path / "pyvenv.cfg").is_file():
+                    pending.append(path)
+            elif entry.name.endswith(".py") and not (
+                (folder == root and entry.name in _PROJECT_SCRIPTS)
+                or any(fnmatch(entry.name, pattern) for pattern in PYTEST_PYTHON_FILES)
+            ):
+                return True
+        if looked_at > _MAX_LOOKED_AT:
+            return True  # too much to look at: measure it all
+    return False
 
 
 def pytest_testpaths(root: Path) -> tuple[str, ...]:

@@ -11,7 +11,7 @@ from fnmatch import fnmatch
 from pathlib import Path, PurePosixPath
 from typing import Any
 
-_SKIPPED_DIRS = {"__pycache__", "node_modules", "site-packages", "build", "dist", "venv"}
+SKIPPED_DIRS = {"__pycache__", "node_modules", "site-packages", "build", "dist", "venv"}
 
 
 @dataclass(frozen=True)
@@ -93,6 +93,7 @@ def discover_modules(root: Path, source_paths: Iterable[str]) -> dict[str, Modul
 
 def _discover_modules(root: Path, source_paths: tuple[str, ...]) -> dict[str, Module]:
     modules: dict[str, Module] = {}
+    placed: set[str] = set()  # src/shop/a.py is shop.a, not src.shop.a too
     for source, import_root in zip(
         source_paths, _import_root_each(root, source_paths), strict=True
     ):
@@ -105,9 +106,10 @@ def _discover_modules(root: Path, source_paths: tuple[str, ...]) -> dict[str, Mo
         for relative in _python_files_below(os.path.join(root, source)):
             inside = relative if below == "." else f"{below}/{relative}"
             name = module_name(PurePosixPath(inside))
-            if name is None or name in modules:
-                continue
             path = relative if source_root.as_posix() == "." else f"{source_root}/{relative}"
+            if name is None or name in modules or path in placed:
+                continue
+            placed.add(path)
             modules[name] = Module(
                 name=name,
                 path=PurePosixPath(path),
@@ -223,7 +225,7 @@ def _python_files_below(directory: str) -> list[str]:
             except OSError:
                 is_dir = False
             if is_dir:
-                if name.startswith(".") or name in _SKIPPED_DIRS or name.endswith(".egg-info"):
+                if name.startswith(".") or name in SKIPPED_DIRS or name.endswith(".egg-info"):
                     continue
                 if os.path.isfile(os.path.join(entry.path, "pyvenv.cfg")):
                     continue  # a virtual environment inside the project

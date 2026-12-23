@@ -13,12 +13,14 @@ import time
 import warnings
 from collections import defaultdict
 from collections.abc import Callable, Mapping, Sequence
+from dataclasses import replace
 from pathlib import Path
 
 import coverage
 from coverage.exceptions import CoverageWarning
 from coverage.numbits import numbits_union, nums_to_numbits
 
+from impacta import touches
 from impacta.config import Config
 from impacta.coverage_plugin import (
     ENV_CHILDREN,
@@ -36,7 +38,7 @@ from impacta.imports import ImportStatement, parse_file
 from impacta.installed import REPORT, SourceFinder, read_reports
 from impacta.log import event, get_logger
 from impacta.results import Collection, CoverageRun, CoverageRunError, TestResult
-from impacta.store import CoverageSnapshot
+from impacta.store import CoverageSnapshot, StoreError
 
 logger = get_logger("coverage")
 
@@ -64,23 +66,36 @@ def read_results(path: Path) -> dict[str, TestResult]:
             earlier = results.get(nodeid)
             fixtures = {str(name) for name in item.get("fixtures", ())}
             forked = {str(file) for file in item.get("forked", ())}
-            reads = {str(file) for file in item.get("reads", ())}
-            lists = {str(folder) for folder in item.get("lists", ())}
+            touched: touches.Touched = {}
+            touches.merge(touched, item.get("touched", {}))
             if earlier is not None:
                 fixtures |= set(earlier.fixtures)
                 forked |= set(earlier.forked)
-                reads |= set(earlier.reads)
-                lists |= set(earlier.lists)
+                touches.merge(touched, earlier.touched)
             results[nodeid] = TestResult(
                 outcome=str(item["outcome"]),
                 duration=float(item["duration"]),
                 message=str(item.get("message", "")) or (earlier.message if earlier else ""),
                 fixtures=tuple(sorted(fixtures)),
                 forked=tuple(sorted(forked)),
-                reads=tuple(sorted(reads)),
-                lists=tuple(sorted(lists)),
+                touched={kind: tuple(sorted(paths)) for kind, paths in touched.items()},
             )
+    children = touches.read_reports(path.parent)
+    if children:  # what the processes the tests started, or forked, noted themselves
+        for nodeid, result in results.items():
+            more = [children.get(name) for name in _contexts(nodeid, result)]
+            if any(more):
+                whole: touches.Touched = {}
+                for seen in (result.touched, *more):
+                    touches.merge(whole, seen or {})
+                results[nodeid] = replace(
+                    result, touched={kind: tuple(sorted(paths)) for kind, paths in whole.items()}
+                )
     return results
+
+
+def _contexts(nodeid: str, result: TestResult) -> list[str]:
+    return [nodeid, *(FIXTURE_CONTEXT + name for name in result.fixtures)]
 
 
 def read_collection(path: Path) -> Collection | None:
@@ -218,7 +233,10 @@ def session_dir(base: Path) -> Path:
     Folders of runs that ended are removed; this run's folder stays until the
     next run, so its files can still be read once the tests are done.
     """
-    base.mkdir(parents=True, exist_ok=True)
+    try:
+        base.mkdir(parents=True, exist_ok=True)
+    except OSError as exc:
+        raise StoreError(f"cannot write to {base.parent}: {exc.strerror}") from exc
     clear_work_dir(base)  # files of the shared folder older versions used
     mine = f"{os.getpid()}-{threading.get_ident()}"
     for entry in base.iterdir():
@@ -255,6 +273,7 @@ def clear_work_dir(work_dir: Path) -> None:
         *work_dir.glob(f"{REPORT}.*"),
         *work_dir.glob(f"{IMPORT_REPORT}.*"),
         *work_dir.glob("fork-exec-*"),
+        *work_dir.glob(f"{touches.REPORT}.*"),
     ]:
         leftover.unlink()
 
@@ -420,7 +439,8 @@ def read_coverage_data(
         return every_line[relative] or bits
 
     relative_paths: dict[int, tuple[str, str | None]] = {}
-    connection = sqlite3.connect(f"file:{data_file}?mode=ro", uri=True)
+    # As a URI, with the characters that mean something in one (%, #, ?) quoted.
+    connection = sqlite3.connect(f"{data_file.resolve().as_uri()}?mode=ro", uri=True)
     try:
         for file_id, measured in connection.execute("SELECT id, path FROM file"):
             relative_paths[int(file_id)] = (str(measured), in_project(str(measured)))
@@ -452,9 +472,13 @@ def read_coverage_data(
     finally:
         connection.close()
     layout = layout or Layout()
+    report = ImportReport.read(data_file.parent)
+    for path in report.names:
+        # An empty __init__.py runs no line, but the tests did import it.
+        import_time.setdefault(path, b"")
     imported = ImportedCode(
         root,
-        ImportReport.read(data_file.parent),
+        report,
         importing,
         layout,
         packages=[s for s in layout.sources if (root / s / "__init__.py").is_file()],
@@ -500,6 +524,7 @@ def read_coverage_data(
         import_time=dict(import_time),
         installed=used,
         unmeasured=missed,
+        import_touched={module: report.touched.get(module, {}) for module in report.names},
     )
 
 

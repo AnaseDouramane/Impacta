@@ -199,7 +199,7 @@ def _run_shard(
     if not selection.tests:
         return CIResult(mode, base, selection, None, notes)
     try:
-        report = run_selection(config, selection, pytest_args=pytest_args)
+        report = run_selection(config, selection, pytest_args=pytest_args, exactly=True)
     except CoverageRunError as exc:
         return CIResult(mode, base, selection, RunReport(2, mode == "full"), [*notes, str(exc)])
     result = CIResult(mode, base, selection, report, notes)

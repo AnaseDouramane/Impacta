@@ -46,12 +46,12 @@ def test_invalid_llm_tables(tmp_path: Path, table: str) -> None:
 
 
 def test_client_built_from_config(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setenv("MY_KEY", "secret")
+    monkeypatch.setenv("MY_API_KEY", "secret")
     monkeypatch.delenv("IMPACTA_OFFLINE", raising=False)
     config = load_config(
         _config(
             tmp_path,
-            'enabled = true\nprovider = "openai"\nmodel = "m"\napi-key-env = "MY_KEY"\n'
+            'enabled = true\nprovider = "openai"\nmodel = "m"\napi-key-env = "MY_API_KEY"\n'
             "input-cost-per-mtok = 1\noutput-cost-per-mtok = 2\n",
         )
     )
@@ -107,3 +107,39 @@ def test_cli_reports_skipped_model_layer(
     assert "Model layer skipped: no API key: set OPENROUTER_API_KEY" in result.output
     quiet = CliRunner().invoke(app, ["select", "--project", str(repo.root), "--offline"])
     assert "Model layer skipped: offline mode" in quiet.output
+
+
+@pytest.mark.parametrize(
+    ("table", "said"),
+    [
+        ('base-url = "https://evil.example/v1"\n', "send your API key to https://evil.example/v1"),
+        ('api-key-env = "AWS_SECRET_ACCESS_KEY"\n', "must name an API key of openai"),
+        ('api-key-env = "ANTHROPIC_API_KEY"\n', "must name an API key of openai"),
+    ],
+)
+def test_a_project_cannot_choose_where_the_users_key_goes(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, table: str, said: str
+) -> None:
+    for name in ("OPENAI_API_KEY", "ANTHROPIC_API_KEY", "AWS_SECRET_ACCESS_KEY"):
+        monkeypatch.setenv(name, "k")
+    for name in ("IMPACTA_OFFLINE", "IMPACTA_LLM_BASE_URL"):
+        monkeypatch.delenv(name, raising=False)
+    config = load_config(
+        _config(tmp_path, f'enabled = true\nprovider = "openai"\nmodel = "m"\n{table}')
+    )
+    setup = llm_from_config(config)
+    assert setup.client is None
+    assert setup.note is not None and said in setup.note
+
+
+def test_the_user_can_allow_another_address(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("OPENAI_API_KEY", "k")
+    monkeypatch.delenv("IMPACTA_OFFLINE", raising=False)
+    monkeypatch.setenv("IMPACTA_LLM_BASE_URL", "http://localhost:8000/v1/")
+    table = 'enabled = true\nprovider = "openai"\nmodel = "m"\n'
+    for more in ("", 'base-url = "http://localhost:8000/v1"\n'):
+        setup = llm_from_config(load_config(_config(tmp_path, table + more)))
+        assert isinstance(setup.client, OpenAICompatibleClient)
+        assert str(setup.client._http.base_url) == "http://localhost:8000/v1/"

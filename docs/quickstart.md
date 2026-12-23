@@ -56,7 +56,8 @@ changed `conftest.py` selects every test below it.
 
 ## 4. Configure, if you need to
 
-Impacta looks for your code in `src/` and your tests in `tests/`, or in the project
+Impacta looks for your code in `src/`, and in the rest of the project when there is
+code outside it (`tools/`, `scripts/`), and for your tests in `tests/`; in the project
 root when they do not exist. Otherwise, in `pyproject.toml`:
 
 ```toml
@@ -70,6 +71,8 @@ More ways to run:
 ```bash
 impacta run --base main     # only the changes since a branch point
 impacta run --budget 60     # only the riskiest tests that fit in 60 seconds
+pytest --impacta --impacta-budget 60          # the same, from pytest
+impacta select --python .venv/bin/python      # when the tests run in another environment
 pytest --impacta-all        # every test, and a map rebuilt from scratch
 impacta stats               # what selection has saved so far
 ```

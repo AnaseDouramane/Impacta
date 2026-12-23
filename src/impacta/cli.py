@@ -9,30 +9,45 @@ import time
 from collections.abc import Mapping, Sequence
 from dataclasses import asdict
 from pathlib import Path, PurePosixPath
-from typing import Annotated
+from typing import Annotated, Any
 
 import typer
 from rich.console import Console
 from rich.markup import escape
+from typer.core import TyperGroup
 
 from impacta import __version__
 from impacta.baseline import stat_all
 from impacta.config import Config, ConfigError, load_config
 from impacta.engine import EngineSelection
 from impacta.engine import select as select_affected
+from impacta.errors import UserError
 from impacta.git import ChangedFile, GitError
 from impacta.graph import DependencyGraph
 from impacta.languages import language_for
 from impacta.log import configure_logging
 from impacta.recording import finish_run, start_build
 from impacta.results import CoverageRunError
-from impacta.runs import run_selection
+from impacta.runs import run_selection, settle
 from impacta.select import select_tests
 from impacta.status import map_status
 from impacta.store import CoverageMap
 
+
+class _Commands(TyperGroup):
+    """Impacta's commands, which show a problem the user can fix as a plain message."""
+
+    def invoke(self, ctx: Any) -> Any:
+        try:
+            return super().invoke(ctx)
+        except UserError as exc:
+            typer.echo(f"Error: {exc}", err=True)
+            raise typer.Exit(2) from exc  # 1 says that tests failed
+
+
 app = typer.Typer(
     name="impacta",
+    cls=_Commands,
     help="Run only the tests your change affects.",
     no_args_is_help=True,
     add_completion=False,
@@ -46,6 +61,16 @@ app.add_typer(ci_app, name="ci")
 
 ProjectOption = Annotated[
     Path, typer.Option("--project", "-p", help="Project directory.", show_default=False)
+]
+
+PythonOption = Annotated[
+    str | None,
+    typer.Option(
+        "--python",
+        "--runner",
+        help="The Python interpreter that runs the tests.",
+        show_default=False,
+    ),
 ]
 
 
@@ -164,15 +189,7 @@ def _print_report(report: Mapping[str, Sequence[str]]) -> None:
 def map_build(
     ctx: typer.Context,
     project: ProjectOption = Path(),
-    python: Annotated[
-        str | None,
-        typer.Option(
-            "--python",
-            "--runner",
-            help="The Python interpreter that runs the tests.",
-            show_default=False,
-        ),
-    ] = None,
+    python: PythonOption = None,
 ) -> None:
     """Run the whole test suite and record which lines each test executes.
 
@@ -316,6 +333,7 @@ def select(
     budget: BudgetOption = None,
     llm: LLMOption = None,
     offline: OfflineOption = False,
+    python: PythonOption = None,
     as_json: Annotated[bool, typer.Option("--json", help="Print machine-readable JSON.")] = False,
     paths_only: Annotated[
         bool, typer.Option("--paths-only", help="Print only node ids, one per line.")
@@ -323,11 +341,13 @@ def select(
 ) -> None:
     """List the tests affected by changes since --base, and why."""
     config = _load(project)
-    selection = _select_or_exit(config, base, budget, llm, offline)
+    selection = _select_or_exit(config, base, budget, llm, offline, runner=python)
     if as_json:
         typer.echo(json.dumps(selection.to_dict(), indent=2))
         return
     if paths_only:
+        if selection.warning:
+            typer.echo(f"Warning: {selection.warning}", err=True)
         for nodeid in [] if selection.needs_full_suite else selection.nodeids:
             typer.echo(nodeid)
         return
@@ -387,15 +407,7 @@ def run(
     budget: BudgetOption = None,
     llm: LLMOption = None,
     offline: OfflineOption = False,
-    python: Annotated[
-        str | None,
-        typer.Option(
-            "--python",
-            "--runner",
-            help="The Python interpreter that runs the tests.",
-            show_default=False,
-        ),
-    ] = None,
+    python: PythonOption = None,
 ) -> None:
     """Run the affected tests and keep the coverage map up to date.
 
@@ -404,7 +416,7 @@ def run(
     config = _load(project)
     console = Console(highlight=False, soft_wrap=True)
     selection = _select_or_exit(config, base, budget, llm, offline, runner=python or sys.executable)
-    if not selection.needs_full_suite and not selection.tests:
+    if not settle(selection):
         console.print(f"No tests affected by changes since {selection.since}.")
         if selection.warning:
             console.print(f"[yellow]But {escape(selection.warning)}[/yellow]")
@@ -458,29 +470,42 @@ def watch(
         subprocess.run(command, cwd=config.root, check=False)
         console.print("[dim]impacta: watching for changes (Ctrl+C to stop)[/dim]")
 
-    seen = stat_all(config.root, skip=skip, outside=config.outside_paths)
+    def look() -> dict[str, tuple[int, int]]:
+        return stat_all(config.root, skip=skip, outside=config.outside_paths, extra=extra)
+
+    extra = _followed_files(config)
+    seen = look()
     run()
-    after = stat_all(config.root, skip=skip, outside=config.outside_paths)
+    after = look()
     try:
         while True:
             if not _edited_during_run(seen, after):
-                seen = after
+                extra = _followed_files(config)  # the run may have found more of them
+                seen = look() | after
                 time.sleep(interval)
-            now = stat_all(config.root, skip=skip, outside=config.outside_paths)
+            now = look()
             if now == seen:
                 continue
             # Let a burst of saves (an editor, a formatter, a git checkout) settle.
             while True:
                 time.sleep(min(interval, 0.2))
-                settled = stat_all(config.root, skip=skip, outside=config.outside_paths)
+                settled = look()
                 if settled == now:
                     break
                 now = settled
             seen = now
             run()
-            after = stat_all(config.root, skip=skip, outside=config.outside_paths)
+            after = look()
     except KeyboardInterrupt:
         console.print()
+
+
+def _followed_files(config: Config) -> list[str]:
+    """The files git ignores that the map says the tests depend on."""
+    if not config.map_path.is_file():
+        return []
+    with CoverageMap.open(config) as store:
+        return store.extra_files()
 
 
 def _edited_during_run(
