@@ -5,9 +5,6 @@ from __future__ import annotations
 import logging
 from typing import IO
 
-from rich.console import Console
-from rich.logging import RichHandler
-
 ROOT_LOGGER = "impacta"
 _HANDLER_NAME = "impacta-rich"
 
@@ -27,6 +24,11 @@ def configure_logging(
     verbosity: int = 0, *, quiet: bool = False, stream: IO[str] | None = None
 ) -> logging.Logger:
     """Configure the ``impacta`` logger. Safe to call more than once."""
+    # Not at the top: the coverage plugin imports this module before it starts
+    # measuring, and what rich ran by then would be missing from rich's own map.
+    from rich.console import Console
+    from rich.logging import RichHandler
+
     level = level_for(verbosity, quiet=quiet)
     logger = logging.getLogger(ROOT_LOGGER)
     logger.setLevel(level)

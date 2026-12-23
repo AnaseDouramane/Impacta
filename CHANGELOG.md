@@ -128,6 +128,8 @@ version can change behaviour or configuration.
 
 ### Fixed
 
+- A change to `conftest.py` no longer selects test files in folders pytest skips
+  (`norecursedirs`), which could stop the whole run.
 - A base that is not a ref but names a file or folder is an error. git took it for
   a path, and tests were selected from the wrong comparison.
 - `impacta ci run` reports a base git does not know as an error, not a traceback.

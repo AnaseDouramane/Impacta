@@ -215,6 +215,38 @@ def test_package_installed_under_another_name(shop: Shop) -> None:
     assert "cannot be measured" in recorded.detail
 
 
+def _egg_info(shop: Shop, *files: str) -> None:
+    """What setuptools leaves in the project when it is installed with -e."""
+    shop.write("shop.egg-info/PKG-INFO", "Metadata-Version: 2.1\nName: shop\nVersion: 1\n")
+    shop.write("shop.egg-info/SOURCES.txt", "\n".join(files))
+
+
+def test_project_installed_in_place_with_setuptools(shop: Shop) -> None:
+    """The egg-info in the project lists its own files, and does not say -e."""
+    shutil.rmtree(shop.site / "shop")
+    (shop.repo.root / "src/shop").rename(shop.repo.root / "shop")
+    (shop.repo.root / "src").rmdir()  # or it would be taken for the source folder
+    shop.write("pyproject.toml", '[project]\nname = "shop"\nversion = "1"\n')
+    _egg_info(shop, "shop/__init__.py", "shop/money.py", "shop/cli.py", "tests/test_shop.py")
+    recorded = shop.build()
+    assert recorded.action == "built", recorded.detail
+    shop.write("shop/money.py", MONEY.replace("x * 2", "x * 3"))
+    assert "test_price" in shop.ids()
+
+
+def test_egg_info_does_not_hide_an_installed_copy(shop: Shop) -> None:
+    shop.write("pyproject.toml", '[project]\nname = "shop"\nversion = "1"\n')
+    (shop.repo.root / "src/shop").rename(shop.repo.root / "src/lib")
+    _egg_info(shop, "src/lib/__init__.py", "src/lib/money.py")
+    info = shop.site / "shop-1.dist-info"
+    info.mkdir()
+    (info / "METADATA").write_text("Metadata-Version: 2.1\nName: shop\nVersion: 1\n")
+    (info / "RECORD").write_text("shop/__init__.py,,\nshop/money.py,,\nshop/cli.py,,\n")
+    recorded = shop.build()
+    assert recorded.action == "kept"
+    assert "cannot be measured" in recorded.detail
+
+
 def test_copy_no_test_runs_does_not_count(shop: Shop) -> None:
     """The sources come first on the path: an old copy next to them changes nothing."""
     shop.write("tests/test_shop.py", "from shop.money import price\n\n\n" + PRICE_TEST)

@@ -46,3 +46,22 @@ def test_the_generated_project_has_the_tests_asked_for(tmp_path: Path) -> None:
     )
     assert tests == 1200
     assert len(list((tmp_path / "src/big").glob("m*.py"))) == 12
+
+
+def test_the_summary_says_when_the_map_was_not_kept_up(tmp_path: Path) -> None:
+    def update(action: str) -> dict:
+        return {
+            "type": "update",
+            "impacta": {"select_seconds": 0, "run_seconds": 0, "missed": [], "action": action},
+            "testmon": {"ok": True, "seconds": 1.0, "missed": []},
+            "full": {"seconds": 1.0, "tests": 1},
+            "broke": [],
+            "fixed": [],
+        }
+
+    _write(tmp_path / "good.jsonl", [update("updated")])
+    _write(tmp_path / "proj.jsonl", [update("updated"), update("kept"), {"type": "skipped"}])
+    report = render(tmp_path)
+    assert "proj: Impacta did not update its map at 1 of 2 commits" in report
+    assert "proj: 1 commits left out" in report
+    assert "good:" not in report

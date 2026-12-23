@@ -78,6 +78,51 @@ def test_a_new_file_in_a_folder_pytest_skips_is_never_selected(git_repo: GitRepo
     assert "error" not in run
 
 
+def test_a_conftest_change_does_not_select_files_pytest_skips(git_repo: GitRepo) -> None:
+    git_repo.write(".gitignore", ".impacta/\n__pycache__/\n")
+    git_repo.write(
+        "pyproject.toml",
+        "[project]\nname = 'shop'\nversion = '0'\n\n"
+        "[tool.pytest.ini_options]\ntestpaths = ['tests']\npythonpath = ['.']\n"
+        "norecursedirs = ['tests/typing_cases']\n",
+    )
+    git_repo.write("tests/__init__.py", "")
+    git_repo.write("tests/base.py", "LIMIT = 1\n")
+    git_repo.write("tests/conftest.py", "from tests.base import LIMIT\n\nSHOWN = LIMIT\n")
+    git_repo.write("tests/test_shop.py", "def test_total():\n    assert True\n")
+    git_repo.write("tests/typing_cases/test_cases.py", "def test_typing():\n    reveal_type(1)\n")
+    git_repo.commit("shop")
+    root = git_repo.root
+    assert "1 passed" in _run(root, "pytest", "-q", "-p", "no:cacheprovider", "--impacta")
+    # Both ways a conftest.py widens the selection: through a helper, and itself.
+    for path, content in (
+        ("tests/base.py", "import os\n\nLIMIT = len(os.sep)\n"),
+        ("tests/conftest.py", "import os\n\nSHOWN = os.sep\nprint(SHOWN)\n"),
+    ):
+        (root / path).write_text(content)
+        found = _run(root, "impacta", "select")
+        assert "tests/test_shop.py" in found
+        assert "test_cases.py" not in found
+        assert "1 passed" in _run(root, "pytest", "-q", "-p", "no:cacheprovider", "--impacta")
+
+
+def test_a_file_its_conftest_no_longer_ignores_is_selected(git_repo: GitRepo) -> None:
+    git_repo.write(".gitignore", ".impacta/\n__pycache__/\n")
+    git_repo.write(
+        "pyproject.toml",
+        "[project]\nname = 'shop'\nversion = '0'\n\n"
+        "[tool.pytest.ini_options]\ntestpaths = ['tests']\n",
+    )
+    git_repo.write("tests/conftest.py", "collect_ignore = ['test_late.py']\n")
+    git_repo.write("tests/test_shop.py", "def test_total():\n    assert True\n")
+    git_repo.write("tests/test_late.py", "def test_late():\n    assert True\n")
+    git_repo.commit("shop")
+    root = git_repo.root
+    assert "1 passed" in _run(root, "pytest", "-q", "-p", "no:cacheprovider", "--impacta")
+    (root / "tests/conftest.py").write_text("collect_ignore = []\n")
+    assert "2 passed" in _run(root, "pytest", "-q", "-p", "no:cacheprovider", "--impacta")
+
+
 def test_folders_pytest_skips() -> None:
     from impacta.engine import runner_skips
 

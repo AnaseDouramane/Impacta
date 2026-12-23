@@ -174,19 +174,30 @@ def _own_modules(root: Path) -> list[str]:
     name = project_name(root)
     if not name:
         return []
-    try:
-        distribution = metadata.distribution(name)
-        direct = json.loads(distribution.read_text("direct_url.json") or "{}")
-        if direct.get("dir_info", {}).get("editable"):
-            return []
-        installed = {
-            _place(str(distribution.locate_file(file)))
-            for file in distribution.files or ()
-            if file.suffix == ".py"
-        }
-    except (metadata.PackageNotFoundError, OSError, ValueError, AttributeError):
-        return []
-    return [f for f in _loaded_files() if _place(f) in installed]
+    installed: set[str] = set()
+    # All the distributions of that name: "pip install -e ." with setuptools also
+    # leaves an egg-info in the project, which is found first and does not say
+    # that the project is installed in place.
+    for distribution in metadata.distributions(name=name):
+        try:
+            direct = json.loads(distribution.read_text("direct_url.json") or "{}")
+            if direct.get("dir_info", {}).get("editable"):
+                continue
+            installed.update(
+                _place(str(distribution.locate_file(file)))
+                for file in distribution.files or ()
+                if file.suffix == ".py"
+            )
+        except (OSError, ValueError, AttributeError):
+            continue
+    return [f for f in _loaded_files() if _place(f) in installed and not _in_source(f, root)]
+
+
+def _in_source(file: str, root: Path) -> bool:
+    """Whether a file is the project's own, not a copy in a virtualenv inside it."""
+    real = Path(file).resolve()
+    root = root.resolve()
+    return real.is_relative_to(root) and not _INSTALL_DIRS & set(real.relative_to(root).parts)
 
 
 def _place(file: str) -> str:

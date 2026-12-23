@@ -53,6 +53,8 @@ def repo_summary(path: Path) -> dict[str, Any]:
     return {
         "repo": path.stem,
         "commits": len(updates),
+        "skipped": sum(1 for r in records if r["type"] == "skipped"),
+        "not_updated": sum(1 for u in updates if u["impacta"].get("action") == "kept"),
         "outcome_changes": changed,
         "impacta_missed": sum(len(u["impacta"]["missed"]) for u in updates),
         "testmon_missed": sum(len(u["testmon"]["missed"] or []) for u in testmon_ok),
@@ -123,6 +125,14 @@ def render(results: Path) -> str:
             f"- Time over all commits: full suite {totals['full'] / 3600:.1f} h, "
             f"Impacta {totals['imt'] / 3600:.2f} h ({speedup:.1f}x faster, coverage included).",
         ]
+        for r in rows:
+            if r["not_updated"]:
+                lines.append(
+                    f"- **{r['repo']}: Impacta did not update its map at {r['not_updated']} "
+                    f"of {r['commits']} commits.** Its numbers do not describe normal use."
+                )
+            if r["skipped"]:
+                lines.append(f"- {r['repo']}: {r['skipped']} commits left out, not runnable.")
     stress = results / "stress.json"
     if stress.is_file():
         s = json.loads(stress.read_text(encoding="utf-8"))

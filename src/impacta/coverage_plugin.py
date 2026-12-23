@@ -243,7 +243,20 @@ def _measure(context: str) -> None:
     if _coverage is None:
         return
     _measuring = context
-    _coverage.switch_context(context)
+    # Coverage writes what it holds to its database here. When a module is
+    # imported by async code, tools that forbid blocking calls inside the event
+    # loop (blockbuster) would make the import fail for it: this is not the
+    # test's doing, so it runs as if outside the loop.
+    events = sys.modules.get("asyncio.events")
+    loop = events._get_running_loop() if events is not None else None
+    if events is None or loop is None:
+        _coverage.switch_context(context)
+    else:
+        events._set_running_loop(None)
+        try:
+            _coverage.switch_context(context)
+        finally:
+            events._set_running_loop(loop)
     if _sysmon:
         # Lines already seen were turned off: the new context must see them again.
         # (Turning the events of just the code that ran off and on again costs
@@ -315,6 +328,9 @@ def _as_import_frame(function: Any) -> Any:
     return function
 
 
+# Taken before a test can replace it: tools that forbid blocking calls in async
+# code (blockbuster) make it raise, and what is noted here is not the test's doing.
+_getcwd = os.getcwd
 _THIRD_PARTY = re.compile(r"(^|/)(site|dist)-packages/")
 
 
@@ -329,10 +345,18 @@ def _module_path(module: Any) -> str | None:
         path = _relative(file, code_too=True)
         if path is None and any(file.startswith(source + os.sep) for source in _sources):
             # Another package of the monorepo, beyond the project's root.
-            path = os.path.relpath(file, _touch_root).replace(os.sep, "/")
-    except (OSError, ValueError):  # the working folder is gone: never break an import
+            path = _from_root(file)
+    except Exception:  # the working folder is gone, say: never break an import
         return None
     return None if path is None or _THIRD_PARTY.search(path) else path
+
+
+def _from_root(file: str) -> str:
+    """``os.path.relpath`` from the project's root, by the names alone."""
+    root, file = os.path.normpath(_touch_root), os.path.normpath(file)
+    common = os.path.commonpath([root, file])
+    up = [".."] * len(Path(root).relative_to(common).parts)
+    return "/".join([*up, *Path(file).relative_to(common).parts])
 
 
 COLLECT_CONTEXT = "@collect:"
@@ -492,7 +516,9 @@ def _relative(path: Any, *, code_too: bool) -> str | None:
     name = os.fsdecode(os.fspath(path))
     if not code_too and name.endswith(_CODE_SUFFIXES):
         return None
-    name = os.path.normpath(os.path.join(os.getcwd(), name))
+    if not os.path.isabs(name):
+        name = os.path.join(_getcwd(), name)
+    name = os.path.normpath(name)
     if _installed and (copied := _installed.find(name)) is not None:
         name = copied[1]  # package data read from the installed copy
     if not name.startswith(_touch_root) and name + os.sep != _touch_root:

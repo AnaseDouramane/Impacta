@@ -36,7 +36,7 @@ from typing import Any
 from impacta.coverage import read_results
 from impacta.coverage_plugin import ENV_REPORT
 from impacta.results import CoverageRunError
-from impacta_bench.env import DISABLE_TOOLS, RepoEnv, checkout, git, prepare
+from impacta_bench.env import DISABLE_TOOLS, BenchError, RepoEnv, checkout, git, prepare
 from impacta_bench.manifest import RepoSpec
 from impacta_bench.runner import (
     SuiteRun,
@@ -95,6 +95,7 @@ def _record_full(env: RepoEnv) -> dict[str, Any]:
         list(env.spec.test_paths),
         python=str(env.python),
         pytest_args=[*DISABLE_TOOLS, *env.spec.pytest_args],
+        timeout=env.spec.timeout * 3,
     )
     from impacta.languages import language_for
 
@@ -107,6 +108,9 @@ def _record_full(env: RepoEnv) -> dict[str, Any]:
         whole_suite=True,
         runner=str(env.python),
     )
+    if recorded.action != "built":
+        # Without a map every later commit would show Impacta selecting nothing.
+        raise BenchError(f"{env.spec.name}: Impacta recorded no map: {recorded.detail}")
     return {
         "action": recorded.action,
         "tests": len(run.results),
@@ -139,6 +143,7 @@ def _update(env: RepoEnv) -> tuple[dict[str, Any], set[str]]:
             tests,
             python=str(env.python),
             pytest_args=[*DISABLE_TOOLS, *env.spec.pytest_args],
+            timeout=env.spec.timeout * 3,
         )
         ran = set(run.results)
         recorded = finish_run(
@@ -325,6 +330,9 @@ def run_chain(
         try:
             update, impacta_ran = _update(env)
         except CoverageRunError as exc:
+            if "timed out" in str(exc):
+                # A run that hangs is a defect to look at, not a commit to skip.
+                raise BenchError(f"{spec.name} step {step} {commit.sha[:10]}: {exc}") from exc
             # The suite does not even run at this commit: nothing to compare.
             log(f"[{spec.name}] step {step} {commit.sha[:10]} does not run: {exc}"[:600])
             emit({"type": "skipped", "step": step, "commit": commit.sha, "reason": str(exc)[:2000]})
@@ -340,7 +348,8 @@ def run_chain(
         log(
             f"[{spec.name}] step {step} {commit.sha[:10]}: impacta ran {update['ran']}"
             f" in {update['run_seconds']}s after {update['select_seconds']}s selecting"
-            f" (full={update['full_suite']}, {update['action']}),"
+            f" (full={update['full_suite']}, {update['action']}"
+            f"{': ' + update['detail'] if update['action'] == 'kept' else ''}),"
             f" testmon ran {len(testmon_ran)} in {tm.get('seconds', '-')}s,"
             f" suite {len(baseline.results)} in {baseline.seconds:.1f}s,"
             f" broke {len(changes['broke'])}, fixed {len(changes['fixed'])},"

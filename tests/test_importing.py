@@ -195,6 +195,78 @@ def test_import_warnings_and_errors_look_the_same_while_measured(git_repo: GitRe
     assert "3 passed" in _build(root)
 
 
+# What blockbuster does: blocking calls made while an event loop runs raise. The
+# import that fails then leaves the test waiting for ever.
+NO_BLOCKING = """import asyncio
+import os
+import sqlite3
+
+import pytest
+
+
+def forbid(real):
+    def call(*args, **kwargs):
+        try:
+            asyncio.get_running_loop()
+        except RuntimeError:
+            return real(*args, **kwargs)
+        raise RuntimeError("blocking call")
+
+    return call
+
+
+class Connection(sqlite3.Connection):
+    execute = forbid(sqlite3.Connection.execute)
+    executemany = forbid(sqlite3.Connection.executemany)
+
+
+@pytest.fixture(autouse=True, scope="session")
+def database():
+    real = sqlite3.connect
+    sqlite3.connect = lambda *args, **kwargs: real(*args, factory=Connection, **kwargs)
+    yield
+    sqlite3.connect = real
+
+
+@pytest.fixture(autouse=True)
+def no_blocking(monkeypatch):
+    monkeypatch.setattr(os, "getcwd", forbid(os.getcwd))
+    monkeypatch.setattr(os.path, "abspath", forbid(os.path.abspath))
+"""
+
+
+def test_import_in_async_code_that_forbids_blocking_calls(git_repo: GitRepo) -> None:
+    root = _project(
+        git_repo,
+        {
+            "tests/conftest.py": NO_BLOCKING,
+            "src/web/late.py": "def triple(n):\n    return n * 3\n",
+            "tests/test_late.py": (
+                "import asyncio\n\n\nasync def work():\n    from web.late import triple\n\n"
+                "    asyncio.get_running_loop()\n    return triple(2)\n\n\n"
+                "def test_late():\n    assert asyncio.run(work()) == 6\n"
+            ),
+        },
+    )
+    assert "2 passed" in _build(root)
+    late = root / "src/web/late.py"
+    late.write_text(late.read_text().replace("n * 3", "n * 4"))
+    assert _selected(root) == {"tests/test_late.py::test_late"}
+
+
+@pytest.mark.parametrize(
+    ("file", "expected"),
+    [("/work/app/src/a.py", "src/a.py"), ("/work/lib/b.py", "../lib/b.py")],
+)
+def test_path_from_the_root_by_name(
+    monkeypatch: pytest.MonkeyPatch, file: str, expected: str
+) -> None:
+    from impacta import coverage_plugin
+
+    monkeypatch.setattr(coverage_plugin, "_touch_root", f"/work/app{os.sep}")
+    assert coverage_plugin._from_root(file) == expected
+
+
 def test_package_of_a_source_file() -> None:
     layout = Layout(sources=("src", "."), tests=("tests",))
     assert layout.package("src/web/app.py") == layout.package("src/web/sub/deep.py")

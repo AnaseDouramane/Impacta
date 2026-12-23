@@ -876,12 +876,20 @@ def _apply_rules(
     scopes = language.scopes(unanswered)
 
     importers, helper_scopes = analysis.helper_dependents(unanswered, line_changes, read_before)
+
+    def skipped(path: str) -> bool:
+        """Kept out by norecursedirs: named on the command line, pytest would collect it."""
+        return runner_skips(path, config.skip_dirs, config.test_paths)
+
     for importer, reason in importers.items():
-        selected.setdefault(importer, []).append(reason)
+        if not skipped(importer):
+            selected.setdefault(importer, []).append(reason)
     for directory, why in helper_scopes.items():
         scopes.setdefault(directory, why)
     for test_file in language.test_files(config.root, config.test_paths):
         path = str(test_file)
+        if skipped(path):
+            continue
         for directory, why in sorted(scopes.items()):
             if is_in_scope(path, directory):
                 kept = [n for n in selected if n.split("::", 1)[0] == path and n != path]
