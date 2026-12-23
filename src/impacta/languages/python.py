@@ -17,6 +17,7 @@ from impacta.bindings import (
     state_writes,
 )
 from impacta.cache import ImportCache
+from impacta.calling import functions
 from impacta.config import Config
 from impacta.coverage import read_coverage_data
 from impacta.coverage import run_with_coverage as run_pytest
@@ -206,7 +207,22 @@ def function_spans(source: str) -> list[FunctionSpan]:
     return spans
 
 
-def import_time_code(tree: ast.Module) -> set[str]:
+def _deleted_functions(tree: ast.Module, after: str) -> set[ast.stmt]:
+    """The functions of ``tree`` whose name is nowhere in the text that follows.
+
+    Not one with a decorator that is not pytest's own: it may have done something
+    the rest of the file needs, such as filling a table.
+    """
+    names = set(re.findall(r"\w+", after))
+    return {
+        node
+        for node, _ in functions(tree)
+        if node.name not in names
+        and all(ast.unparse(d).startswith("pytest.") for d in node.decorator_list)
+    }
+
+
+def import_time_code(tree: ast.Module, without: Collection[ast.stmt] = ()) -> set[str]:
     """What a module runs on import, piece by piece, whatever the order and the layout.
 
     Of a function only what defining it runs; an import, by name.
@@ -215,6 +231,8 @@ def import_time_code(tree: ast.Module) -> set[str]:
 
     def visit(statements: list[ast.stmt], place: str) -> None:
         for statement in statements:
+            if statement in without:
+                continue
             if isinstance(statement, ast.Import | ast.ImportFrom):
                 module = getattr(statement, "module", None)
                 level = getattr(statement, "level", 0)
@@ -616,11 +634,13 @@ class PythonAnalysis(Analysis):
                 lines.update(range(first.lineno, (node.end_lineno or first.lineno) + 1))
         return lines
 
-    def loads_differently(self, before: str, after: str) -> bool:
+    def loads_differently(self, before: str, after: str, *, alone: bool = False) -> bool:
         try:
-            return import_time_code(parse(before)) != import_time_code(parse(after))
+            old, new = parse(before), parse(after)
         except SyntaxError:
             return True
+        gone = _deleted_functions(old, after) if alone else set[ast.stmt]()
+        return import_time_code(old, gone) != import_time_code(new)
 
     def tests_holding(self, test_file: str, source: str, lines: set[int]) -> list[str]:
         return tests_containing(source, test_file, lines)

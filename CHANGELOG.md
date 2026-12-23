@@ -169,6 +169,8 @@ version can change behaviour or configuration.
   the diff, and names with special characters were decoded wrongly.
 - The time and last outcome of a test were mixed with those of tests whose name begins
   alike, which changed budgets, order and shards.
+- A test deleted from a class, or whose name begins the name of another test, was still
+  asked for after it was gone.
 - An unknown setting, a bad `--base`, or a file called `.impacta` is reported in one line,
   by pytest and the MCP tools too, instead of a traceback. The MCP server reads the
   settings again when they change.

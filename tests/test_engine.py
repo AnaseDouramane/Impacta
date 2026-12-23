@@ -42,6 +42,88 @@ def test_an_added_import_that_nothing_reads_only_has_to_load(repo: GitRepo) -> N
     assert only.path.startswith("tests/")
 
 
+KEPT = (
+    "from shop.money import format_price\n\n\n"
+    "def test_kept() -> None:\n    assert format_price(0)\n\n\n"
+)
+GONE = "def test_gone() -> None:\n    assert format_price(100)\n\n\n"
+IN_CLASS = "class TestAll:\n    def test_gone(self) -> None:\n        pass\n\n    "
+TABLE = "NAMES = []\n\n\ndef listed(function):\n    NAMES.append(1)\n    return function\n\n\n"
+
+
+@pytest.mark.parametrize(
+    ("before", "after", "loads"),
+    [
+        # Nothing in the file names it: without it the file loads as before.
+        pytest.param(KEPT + GONE, KEPT, False, id="only-deleted"),
+        pytest.param(
+            KEPT + IN_CLASS + "x = 1\n", KEPT + "class TestAll:\n    x = 1\n", False, id="method"
+        ),
+        pytest.param(KEPT + GONE, "import nowhere\n" + KEPT, True, id="bad-import"),
+        pytest.param(
+            KEPT + GONE + "ALL = [test_gone]\n", KEPT + "ALL = [test_gone]\n", True, id="named"
+        ),
+        # Its decorator did something the rest of the file may need.
+        pytest.param(
+            TABLE + KEPT + "@listed\n" + GONE + "NAMES[0]\n",
+            TABLE + KEPT + "NAMES[0]\n",
+            True,
+            id="decorated",
+        ),
+    ],
+)
+def test_a_deleted_test_is_never_the_one_that_loads_its_file(
+    repo: GitRepo, before: str, after: str, loads: bool
+) -> None:
+    repo.write("tests/test_two.py", before)
+    repo.commit("two tests")
+    build_map(repo)
+    config = load_config(repo.root)
+    with CoverageMap.open(config) as store, store.connection:
+        # The deleted one is the quickest, which is what the choice goes by.
+        store.connection.execute(
+            "UPDATE test SET duration = CASE WHEN nodeid LIKE '%gone%' THEN 0.0 ELSE 1.0 END"
+        )
+    repo.write("tests/test_two.py", after)
+
+    selected = select(config).nodeids
+    if loads:  # the file itself, or the test that is left, whatever else
+        assert {"tests/test_two.py::test_kept", "tests/test_two.py"} & set(selected)
+    else:
+        assert not selected
+
+
+@pytest.mark.parametrize(
+    ("before", "after"),
+    [
+        (
+            "def test_a():\n    check()\n\n\ndef test_ab():\n    check()\n",
+            "def test_ab():\n    check()\n",
+        ),
+        (
+            "class TestAll:\n    def test_a(self):\n        check()\n\n"
+            "    def test_b(self):\n        check()\n",
+            "class TestAll:\n    def test_b(self):\n        check()\n",
+        ),
+    ],
+    ids=["name-inside-another", "method"],
+)
+def test_a_deleted_test_is_not_asked_for(repo: GitRepo, before: str, after: str) -> None:
+    head = "from shop.money import format_price\n\n\ndef check():\n    assert format_price(0)\n\n\n"
+    repo.write("tests/test_two.py", head + before)
+    repo.commit("two tests")
+    build_map(repo)
+    repo.write("tests/test_two.py", head + after)
+    line = (repo.root / "src/shop/money.py").read_text(encoding="utf-8")
+    repo.write("src/shop/money.py", line.replace("cents / 100:.2f", "cents / 100:,.2f"))
+
+    selected = [n for n in select(load_config(repo.root)).nodeids if n.startswith("tests/test_two")]
+    assert selected in (
+        ["tests/test_two.py::test_ab"],
+        ["tests/test_two.py::TestAll::test_b"],
+    )
+
+
 def test_an_import_that_rebinds_a_name_selects_its_readers(repo: GitRepo) -> None:
     edit_line(repo.root / "src/shop/discounts.py", 1, "from .money import format_price as to_cents")
     selection = select(load_config(repo.root))

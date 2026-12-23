@@ -1136,30 +1136,47 @@ def _add_loaders(
     """
     config, language = analysis.config, analysis.language
     results: dict[str, TestResult] | None = None
+    deleted = _DeletedTests(config.root, read_before)
+    # In an edited test file, only a test it still defines is sure to run.
+    defined: dict[str, Collection[str]] = {}
+    for change in line_changes:
+        if change.new_path and language.is_test_file(PurePosixPath(change.new_path)):
+            text = _read_text(config.root, change.new_path) or ""
+            defined[change.new_path] = analysis.tests_holding(
+                change.new_path, text, _every_line(text)
+            )
+
+    def can_run(nodeid: str) -> bool:
+        file, _, rest = nodeid.split("[", 1)[0].partition("::")
+        known = not rest or file not in defined or f"{file}::{rest}" in defined[file]
+        return known and nodeid not in deleted
+
     for change in line_changes:
         path = change.new_path
         source = _read_text(config.root, path) if path is not None else None
         before = read_before(change.old_path) if change.old_path is not None else None
         if path is None or source is None or before is None:
             continue
-        if not analysis.loads_differently(before, source):
+        module = language.module_for_path(path, config)
+        is_test = language.is_test_file(PurePosixPath(path))
+        if not analysis.loads_differently(before, source, alone=is_test and module is None):
             continue
         ran = set(store.tests_covering(change.old_path or path, _every_line(before)))
-        if any(test.path in ran for test in selection.tests):
+        selected = [test.path for test in selection.tests if can_run(test.path)]
+        if any(nodeid in ran for nodeid in selected):
             continue
-        files = {path} if language.is_test_file(PurePosixPath(path)) else set[str]()
-        module = language.module_for_path(path, config)
+        files = {path} if is_test else set[str]()
         if module is not None:
             files |= {
                 str(file)
                 for file in language.test_files(config.root, config.test_paths)
                 if module in analysis.reach_into(file, {module})
             }
-        if any(test.path.split("::", 1)[0] in files for test in selection.tests):
+        if any(nodeid.split("::", 1)[0] in files for nodeid in selected):
             continue
         if results is None:
             results = store.test_results()
-        passed = [n for n, result in results.items() if result.outcome == "passed"]
+        passed = [n for n, r in results.items() if r.outcome == "passed" and can_run(n)]
         candidates = [n for n in passed if n in ran] or [
             n for n in passed if n.split("::", 1)[0] in files
         ]
@@ -1176,42 +1193,58 @@ def _add_loaders(
         )
 
 
+class _DeletedTests:
+    """The tests the change deleted, which the map can still name.
+
+    A test whose file is gone, or whose name or class was in its file at the
+    map's version and is not any more, was deleted.
+    """
+
+    def __init__(self, root: Path, read_before: Reader) -> None:
+        self._root = root
+        self._read_before = read_before
+        self._now: dict[str, _Names | None] = {}
+        self._before: dict[str, _Names | None] = {}
+
+    def __contains__(self, nodeid: str) -> bool:
+        file, _, rest = nodeid.partition("::")
+        if not rest:
+            return False
+        if file not in self._now:
+            self._now[file] = _names(_read_text(self._root, file))
+        now = self._now[file]
+        names = rest.split("[", 1)[0].split("::")
+        gone = names if now is None else [name for name in names if name not in now]
+        if not gone:
+            return False
+        if file not in self._before:
+            self._before[file] = _names(self._read_before(file))
+        before = self._before[file]
+        return before is not None and any(name in before for name in gone)
+
+
+class _Names:
+    """The names a text holds, each as a whole word when it is one."""
+
+    def __init__(self, text: str) -> None:
+        self._text = text
+        self._words = set(re.findall(r"\w+", text))
+
+    def __contains__(self, name: str) -> bool:
+        return name in self._words if name.isidentifier() else name in self._text
+
+
+def _names(text: str | None) -> _Names | None:
+    return None if text is None else _Names(text)
+
+
 def _drop_deleted_tests(
     selection: EngineSelection, config: Config, read_before: Reader | None
 ) -> None:
-    """Leave out tests the change deleted: asking pytest for them would fail the run.
-
-    The map can still name a deleted test, because it ran the changed lines
-    before. A test whose file is gone, or whose name was in its file at the
-    map's version and is not any more, was deleted.
-    """
-    if read_before is None:
-        return
-    current: dict[str, str | None] = {}
-    before: dict[str, str | None] = {}
-    kept = []
-    for test in selection.tests:
-        file, _, rest = test.path.partition("::")
-        if not rest:
-            kept.append(test)
-            continue
-        if file not in current:
-            try:
-                current[file] = (config.root / file).read_text(encoding="utf-8")
-            except (OSError, UnicodeDecodeError):
-                current[file] = None
-        name = rest.split("::", 1)[0].split("[", 1)[0]
-        source = current[file]
-        if source is not None and name in source:
-            kept.append(test)
-            continue
-        if file not in before:
-            before[file] = read_before(file)
-        old = before[file]
-        deleted = old is not None and name in old and (source is None or name not in source)
-        if not deleted:
-            kept.append(test)
-    selection.tests = kept
+    """Leave out tests the change deleted: asking pytest for them would fail the run."""
+    if read_before is not None:
+        deleted = _DeletedTests(config.root, read_before)
+        selection.tests = [test for test in selection.tests if test.path not in deleted]
 
 
 def _widen_to_new_cases(selection: EngineSelection, store: CoverageMap) -> None:

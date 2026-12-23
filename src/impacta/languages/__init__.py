@@ -226,8 +226,12 @@ class Analysis(ABC):
         """
         return None
 
-    def loads_differently(self, before: str, after: str) -> bool:
-        """Whether importing the file runs other code than before, which could fail."""
+    def loads_differently(self, before: str, after: str, *, alone: bool = False) -> bool:
+        """Whether importing the file runs other code than before, which could fail.
+
+        ``alone`` when nothing imports the file, as with most test files: a function
+        deleted from it that it does not name any more cannot make it fail.
+        """
         return False
 
     def tests_holding(self, test_file: str, source: str, lines: set[int]) -> list[str]:

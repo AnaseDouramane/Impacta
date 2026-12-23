@@ -86,8 +86,8 @@ def test_the_model_never_reads_a_file_of_secrets(tmp_path: Path) -> None:
 
 def test_the_map_keeps_the_hash_of_a_file_of_secrets_not_its_text(git_repo: GitRepo) -> None:
     repo = sample_repo_with_map(git_repo)
-    (repo.root / ".env").write_text("DB=hunter2\n")
-    (repo.root / "notes.txt").write_text("plain\n")
+    (repo.root / ".env").write_bytes(b"DB=hunter2\n")
+    (repo.root / "notes.txt").write_bytes(b"plain\n")
     config = load_config(repo.root)
     with CoverageMap.open(config) as store:
         # As an older version left it: the text was stored.
