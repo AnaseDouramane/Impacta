@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import re
 import shutil
 import sqlite3
 
@@ -44,7 +45,8 @@ def repo(git_repo: GitRepo) -> GitRepo:
 
 def _select(repo: GitRepo, *args: str) -> tuple[int, str]:
     result = runner.invoke(app, ["select", "--project", str(repo.root), *args])
-    return result.exit_code, result.output
+    # On GitHub Actions errors are in color, which splits words like --option.
+    return result.exit_code, re.sub(r"\x1b\[[\d;]*m", "", result.output)
 
 
 def test_a_run_without_a_map_runs_everything(repo: GitRepo) -> None:
