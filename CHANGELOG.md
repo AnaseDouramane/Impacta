@@ -156,7 +156,8 @@ version can change behaviour or configuration.
 - Tests a change could break were not selected when the change reached them through:
   - a value another test had made: `lru_cache`, `cached_property`, a global or an
     attribute filled on first use (of an object other tests share, even when a test
-    makes one of its own), a singleton;
+    makes one of its own), what a `__getattr__` works out once and sets on the object
+    (Django REST framework's `api_settings`), a singleton;
   - a registration: `@register(...)`, a new subclass, a metaclass or
     `__init_subclass__` filling a table that other tests read;
   - a file read, listed or looked for by a Python process the test starts, one that

@@ -31,6 +31,7 @@ _BUILTINS = frozenset(dir(builtins))
 CALLS = "calls"  # a cached function: one value for whoever calls it
 MEMBER = "member"  # a cached method or property: one value for each object
 STATE = "state"  # a function that fills a global, a class or an object the first time
+LACKING = "lacking"  # a __getattr__ that sets what the object lacked: it is not asked again
 
 # Calls that take a value from a file or a folder.
 FILE_READERS = frozenset(
@@ -180,6 +181,8 @@ def _lazy(function: Function, owner: str | None) -> tuple[Keeper, Callable[[], U
     With what the value is made with, worked out only when asked for.
     """
     changed = modifications(function)
+    by_name = {id(node): one for node in ast.walk(function) if (one := _set_by_name(node))}
+    changed |= {(name, None) for name, _, _ in by_name.values() if name in ("self", "cls")}
     if not changed:
         return None
     parameters = {a.arg for a in ast.walk(function.args) if isinstance(a, ast.arg)}
@@ -222,7 +225,11 @@ def _lazy(function: Function, owner: str | None) -> tuple[Keeper, Callable[[], U
             tests += [s.value for s in node.body if isinstance(s, ast.Return) and s.value]
         elif isinstance(node, ast.Call) and (node.args or node.keywords):
             arguments = [*node.args, *(keyword.value for keyword in node.keywords)]
-            if isinstance(node.func, ast.Attribute):  # items.append(make())
+            if id(node) in by_name:  # setattr(self, name, make())
+                holder, member, value = by_name[id(node)]
+                if holder in outside:
+                    stored.append(_Stored(node, holder, member, [value], item=member is None))
+            elif isinstance(node.func, ast.Attribute):  # items.append(make())
                 name, _, _ = _root(node.func)
                 if name in outside:
                     held = _member(node.func.value)
@@ -234,7 +241,11 @@ def _lazy(function: Function, owner: str | None) -> tuple[Keeper, Callable[[], U
                     given.setdefault(argument.id, []).append(node)
     # An object keeps a value when the function asks whether what it stores is there yet.
     asked = _asked(tests, given)
-    keeps = function.name != "__init__" and any(store.member in asked for store in stored)
+    makes = function.name in ("__init__", "__post_init__")
+    keeps = not makes and any(store.member in asked for store in stored)
+    # Python asks __getattr__ only for what the object has not got yet.
+    lacking = owner is not None and function.name == "__getattr__"
+    keeps = keeps or (lacking and any(store.name == "self" for store in stored))
     values: list[ast.expr] = []
     lines = 0
     many = False
@@ -258,7 +269,7 @@ def _lazy(function: Function, owner: str | None) -> tuple[Keeper, Callable[[], U
     for value in values:
         decides |= _lines(value)
     keeper = Keeper(
-        STATE,
+        LACKING if lacking and names == {"self"} else STATE,
         owner,
         function.name,
         first,
@@ -274,6 +285,26 @@ def _lazy(function: Function, owner: str | None) -> tuple[Keeper, Callable[[], U
         return uses_in([ast.copy_location(ast.Expr(v), v) for v in values], local_names(function))
 
     return keeper, uses
+
+
+def _set_by_name(node: ast.AST) -> tuple[str, str | None, ast.expr] | None:
+    """What ``setattr`` sets: on which name, which member (None: any), and the value.
+
+    ``object.__setattr__(self, "total", ...)`` is how a frozen object does it.
+    """
+    if not isinstance(node, ast.Call) or node.keywords:
+        return None
+    called, args = node.func, node.args
+    if isinstance(called, ast.Attribute) and called.attr == "__setattr__" and len(args) == 2:
+        args = [called.value, *args]  # super().__setattr__(name, value), self.__setattr__(...)
+        if isinstance(called.value, ast.Call) and last_name(called.value) == "super":
+            args[0] = ast.Name("self")
+    elif last_name(called) not in ("setattr", "__setattr__") or isinstance(called, ast.Call):
+        return None
+    if len(args) != 3 or not isinstance(args[0], ast.Name):
+        return None
+    member = args[1].value if isinstance(args[1], ast.Constant) else None
+    return args[0].id, member if isinstance(member, str) else None, args[2]
 
 
 def _inner_names(function: Function) -> set[str]:

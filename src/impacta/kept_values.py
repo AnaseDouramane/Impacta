@@ -27,6 +27,7 @@ from impacta.imports import ImportStatement, absolute_module
 from impacta.keeping import (
     CALLS,
     FILE_READERS,
+    LACKING,
     MEMBER,
     PROGRAM_RUNNERS,
     PROGRAM_STARTERS,
@@ -450,6 +451,12 @@ class KeptValues:
         """The tests that can be given a value made for another one."""
         source, keeper = kept.source, kept.keeper
         others = self._tests.all
+        if keeper.kind == LACKING and keeper.owner is not None:
+            # Reading what is there runs no code of the class: whoever reads the object
+            # may have been given it, but for a test that made one and filled it.
+            filled = self._runs.running(source.path, keeper.stores)
+            others &= ~(filled & self._making(keeper, self._runs, project))
+            return others & self._reading(source, {keeper.owner})
         if keeper.in_object:
             # A test that makes such an object is taken to use its own, unless it
             # asked for the value and never filled it: that one was in the object.

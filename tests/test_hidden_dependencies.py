@@ -373,6 +373,41 @@ def test_an_object_shared_by_tests_that_make_their_own(git_repo: GitRepo) -> Non
     assert _selected(repo) == {"tests/test_box.py::test_first", "tests/test_box.py::test_second"}
 
 
+@pytest.mark.parametrize(
+    "keep",
+    [
+        "setattr(self, name, found)",
+        "self.__dict__[name] = found",
+        "object.__setattr__(self, name, found)",
+        "super().__setattr__(name, found)",
+    ],
+)
+def test_an_attribute_made_when_it_is_asked_for(git_repo: GitRepo, keep: str) -> None:
+    repo = _project(
+        git_repo,
+        {
+            "pkg/make.py": "def value(name):\n    return name\n",
+            "pkg/settings.py": "from pkg.make import value\n\n\n"
+            "class Settings:\n    def __getattr__(self, name):\n"
+            "        if name.startswith('_'):\n            raise AttributeError(name)\n"
+            f"        found = value(name)\n        {keep}\n        return found\n\n\n"
+            "settings = Settings()\n",
+            "pkg/use.py": "from pkg.settings import settings\n\n\n"
+            "def color():\n    return settings.color\n\n\ndef other():\n    return 1\n",
+            "tests/test_use.py": "from pkg.settings import Settings\n"
+            "from pkg.use import color, other\n\n\n"
+            "def test_first():\n    assert color() == 'color'\n\n\n"
+            # Python finds the attribute there: no code of the class runs.
+            "def test_second():\n    assert color() == 'color'\n\n\n"
+            "def test_own():\n    assert Settings().size == 'size'\n\n\n"
+            "def test_other():\n    assert other() == 1\n",
+        },
+    )
+    repo.write("pkg/make.py", "def value(name):\n    return name.upper()\n")
+    tests = {f"tests/test_use.py::test_{name}" for name in ("first", "second", "own")}
+    assert _selected(repo) == tests
+
+
 def test_what_python_says_about_the_code_is_not_printed(
     git_repo: GitRepo, recwarn: pytest.WarningsRecorder
 ) -> None:

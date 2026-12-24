@@ -23,7 +23,7 @@ from impacta.calling import Part, Summary, summary
 from impacta.keeping import Keeper, keepers
 from impacta.parsing import parse
 
-OUTLINE_VERSION = 14
+OUTLINE_VERSION = 15
 # An outline is dropped when so many saves passed without using it: which ones a
 # selection needs depends on the change, and the next may need the others.
 KEPT_UNUSED = 20

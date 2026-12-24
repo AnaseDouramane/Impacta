@@ -115,8 +115,9 @@ listed its folder. Files git ignores are followed from the first run that reads 
 The first test to call a cached function runs the code behind it; the next ones get the
 value, and coverage shows none of that code for them. Impacta reads the source for
 functions that keep what they make (`lru_cache`, `cached_property`, a global or an
-attribute filled on first use, a singleton's `__new__`). When a changed line may have
-gone into a kept value, the tests that asked for that value are selected as well.
+attribute filled on first use, a `__getattr__` that sets on the object what it was asked
+for, a singleton's `__new__`). When a changed line may have gone into a kept value, the
+tests that asked for that value are selected as well.
 
 To tell which code goes into it, the calls are followed from the function that keeps
 the value, as far as the source is certain (imported names, methods of `self`, objects

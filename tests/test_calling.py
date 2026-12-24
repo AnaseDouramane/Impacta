@@ -11,7 +11,7 @@ from impacta.calling import (
     summary,
     uses_of,
 )
-from impacta.keeping import CALLS, MEMBER, STATE, Keeper, keepers
+from impacta.keeping import CALLS, LACKING, MEMBER, STATE, Keeper, keepers
 
 
 def _summary(text: str) -> Summary:
@@ -130,3 +130,24 @@ def test_what_a_function_uses() -> None:
     used = {(use.name, use.member, use.holder, use.root) for use in uses_of(function)}
     assert ("helper", False, "", "") in used
     assert ("get", True, "box", "tool") in used
+
+
+def test_values_set_by_name() -> None:
+    found = _keepers(
+        "class A:\n"
+        "    def __post_init__(self):\n"
+        "        if self.x is None:\n            object.__setattr__(self, 'x', make())\n\n"
+        "    def total(self):\n"
+        "        if not hasattr(self, '_total'):\n            setattr(self, '_total', make())\n"
+        "        return self._total\n\n"
+        "    def __getattr__(self, name):\n"
+        "        value = make(name)\n        self.__dict__[name] = value\n"
+        "        return value\n\n\n"
+        "class B:\n"
+        "    def __getattr__(self, name):\n        return getattr(self.inner, name)\n"
+    )
+    assert {name: keeper.kind for name, keeper in found.items()} == {
+        "total": STATE,
+        "__getattr__": LACKING,
+    }
+    assert found["__getattr__"].owner == "A"
