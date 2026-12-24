@@ -23,7 +23,11 @@ from impacta.calling import Part, Summary, summary
 from impacta.keeping import Keeper, keepers
 from impacta.parsing import parse
 
-OUTLINE_VERSION = 13
+OUTLINE_VERSION = 14
+# An outline is dropped when so many saves passed without using it: which ones a
+# selection needs depends on the change, and the next may need the others.
+KEPT_UNUSED = 20
+_UNUSED = "unused"
 
 Reads = tuple[frozenset[str], dict[str, frozenset[str | None]]]
 # (module or None for `import x`, level, ((name, alias), ...)); alias "" when none.
@@ -126,7 +130,7 @@ class OutlineCache:
         self._raw: dict[str, Any] | None = None
         self._outlines: dict[str, Outline] = {}
         self._used: set[str] = set()
-        self._dirty = False
+        self._new: set[str] = set()
 
     def get(self, source: str) -> Outline | None:
         """The outline of ``source``: kept, or worked out (None when it does not parse)."""
@@ -146,33 +150,31 @@ class OutlineCache:
                 outline = outline_of(parse(source))
             except (SyntaxError, ValueError):
                 return None
-            self._dirty = True
+            self._new.add(key)
         self._outlines[key] = outline
         return outline
 
     def save(self) -> None:
-        """Write the outlines used, atomically; the others are dropped."""
-        if self.path is None or (
-            not self._dirty and self._raw is not None and self._used == set(self._raw)
-        ):
+        """Write the outlines worked out, atomically, with those kept before."""
+        if self.path is None or not self._new:
             return
-        if not self._dirty and self._raw is None:
-            return
-        raw = self._load()
-        entries = {
-            key: (_encode(self._outlines[key]) if key in self._outlines else raw[key])
-            for key in sorted(self._used)
-            if key in self._outlines or key in raw
-        }
+        entries = {key: _encode(self._outlines[key]) for key in self._new}
+        for key, raw in self._load().items():
+            if key in entries or not isinstance(raw, dict):
+                continue
+            unused = 0 if key in self._used else int(raw.get(_UNUSED, 0)) + 1
+            if unused <= KEPT_UNUSED:
+                entries[key] = {**raw, _UNUSED: unused}
         self.path.parent.mkdir(parents=True, exist_ok=True)
         fd, temp = tempfile.mkstemp(dir=self.path.parent, prefix=".outlines-", suffix=".json")
         with os.fdopen(fd, "w", encoding="utf-8") as handle:
-            json.dump(
-                {"version": OUTLINE_VERSION, "entries": entries}, handle, separators=(",", ":")
+            # In one piece: json.dump writes the same text many times slower.
+            handle.write(
+                json.dumps({"version": OUTLINE_VERSION, "entries": entries}, separators=(",", ":"))
             )
         Path(temp).replace(self.path)
         self._raw = entries
-        self._dirty = False
+        self._new.clear()
 
     def _load(self) -> dict[str, Any]:
         if self._raw is None:
@@ -215,6 +217,7 @@ def _encode(outline: Outline) -> dict[str, Any]:
         "q": sorted(outline.requests),
         "b": outline.summary.bases,
         "m": {name: sorted(kinds) for name, kinds in outline.summary.made.items()},
+        "g": sorted(outline.summary.given),
         "p": [[p.owner, p.name, p.first, p.last] for p in outline.summary.parts],
         "k": [
             [
@@ -243,6 +246,7 @@ def _decode(raw: dict[str, Any]) -> Outline:
             parts=tuple(Part(owner, name, *lines) for owner, name, *lines in raw["p"]),
             bases={name: tuple(bases) for name, bases in raw["b"].items()},
             made={name: frozenset(kinds) for name, kinds in raw["m"].items()},
+            given=frozenset(raw["g"]),
         ),
         keepers=tuple(
             Keeper(

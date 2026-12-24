@@ -209,12 +209,13 @@ class Analysis(ABC):
         lines: Mapping[str, set[int]],
         readers: Collection[str],
         starters: Collection[str],
-    ) -> dict[str, list[str]]:
-        """Tests given a value that changed code made for another test, from a cache.
+        chosen: Collection[str],
+    ) -> dict[str, str]:
+        """Tests given a value that changed code made for another test, from a cache, with why.
 
         ``lines`` are the changed lines of each file, as the map numbers them;
         ``readers`` the tests seen reading a changed file, and ``starters`` those
-        that ran a program which may use one.
+        that ran a program which may use one. The tests ``chosen`` are left out.
         """
         return {}
 

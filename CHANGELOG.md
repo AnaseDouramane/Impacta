@@ -77,6 +77,8 @@ version can change behaviour or configuration.
     its own, instead of every line of the project modules it had loaded, when
     the fork ran no project code first (pytest's debugger tests: a docstring
     change in the skipping plugin runs 26 tests instead of 65);
+  - a selection keeps the outlines it does not need for the next twenty, and only
+    writes the new ones.
 - The map records its commit with one `git status` after every run.
 
 - On Python 3.12 and later, tests are measured with `sys.monitoring`, which
@@ -156,6 +158,14 @@ version can change behaviour or configuration.
   - source code read as text (`inspect.getsource`), and the signature copied by
     `mock.patch(..., autospec=True)`;
   - an import that no longer works: one test that loads the file always runs.
+- Following values from test to test stays precise and quick on large projects: only the
+  tests that made a value are searched, once for all values, and a value that many tests
+  make counts only when most of them ran the change (SQLAlchemy, 29,106 tests: `Session.delete`
+  selects 278 tests in a few seconds, not all of them after more than seven minutes).
+- With Hypothesis installed, any change to a module selected every test: its pytest
+  plugin reads the code of all imported modules, which counted as the tests reading it.
+- Python's warnings about the code read (`invalid escape sequence`) are not printed
+  during a selection.
 - The map of a project installed with setuptools (`pip install -e .`) was never recorded:
   its `egg-info` was taken for an installed copy.
 - On Python 3.11 and 3.12 a test could wait for ever when async code imported a module

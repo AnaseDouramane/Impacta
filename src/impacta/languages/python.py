@@ -610,7 +610,8 @@ class PythonAnalysis(Analysis):
         lines: Mapping[str, set[int]],
         readers: Collection[str],
         starters: Collection[str],
-    ) -> dict[str, list[str]]:
+        chosen: Collection[str],
+    ) -> dict[str, str]:
         kept_values = KeptValues(
             store=store,
             graph=lambda: self.graph,
@@ -619,7 +620,7 @@ class PythonAnalysis(Analysis):
             root=self.config.root,
             outlines=self._outlines or OutlineCache(None),
         )
-        return kept_values.trace(lines, self._lines_read, readers, starters)
+        return kept_values.trace(lines, self._lines_read, readers, starters, chosen)
 
     def function_body_lines(self, source: str) -> set[int] | None:
         try:

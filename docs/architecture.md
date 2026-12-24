@@ -122,6 +122,11 @@ seen made from a class) and only through lines that ran in the tests that made t
 value. A call the source cannot settle is not followed: guessing every method of that
 name would select almost every test of a large project.
 
+What ran decides the rest. A value that tests share is made by a few of them, the first
+that ask. When more than ten tests made one, the changed code counts if most of them ran
+it, or if it is at most three certain calls away from the function that keeps the value.
+A test that makes an object is taken to use its own, not one that another test filled.
+
 ## Registrations
 
 `@register("pdf")` or a new subclass changes a table that lives in another module.

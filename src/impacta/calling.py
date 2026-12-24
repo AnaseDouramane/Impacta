@@ -77,6 +77,8 @@ class Summary:
     bases: dict[str, tuple[str, ...]] = field(default_factory=dict)  # its classes
     # The names it gives objects, with what makes them: tool = Tool(), tool: Tool.
     made: dict[str, frozenset[str]] = field(default_factory=dict)
+    # What it gives a value to on import: a name of the module, or Class.name.
+    given: frozenset[str] = frozenset()
 
 
 def bits(first: int, last: int) -> int:
@@ -122,12 +124,13 @@ def summary(tree: ast.Module) -> Summary:
                     made.setdefault(name, set()).update(_makers(maker))
     for function, owner in functions(tree):
         if owner is None:  # t = build(): what build returns
-            given = [function.returns] if function.returns else []
-            given += [n.value for n in ast.walk(function) if isinstance(n, ast.Return) and n.value]
-            makes = {name for maker in given for name in _makers(maker)}
+            values = [function.returns] if function.returns else []
+            values += [n.value for n in ast.walk(function) if isinstance(n, ast.Return) and n.value]
+            makes = {name for maker in values for name in _makers(maker)}
             made.setdefault(f"{function.name}()", set()).update(makes)
-    bases = class_bases(tree)
-    return Summary(parts, bases, {name: frozenset(kinds) for name, kinds in made.items() if kinds})
+    given = frozenset(name for _, names in _on_import(tree.body) for name in names)
+    makes_known = {name: frozenset(kinds) for name, kinds in made.items() if kinds}
+    return Summary(parts, class_bases(tree), makes_known, given)
 
 
 def _makers(node: ast.expr) -> set[str]:
@@ -312,7 +315,8 @@ class Source:
     stars: Collection[str] = ()  # the modules it takes every name from
     _nodes: dict[int, Function] = field(default_factory=dict, repr=False)
     _uses: dict[int, Uses] = field(default_factory=dict, repr=False)
-    _loaded: dict[str, Uses] | None = field(default=None, repr=False)
+    _giving: dict[str, list[ast.stmt]] | None = field(default=None, repr=False)
+    _loaded: dict[str, Uses] = field(default_factory=dict, repr=False)
 
     def uses(self, part: Part) -> Uses:
         """What a function of the file uses."""
@@ -328,32 +332,38 @@ class Source:
 
         ``name`` is one of the module, or ``Class.name``.
         """
-        if self._loaded is None:
-            self._loaded = {}
-            self._read_loaded(parse(self.text).body, "")
-        return self._loaded.get(name, {})
+        if name not in self.summary.given:
+            return {}
+        found = self._loaded.get(name)
+        if found is None:
+            if self._giving is None:
+                self._giving = {}
+                for node, names in _on_import(parse(self.text).body):
+                    for given in names:
+                        self._giving.setdefault(given, []).append(node)
+            found = self._loaded[name] = dict.fromkeys(uses_in(self._giving.get(name, ())), 0)
+        return found
 
-    def _read_loaded(self, statements: list[ast.stmt], prefix: str) -> None:
-        assert self._loaded is not None
-        given = {name for node in statements for name in _assigned(node)}
-        for node in statements:
-            if isinstance(node, ast.FunctionDef | ast.AsyncFunctionDef):
-                continue
-            if isinstance(node, ast.ClassDef):
-                self._read_loaded(node.body, f"{node.name}.")
-                continue
-            if isinstance(node, ast.If) and "__name__" in ast.dump(node.test):
-                continue  # not run on import
-            inside = [s for s in ast.iter_child_nodes(node) if isinstance(s, ast.stmt)]
-            if inside:
-                self._read_loaded(inside, prefix)
-            names = _assigned(node)
-            if isinstance(node, ast.Expr):  # TABLE.update(...), register(TABLE, make)
-                names |= given & {n.id for n in ast.walk(node) if isinstance(n, ast.Name)}
-            if names:
-                uses = dict.fromkeys(uses_in([node]), 0)
-                for name in names:
-                    self._loaded.setdefault(prefix + name, {}).update(uses)
+
+def _on_import(statements: list[ast.stmt], prefix: str = "") -> Iterator[tuple[ast.stmt, set[str]]]:
+    """The statements run on import that give names a value, and those names."""
+    given = {name for node in statements for name in _assigned(node)}
+    for node in statements:
+        if isinstance(node, ast.FunctionDef | ast.AsyncFunctionDef):
+            continue
+        if isinstance(node, ast.ClassDef):
+            yield from _on_import(node.body, f"{node.name}.")
+            continue
+        if isinstance(node, ast.If) and "__name__" in ast.dump(node.test):
+            continue  # not run on import
+        inside = [s for s in ast.iter_child_nodes(node) if isinstance(s, ast.stmt)]
+        if inside:
+            yield from _on_import(inside, prefix)
+        names = _assigned(node)
+        if isinstance(node, ast.Expr):  # TABLE.update(...), register(TABLE, make)
+            names |= given & {n.id for n in ast.walk(node) if isinstance(n, ast.Name)}
+        if names:
+            yield node, {prefix + name for name in names}
 
 
 def _assigned(statement: ast.stmt) -> set[str]:
@@ -412,36 +422,46 @@ class Project:
         self._bases: dict[str, set[str]] = {}
         self._below: dict[str, set[str]] = {}
         self._by_name: dict[str, list[Called]] = {}
-        self._classes: dict[str, list[Source]] = {}
+        self._given: dict[str, list[tuple[str, Source]]] = {}  # by member: its class
         self._made: dict[str, set[str]] = {}
         for source in sources:
             for name, bases in source.summary.bases.items():
-                self._classes.setdefault(name, []).append(source)
                 self._bases.setdefault(name, set()).update(bases)
                 for base in bases:
                     self._below.setdefault(base, set()).add(name)
             for part in source.summary.parts:
                 self._by_name.setdefault(part.name, []).append(Called(source, part))
+            for name in source.summary.given:
+                owner, _, member = name.rpartition(".")
+                if owner:
+                    self._given.setdefault(member, []).append((owner, source))
             for name, kinds in source.summary.made.items():
                 self._made.setdefault(name, set()).update(kinds)
         self._families: dict[str, frozenset[str]] = {}
-        self._known: dict[tuple[Use, str, str | None], tuple[Target, ...]] = {}
+        self._known: dict[tuple[Use, str, str | None], tuple[tuple[Target, ...], bool]] = {}
 
     def has(self, module: str) -> bool:
         """Whether a module is one of the project."""
         return module in self._modules
 
-    def targets(self, use: Use, source: Source, owner: str | None) -> tuple[Target, ...]:
-        """What ``use`` leads to, in the code of ``source``, inside class ``owner``."""
+    def targets(
+        self, use: Use, source: Source, owner: str | None
+    ) -> tuple[tuple[Target, ...], bool]:
+        """What ``use`` leads to, in the code of ``source``, inside class ``owner``.
+
+        And whether that is sure: not when only the name of an object tells its class.
+        """
         key = (use, source.path, owner)
         known = self._known.get(key)
         if known is None:
-            found = (
-                self._members(use, source, owner)
-                if use.member
-                else self._named(source.module, use.name, set())
-            )
-            known = self._known[key] = tuple(dict.fromkeys(found))
+            sure = True
+            if use.member:
+                found = self._members(use, source, owner)
+                if found is None:
+                    found, sure = self._guessed(use), False
+            else:
+                found = self._named(source.module, use.name, set())
+            known = self._known[key] = tuple(dict.fromkeys(found)), sure
         return known
 
     def family(self, name: str) -> frozenset[str]:
@@ -462,7 +482,8 @@ class Project:
             if called.part.owner in family
         ]
 
-    def _members(self, use: Use, source: Source, owner: str | None) -> list[Target]:
+    def _members(self, use: Use, source: Source, owner: str | None) -> list[Target] | None:
+        """The members of a class or a module the code names; None when it names neither."""
         if use.direct and use.holder in ("self", "cls") and owner is not None:
             return self._of_classes({owner}, use.name)
         if use.root in source.imports:
@@ -476,6 +497,10 @@ class Project:
                 return self._of_classes({original}, use.name)
         if use.direct and use.holder in source.summary.bases:
             return self._of_classes({use.holder}, use.name)
+        return None
+
+    def _guessed(self, use: Use) -> list[Target]:
+        """The members an object may have, going by its name or by theirs."""
         # An object: of the classes that anything called so is seen made from.
         kinds = _closure({use.holder, use.holder.removesuffix("()")}, self._made)
         kinds &= self._bases.keys()
@@ -496,10 +521,9 @@ class Project:
         found: list[Target] = [
             called for called in self._by_name.get(member, ()) if called.part.owner in family
         ]
-        for name in sorted(family):
-            for source in self._classes.get(name, ()):
-                if source.loaded(f"{name}.{member}"):
-                    found.append(Read(source, f"{name}.{member}", name))
+        for name, source in self._given.get(member, ()):
+            if name in family:
+                found.append(Read(source, f"{name}.{member}", name))
         return found
 
     def _named(self, module: str, name: str, seen: set[tuple[str, str]]) -> list[Target]:
@@ -520,7 +544,7 @@ class Project:
             for special in (*sorted(NEW_OBJECT), "__call__", "__init_subclass__"):
                 made = self._by_name.get(special, ())
                 found += [called for called in made if called.part.owner in above]
-        if source.loaded(name):
+        if name in source.summary.given:
             found.append(Read(source, name))
         if name in source.imports:
             origin, original = source.imports[name]

@@ -727,12 +727,12 @@ def _trace_kept_values(
             continue
         lines[change.old_path] = change.old_lines - analysis.language.docstring_lines(source)
     readers, starters = seen
-    traced = analysis.trace_kept_values(store, lines, readers, starters)
+    selected = {test.path: list(test.reasons) for test in selection.tests}
+    traced = analysis.trace_kept_values(store, lines, readers, starters, selected)
     if not traced:
         return
-    selected = {test.path: list(test.reasons) for test in selection.tests}
-    for nodeid, reasons in traced.items():
-        selected.setdefault(nodeid, []).extend(reasons)
+    for nodeid, reason in traced.items():
+        selected.setdefault(nodeid, []).append(reason)
     selection.tests = [
         SelectedTest(path=nodeid, reasons=tuple(dict.fromkeys(why)))
         for nodeid, why in sorted(_fold_into_wider(selected).items())
@@ -1165,13 +1165,13 @@ def _add_loaders(
         selected = [test.path for test in selection.tests if can_run(test.path)]
         if any(nodeid in ran for nodeid in selected):
             continue
-        files = {path} if is_test else set[str]()
-        if module is not None:
-            files |= {
-                str(file)
-                for file in language.test_files(config.root, config.test_paths)
-                if module in analysis.reach_into(file, {module})
-            }
+        # Not a test file pytest does not collect: of another package, in a skipped folder.
+        files = {
+            str(file)
+            for file in language.test_files(config.root, config.test_paths)
+            if (is_test and str(file) == path)
+            or (module is not None and module in analysis.reach_into(file, {module}))
+        }
         if any(nodeid.split("::", 1)[0] in files for nodeid in selected):
             continue
         if results is None:

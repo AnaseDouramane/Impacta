@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import ast
+import warnings
 from collections import deque
 
 from impacta.discovery import kept
@@ -15,8 +16,19 @@ def parse(source: str) -> ast.Module:
     tracer, the rules), so the tree is shared: callers may keep what they
     work out on its nodes, but never change the tree itself.
     """
-    tree: ast.Module = kept(("ast", source), lambda: ast.parse(source))
+    tree: ast.Module = kept(("ast", source), lambda: parse_quietly(source))
     return tree
+
+
+def parse_quietly(source: str | bytes, filename: str = "<unknown>") -> ast.Module:
+    """``ast.parse``, without what Python has to say about the code (``"\\d"`` in a string).
+
+    It is said when the code runs; here it would only be printed among the
+    results, or turn into an error under ``python -W error``.
+    """
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore")
+        return ast.parse(source, filename=filename)
 
 
 _DEFINITIONS = "_impacta_definitions"

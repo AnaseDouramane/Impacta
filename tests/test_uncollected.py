@@ -215,3 +215,24 @@ def test_a_new_data_file_runs_its_new_case_only(git_repo: GitRepo) -> None:
     run = _run(root, "pytest", "-v", "-p", "no:cacheprovider", "--impacta")
     assert "test_case[delta_new] PASSED" in run
     assert "1 passed" in run, run
+
+
+def test_a_file_outside_the_test_paths_is_not_loaded(git_repo: GitRepo) -> None:
+    # Another package of a monorepo, whose tests need what is not installed here.
+    git_repo.write(".gitignore", ".impacta/\n__pycache__/\n")
+    git_repo.write(
+        "pyproject.toml",
+        "[project]\nname = 'shop'\nversion = '0'\n\n"
+        "[tool.pytest.ini_options]\ntestpaths = ['core/tests']\n",
+    )
+    git_repo.write("core/tests/test_core.py", "LIMIT = 1\n\n\ndef test_core():\n    assert LIMIT\n")
+    other = "other/tests/test_other.py"
+    git_repo.write(other, "import missing\n\n\ndef test_other():\n    assert missing\n")
+    git_repo.commit("shop")
+    root = git_repo.root
+    assert "1 passed" in _run(root, "pytest", "-q", "-p", "no:cacheprovider", "--impacta")
+
+    # What it runs on import is another thing now.
+    (root / other).write_text("import missing, os\n\n\ndef test_other():\n    assert missing\n")
+    assert "test_other.py" not in _run(root, "impacta", "select").split("Not traced")[0]
+    assert "error" not in _run(root, "pytest", "-q", "-p", "no:cacheprovider", "--impacta")

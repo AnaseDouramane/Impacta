@@ -58,7 +58,7 @@ def _reached(sources: list[Source], start: str) -> set[str]:
     return {
         f"{target.path}:{target.part.owner or ''}.{target.part.name}"
         for use in here.uses(part)
-        for target in project.targets(use, here, part.owner)
+        for target in project.targets(use, here, part.owner)[0]
         if isinstance(target, Called)
     }
 

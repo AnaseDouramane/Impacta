@@ -1023,10 +1023,40 @@ class CoverageMap:
                 found[nodeid] = set(hit)
         return found
 
-    def line_sets(self, path: str) -> list[tuple[int, list[str]]]:
-        """Each set of lines of ``path`` that tests ran, as bits, with those tests."""
+    def line_sets(
+        self, path: str, among: Collection[str] | None = None
+    ) -> list[tuple[int, list[str]]]:
+        """Each set of lines of ``path`` that tests ran, as bits, with those tests.
+
+        Only the tests ``among`` some, when given: on a large suite, asking for
+        a few of them takes far less than reading what every test ran.
+        """
+        if among is not None:
+            found: dict[bytes, list[str]] = {}
+            for numbits, nodeid in self.connection.execute(
+                "SELECT lines.numbits, test.nodeid FROM coverage "
+                "JOIN lines ON lines.id = coverage.lines_id "
+                "JOIN test ON test.id = coverage.test_id "
+                "WHERE coverage.file_id = (SELECT id FROM file WHERE path = ?) "
+                "AND coverage.test_id IN ("
+                "SELECT id FROM test WHERE nodeid IN (SELECT value FROM json_each(?)))",
+                (path, json.dumps(list(among))),
+            ):
+                found.setdefault(bytes(numbits), []).append(str(nodeid))
+            return [(int.from_bytes(lines, "little"), tests) for lines, tests in found.items()]
         masks, tests = self._file_coverage(path)
         return [(mask, tests.get(lines_id, [])) for lines_id, mask in masks.items()]
+
+    def line_counts(self, path: str) -> list[tuple[int, int]]:
+        """Each set of lines of ``path`` that tests ran, as bits, with how many tests did."""
+        rows = self.connection.execute(
+            "SELECT lines.numbits, ran.tests FROM lines JOIN ("
+            "SELECT lines_id, COUNT(*) AS tests FROM coverage "
+            "WHERE file_id = (SELECT id FROM file WHERE path = ?) GROUP BY lines_id"
+            ") AS ran ON ran.lines_id = lines.id",
+            (path,),
+        )
+        return [(int.from_bytes(bytes(numbits), "little"), int(tests)) for numbits, tests in rows]
 
     def _file_coverage(self, path: str) -> tuple[dict[int, int], dict[int, list[str]]]:
         """The distinct line sets recorded for ``path``, as integer bit sets, and their tests.

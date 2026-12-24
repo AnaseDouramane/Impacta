@@ -8,10 +8,21 @@ from dataclasses import dataclass, field
 from pathlib import Path, PurePosixPath
 
 from impacta.bindings import Untraceable
-from impacta.calling import Called, Project, Source, Use, Uses, as_bits, functions
+from impacta.calling import (
+    Called,
+    Project,
+    Read,
+    Source,
+    Target,
+    Use,
+    Uses,
+    as_bits,
+    bits,
+    functions,
+)
 from impacta.discovery import Module
 from impacta.graph import DependencyGraph
-from impacta.import_time import ImportTimeTracer
+from impacta.import_time import ImportTimeTracer, TracedChange
 from impacta.imports import ImportStatement, absolute_module
 from impacta.keeping import (
     CALLS,
@@ -19,8 +30,9 @@ from impacta.keeping import (
     MEMBER,
     PROGRAM_RUNNERS,
     PROGRAM_STARTERS,
+    STATE,
     Keeper,
-    values_of,
+    made_with,
 )
 from impacta.outlines import Outline, OutlineCache
 from impacta.parsing import parse
@@ -29,17 +41,114 @@ from impacta.store import CoverageMap, file_sha
 Place = tuple[str, int]  # a function: its file, and the first line of its body
 
 
-@dataclass
+# Up to so many tests, the map is asked what those ran, not what every test did.
+_FEW = 1000
+# A value that tests share is made by the first of each run that asks for it: by a few.
+# When more did, most of them must get to the change for it to go into the value.
+_HANDFUL = 10
+# Unless it is near: so many calls away at most, each to a function the code names.
+_NEAR = 3
+
+
+@dataclass(eq=False)
 class _Kept:
-    """A keeper of the project, with the tests that made it keep something, as bits."""
+    """A keeper of the project, and the file it is in."""
 
     source: Source
     keeper: Keeper
-    makers: int
+    makers: int  # how many tests made the value
 
     @property
     def place(self) -> Place:
         return self.source.path, self.keeper.first
+
+    @property
+    def is_made_often(self) -> bool:
+        return self.makers > _HANDFUL
+
+    def made_by_most(self, tests: int) -> bool:
+        """Whether what ``tests`` ran can go into the value, though others made it too."""
+        return not self.is_made_often or 2 * tests.bit_count() >= self.makers
+
+
+class _Runs:
+    """The tests that ran some lines: all those of the map, or ``among`` some."""
+
+    def __init__(self, store: CoverageMap, tests: _Tests, among: list[str] | None = None) -> None:
+        self._store = store
+        self._tests = tests
+        self._among = among
+        self._groups: dict[tuple[str, int], list[tuple[int, int]]] = {}
+        self._known: dict[tuple[str, int], int] = {}
+
+    def running(self, path: str, lines: int, body: int = 0) -> int:
+        """The tests that ran one of some lines of a file, all in the ``body`` of a function."""
+        key = path, lines
+        known = self._known.get(key)
+        if known is None:
+            known = 0
+            for ran, tests in self._grouped(path, body) if body else self._read(path):
+                if ran & lines:
+                    known |= tests
+            self._known[key] = known
+        return known
+
+    def _read(self, path: str) -> list[tuple[int, int]]:
+        """The sets of lines of a file that tests ran, each with those tests."""
+        groups = self._groups.get((path, 0))
+        if groups is None:
+            groups = self._groups[path, 0] = [
+                (ran, self._tests.as_bits(tests))
+                for ran, tests in self._store.line_sets(path, self._among)
+            ]
+        return groups
+
+    def _grouped(self, path: str, body: int) -> list[tuple[int, int]]:
+        """The same for one function, where few sets differ."""
+        groups = self._groups.get((path, body))
+        if groups is None:
+            merged: dict[int, int] = {}
+            for ran, tests in self._read(path):
+                if inside := ran & body:
+                    merged[inside] = merged.get(inside, 0) | tests
+            groups = self._groups[path, body] = list(merged.items())
+        return groups
+
+
+class _Tests:
+    """The tests of the map, to hold sets of them as bits."""
+
+    def __init__(self, nodeids: list[str]) -> None:
+        self._nodeids = nodeids
+        self._index = {nodeid: index for index, nodeid in enumerate(nodeids)}
+        self._size = len(nodeids) // 8 + 1
+        self.all = (1 << len(nodeids)) - 1
+
+    def as_bits(self, nodeids: Iterable[str]) -> int:
+        found = bytearray(self._size)
+        for nodeid in nodeids:
+            index = self._index.get(nodeid)
+            if index is not None:
+                found[index >> 3] |= 1 << (index & 7)
+        return int.from_bytes(found, "little")
+
+    def named(self, tests: int) -> list[str]:
+        return [
+            self._nodeids[start * 8 + place]
+            for start, eight in enumerate(tests.to_bytes(self._size, "little"))
+            if eight
+            for place in range(8)
+            if eight >> place & 1
+        ]
+
+
+@dataclass
+class _Step:
+    """A function, a name or a kept value that a search goes through."""
+
+    tests: int  # those that can get to it, as bits
+    reached: int = 0  # those that get to something altered from it
+    before: list[tuple[_Step, int]] = field(default_factory=list)  # with the tests coming from each
 
 
 @dataclass
@@ -58,15 +167,15 @@ class KeptValues:
     _tracer: ImportTimeTracer | None = None
     _hashes: dict[str, str] = field(default_factory=dict)
     _by_base: dict[str, list[str]] = field(default_factory=dict)
-    _tests: list[str] = field(default_factory=list)
-    _bit: dict[str, int] = field(default_factory=dict)
-    _ran: dict[tuple[str, int], int] = field(default_factory=dict)
-    _made_with: dict[str, dict[Keeper, Uses]] = field(default_factory=dict)
+    _readers_of: dict[tuple[str, frozenset[str]], int] = field(default_factory=dict)
+    _tests: _Tests = field(init=False)
+    _runs: _Runs = field(init=False)
     # What the change alters: functions, with the tests that ran the changed lines;
     # keepers, and the globals they fill; the tests that read a changed file, and
     # those that started a program which may have.
     _changed: dict[Place, int] = field(default_factory=dict)
     _altered: set[Place] = field(default_factory=set)
+    _cached: set[Place] = field(default_factory=set)  # functions that do not run each time
     _altered_names: set[tuple[str, str]] = field(default_factory=set)
     _readers: int = 0
     _starters: int = 0
@@ -77,46 +186,41 @@ class KeptValues:
         affected: Mapping[str, set[int]],
         readers: Collection[str],
         starters: Collection[str] = (),
-    ) -> dict[str, list[str]]:
-        """The tests that a kept value takes a change to.
+        chosen: Collection[str] = (),
+    ) -> dict[str, str]:
+        """The tests that a kept value takes a change to, with why, beside those ``chosen``.
 
         The value is made by changed ``lines``, by ``affected`` ones (the same
         as before, but they read something else now), from a changed file
         (``readers`` are the tests that read one), or by a program that may use
         changed files (``starters`` are the tests that ran one).
         """
-        found: dict[str, list[str]] = {}
+        found: dict[str, str] = {}
         outside = bool(readers or starters)
         if not outside and not any(lines.values()) and not any(affected.values()):
             return found
-        self._tests = self.store.test_ids()
-        self._bit = {nodeid: 1 << index for index, nodeid in enumerate(self._tests)}
-        self._readers = self._as_tests(readers)
-        self._starters = self._as_tests(starters) | self._readers
+        self._tests = _Tests(self.store.test_ids())
+        self._runs = _Runs(self.store, self._tests)
+        left = self._tests.all & ~self._tests.as_bits(self._expand(chosen))
+        if not left:
+            return found
+        self._readers = self._tests.as_bits(readers)
+        self._starters = self._tests.as_bits(starters) | self._readers
         sources = self._sources()
         starts = self._start(lines, affected, sources)
         if not self._changed and not outside:
             return found
         project = Project(sources)
-        waiting = []
-        for source, keepers in sources.items():
-            for keeper in keepers:
-                makers = self._running(source.path, keeper.stores)
-                if makers:
-                    waiting.append(_Kept(source, keeper, makers))
+        waiting = self._waiting(sources, project)
         touched = self._starters
         for tests in self._changed.values():
             touched |= tests
         # A value made with another kept value changes with it: go on while some do.
-        while True:
-            new = [
-                kept
-                for kept in waiting
-                if kept.makers & touched and self._reaches(kept, starts, project)
-            ]
+        while left:
+            new = self._reached(waiting, starts, touched, project)
             if not new:
-                return found
-            waiting = [kept for kept in waiting if not any(kept is other for other in new)]
+                break
+            waiting = [kept for kept in waiting if kept not in new]
             for kept in new:
                 given = self._given(kept, project)
                 if not given:
@@ -127,9 +231,11 @@ class KeptValues:
                 keeper = kept.keeper
                 name = f"{keeper.owner}.{keeper.name}" if keeper.owner else keeper.name
                 reason = f"is given what {name}() of {kept.source.path} keeps, made by changed code"
-                for index, nodeid in enumerate(self._tests):
-                    if given >> index & 1:
-                        found.setdefault(nodeid, []).append(reason)
+                found |= dict.fromkeys(self._tests.named(given & left), reason)
+                left &= ~given
+                if not left:
+                    break
+        return found
 
     def _start(
         self,
@@ -144,17 +250,17 @@ class KeptValues:
             read = as_bits(affected.get(source.path, ()))
             if not changed and not read:
                 continue
-            same = self._same_code(source) if changed else set()
+            same = self._same_code(source, changed) if changed else set()
             for part in source.summary.parts:
                 inside = (read if part.first in same else read | changed) & part.bits
-                tests = self._running(source.path, inside)
+                tests = self._runs.running(source.path, inside)
                 if tests:
                     starts[source.path, part.first] = inside
                     self._changed[source.path, part.first] = tests
         return starts
 
-    def _same_code(self, source: Source) -> set[int]:
-        """The functions of a file that only moved, or are only laid out anew."""
+    def _same_code(self, source: Source, changed: int) -> set[int]:
+        """The functions holding changed lines that only moved, or are only laid out anew."""
         now = self._read_current(source.path)
         try:
             tree = parse(now) if now is not None else None
@@ -162,123 +268,222 @@ class KeptValues:
             tree = None
         if tree is None:
             return set()
-        after = {(owner, node.name, ast.dump(node)) for node, owner in functions(tree)}
+        before = [
+            (owner, node)
+            for node, owner in functions(parse(source.text))
+            if changed & bits(node.body[0].lineno, node.end_lineno or node.body[0].lineno)
+        ]
+        names = {(owner, node.name) for owner, node in before}
+        after = {
+            (owner, node.name, ast.dump(node))
+            for node, owner in functions(tree)
+            if (owner, node.name) in names
+        }
         return {
             node.body[0].lineno
-            for node, owner in functions(parse(source.text))
+            for owner, node in before
             if (owner, node.name, ast.dump(node)) in after
         }
 
-    def _reaches(self, kept: _Kept, starts: Mapping[Place, int], project: Project) -> bool:
-        """Whether something altered goes into making a kept value.
+    def _waiting(
+        self, sources: Mapping[Source, tuple[Keeper, ...]], project: Project
+    ) -> list[_Kept]:
+        """The keepers of values that tests can share, and that some made."""
+        waiting = []
+        for source, keepers in sources.items():
+            counts = self.store.line_counts(source.path) if keepers else []
+            for keeper in keepers:
+                if keeper.kind != STATE:
+                    self._cached.add((source.path, keeper.first))
+                if keeper.state and all(_is_module(name, source, project) for name in keeper.state):
+                    continue  # event.remove(...) calls a function, and fills nothing
+                makers = sum(tests for ran, tests in counts if ran & keeper.stores)
+                if makers:
+                    waiting.append(_Kept(source, keeper, makers))
+        return waiting
 
-        From what the value is made with to what that can call, and on: only
-        what the tests that made the value ran, one step after the other.
+    def _reached(
+        self,
+        waiting: Iterable[_Kept],
+        starts: Mapping[Place, int],
+        touched: int,
+        project: Project,
+    ) -> list[_Kept]:
+        """The kept values that something altered goes into the making of.
+
+        From what each value is made with to what that can call, and on: only
+        what the tests that made the value ran, one step after the other, and
+        only the ``touched`` tests, as no other gets to anything altered. The
+        steps are shared: a large project has hundreds of values made with
+        the same functions.
         """
-        own = starts.get(kept.place, 0) & kept.keeper.decides
-        if own and self._running(kept.source.path, own) & kept.makers:
-            return True
-        seen: dict[tuple[str, int | str], int] = {}
-        made_with = self._made_with.get(kept.source.path)
-        if made_with is None:
-            made_with = self._made_with[kept.source.path] = values_of(parse(kept.source.text))
-        uses = made_with.get(kept.keeper, {})
-        pending = [(kept.source, kept.keeper.owner, uses, kept.makers)]
+        found = []
+        runs = self._among(touched)
+        searched: list[tuple[_Kept, _Step]] = []
+        makers = 0
+        for kept in waiting:
+            path, keeper = kept.source.path, kept.keeper
+            tests = touched & runs.running(path, keeper.stores)
+            if not tests:
+                continue
+            # The objects that many tests fill are their own, unless some made none.
+            many = keeper.in_object and kept.is_made_often
+            if many and not tests & ~self._making(keeper, runs, project):
+                continue
+            own = starts.get(kept.place, 0) & keeper.decides
+            made = own and runs.running(path, own) & tests
+            if made or not kept.made_by_most(tests):
+                if made or self._is_near(kept, tests, runs, project):
+                    found.append(kept)
+                continue
+            searched.append((kept, _Step(tests)))
+            makers |= tests
+        runs = self._among(makers)
+        steps: dict[tuple[str, int | str], _Step] = {}
+        pending: list[tuple[_Step, Source, str | None, Uses, int]] = []
+        for kept, step in searched:
+            uses = made_with(parse(kept.source.text), kept.keeper)
+            pending.append((step, kept.source, kept.keeper.owner, uses, kept.keeper.bits))
         while pending:
-            source, owner, uses, alive = pending.pop()
+            step, source, owner, uses, body = pending.pop()
             for use, lines in uses.items():
-                tests = alive & self._running(source.path, lines) if lines else alive
+                tests = step.tests
+                if lines:
+                    tests &= runs.running(source.path, lines, body)
                 if not tests:
                     continue
                 if tests & self._readers and use.name in FILE_READERS:
-                    return True
+                    step.reached |= tests & self._readers
                 if tests & self._starters and _starts_program(use, source, project):
-                    return True
-                for target in project.targets(use, source, owner):
-                    if isinstance(target, Called):
-                        place = (target.path, target.part.first)
-                        if place in self._altered and place != kept.place:
+                    step.reached |= tests & self._starters
+                for target in self._targets(use, lines, source, owner, body, runs, project):
+                    place = target.part.first if isinstance(target, Called) else target.name
+                    following = steps.get((target.path, place))
+                    if following is None:
+                        following = self._step(target, makers, runs)
+                        steps[target.path, place] = following
+                        if following.reached != following.tests:
+                            pending.append(_inside(target, following))
+                    if following.tests & tests:
+                        following.before.append((step, tests))
+        grown = [step for step in (*steps.values(), *(s for _, s in searched)) if step.reached]
+        while grown:
+            step = grown.pop()
+            for earlier, tests in step.before:
+                more = step.reached & tests & ~earlier.reached
+                if more:
+                    earlier.reached |= more
+                    grown.append(earlier)
+        for kept, step in searched:
+            if step.reached and (
+                kept.made_by_most(step.reached) or self._is_near(kept, step.reached, runs, project)
+            ):
+                found.append(kept)
+        return found
+
+    def _is_near(self, kept: _Kept, tests: int, runs: _Runs, project: Project) -> bool:
+        """Whether something altered goes into a value in a few calls, all sure."""
+        source, keeper = kept.source, kept.keeper
+        uses = made_with(parse(source.text), keeper)
+        following = [(_Step(tests), source, keeper.owner, uses, keeper.bits)]
+        for _ in range(_NEAR):
+            current, following = following, []
+            for step, inside, owner, used, body in current:
+                for use, lines in used.items():
+                    ran = step.tests & (runs.running(inside.path, lines, body) if lines else -1)
+                    targets, sure = project.targets(use, inside, owner) if ran else ((), False)
+                    for target in targets if sure else ():
+                        after = self._step(target, ran, runs)
+                        if after.reached:
                             return True
-                        ran = tests & self._running(target.path, target.part.bits)
-                        new = ran & ~seen.get(place, 0)
-                        if not new:
-                            continue
-                        seen[place] = seen.get(place, 0) | new
-                        if self._changed.get(place, 0) & new and place != kept.place:
-                            return True
-                        next_uses = target.source.uses(target.part)
-                        pending.append((target.source, target.part.owner, next_uses, new))
-                    else:
-                        if (target.path, target.name) in self._altered_names:
-                            return True
-                        name = (target.path, target.name)
-                        new = tests & ~seen.get(name, 0)
-                        if new:
-                            seen[name] = seen.get(name, 0) | new
-                            given = target.source.loaded(target.name)
-                            pending.append((target.source, target.owner, given, new))
+                        if after.tests:
+                            following.append(_inside(target, after))
         return False
+
+    def _targets(
+        self,
+        use: Use,
+        lines: int,
+        source: Source,
+        owner: str | None,
+        body: int,
+        runs: _Runs,
+        project: Project,
+    ) -> tuple[Target, ...]:
+        """What a use leads to; a guess counts when most tests that ran the use ran that too."""
+        targets, sure = project.targets(use, source, owner)
+        if sure or not lines or not targets:
+            return targets
+        ran = 0
+        for target in targets:
+            # A cached function runs for one test, and others call it too.
+            if isinstance(target, Read) or (target.path, target.part.first) in self._cached:
+                return targets
+            ran |= runs.running(target.path, target.part.bits, target.part.bits)
+        using = runs.running(source.path, lines, body)
+        return targets if 2 * (using & ran).bit_count() >= using.bit_count() else ()
+
+    def _among(self, tests: int) -> _Runs:
+        """What ran some tests: asked of the map for them alone when they are few."""
+        if tests.bit_count() > _FEW:
+            return self._runs
+        return _Runs(self.store, self._tests, self._tests.named(tests))
+
+    def _step(self, target: Target, makers: int, runs: _Runs) -> _Step:
+        if isinstance(target, Read):
+            altered = (target.path, target.name) in self._altered_names
+            return _Step(makers, makers if altered else 0)
+        place = target.path, target.part.first
+        if place in self._altered:
+            return _Step(makers, makers)
+        tests = makers & runs.running(target.path, target.part.bits, target.part.bits)
+        return _Step(tests, tests & self._changed.get(place, 0))
+
+    def _making(self, keeper: Keeper, runs: _Runs, project: Project) -> int:
+        """The tests that made an object of the class a keeper is in."""
+        made = 0
+        for called in project.makers(keeper.owner) if keeper.owner is not None else ():
+            made |= runs.running(called.path, called.part.bits, called.part.bits)
+        return made
 
     def _given(self, kept: _Kept, project: Project) -> int:
         """The tests that can be given a value made for another one."""
         source, keeper = kept.source, kept.keeper
+        others = self._tests.all
+        if keeper.in_object:
+            # A test that makes such an object is taken to use its own.
+            others &= ~self._making(keeper, self._runs, project)
         if keeper.kind == CALLS and keeper.owner is None:
-            return self._as_tests(self._reading(source, {keeper.name}))
+            return self._reading(source, {keeper.name})
         if keeper.kind in (CALLS, MEMBER) and keeper.owner is not None:
-            by_name = self._expand(self._trace().tests_reading(keeper.name))
-            given = self._as_tests(by_name & self._reading(source, {keeper.owner}))
-            return given if self._is_shared(kept, given, project) else 0
-        given = self._running(source.path, keeper.bits)
-        if not self._is_shared(kept, given, project):
-            return 0
+            # Asked first of more tests than there are: who reads the class takes long to tell.
+            given = others and others & self._of(self._trace().readers_of(keeper.name))
+            return given and given & self._reading(source, {keeper.owner})
+        given = others & self._runs.running(source.path, keeper.bits)
         if keeper.state:
-            given |= self._as_tests(self._reading(source, set(keeper.state)))
-        return given if keeper.many or keeper.state else given & ~kept.makers
+            given |= self._reading(source, set(keeper.state))
+        if not keeper.many and not keeper.state:
+            given &= ~self._runs.running(source.path, keeper.stores)
+        return given
 
-    def _is_shared(self, kept: _Kept, given: int, project: Project) -> bool:
-        """Whether tests can share the object that keeps the values, as far as one can tell.
-
-        They can when it is made on import, or when a test uses one it did not make.
-        """
-        owner = kept.keeper.owner
-        if owner is None or not kept.keeper.in_object:
-            return True
-        makers = project.makers(owner)
-        if not makers:
-            return True
-        made = 0
-        for called in makers:
-            made |= self._running(called.path, called.part.bits)
-            on_import = as_bits(self.store.import_time_lines(called.path))
-            if on_import & called.part.bits:
-                return True
-        return bool(given & ~made)
-
-    def _running(self, path: str, lines: int) -> int:
-        """The tests that ran one of some lines of a file."""
-        key = (path, lines)
-        known = self._ran.get(key)
+    def _reading(self, source: Source, names: set[str]) -> int:
+        """The tests that read ``names`` of a file, through any import of it."""
+        key = source.module, frozenset(names)
+        known = self._readers_of.get(key)
         if known is None:
-            known = 0
-            for ran, tests in self.store.line_sets(path):
-                if ran & lines:
-                    for nodeid in tests:
-                        known |= self._bit[nodeid]
-            self._ran[key] = known
+            try:
+                known = self._of(self._trace().trace_names(source.module, names, running=False))
+            except Untraceable:
+                known = self._tests.all
+            self._readers_of[key] = known
         return known
 
-    def _as_tests(self, nodeids: Iterable[str]) -> int:
-        found = 0
-        for nodeid in nodeids:
-            found |= self._bit.get(nodeid, 0)
+    def _of(self, traced: TracedChange) -> int:
+        """The tests that read something, or ran a line that does."""
+        found = self._tests.as_bits(self._expand(traced.tests))
+        for path, lines in traced.lines.items():
+            found |= self._runs.running(path, as_bits(lines))
         return found
-
-    def _reading(self, source: Source, names: set[str]) -> set[str]:
-        """The tests that read ``names`` of a file, through any import of it."""
-        try:
-            return self._expand(self._trace().trace_names(source.module, names).tests)
-        except Untraceable:
-            return set(self.store.test_ids())
 
     def _expand(self, tests: Iterable[str]) -> set[str]:
         """Test files and functions as the cases the map knows; what it does not know is new."""
@@ -330,6 +535,19 @@ class KeptValues:
         if file.is_file() and self._hashes.get(path) == file_sha(file):
             return self._read_current(path)
         return self.store.baseline_text(path)
+
+
+def _inside(target: Target, step: _Step) -> tuple[_Step, Source, str | None, Uses, int]:
+    """What a target uses, and the lines it is in."""
+    source = target.source
+    if isinstance(target, Read):
+        return step, source, target.owner, source.loaded(target.name), 0
+    return step, source, target.part.owner, source.uses(target.part), target.part.bits
+
+
+def _is_module(name: str, source: Source, project: Project) -> bool:
+    module, original = source.imports.get(name, ("", ""))
+    return bool(module) and (not original or project.has(f"{module}.{original}"))
 
 
 def _starts_program(use: Use, source: Source, project: Project) -> bool:

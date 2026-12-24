@@ -243,7 +243,8 @@ _PLUMBING = {
     "shutil",
 }
 # Callers whose file operations are the test machinery's, not the tests':
-# pytest walking folders to collect, the import system, coverage, Impacta.
+# pytest walking folders to collect, the import system, coverage, Impacta, and
+# Hypothesis, whose plugin reads every imported module looking for constants.
 _MACHINERY = {
     "_pytest",
     "pytest",
@@ -257,6 +258,8 @@ _MACHINERY = {
     "linecache",
     "tokenize",
     "site",
+    "hypothesis",
+    "_hypothesis_pytestplugin",
 }
 
 

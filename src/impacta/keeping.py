@@ -10,9 +10,9 @@ sees the change.
 from __future__ import annotations
 
 import ast
+import builtins
 from collections.abc import Callable, Iterator, Mapping
 from dataclasses import dataclass
-from functools import partial
 
 from impacta.bindings import modifications
 from impacta.calling import (
@@ -25,6 +25,8 @@ from impacta.calling import (
     uses_in,
     uses_of,
 )
+
+_BUILTINS = frozenset(dir(builtins))
 
 CALLS = "calls"  # a cached function: one value for whoever calls it
 MEMBER = "member"  # a cached method or property: one value for each object
@@ -107,25 +109,31 @@ class Keeper:
 
 def keepers(tree: ast.Module) -> list[Keeper]:
     """The keepers a file defines."""
-    return [keeper for keeper, _ in _keepers(tree)]
+    return list(_keepers(tree))
 
 
-def values_of(tree: ast.Module) -> dict[Keeper, Uses]:
-    """The keepers of a file, with what the value of each is made with."""
-    return {k: values() if callable(values) else values for k, values in _keepers(tree)}
+def made_with(tree: ast.Module, keeper: Keeper) -> Uses:
+    """What the value a keeper of the file keeps is made with."""
+    for node, owner in functions(tree):
+        if node.body[0].lineno == keeper.first:
+            if keeper.kind != STATE:
+                return uses_of(node)
+            kept = _lazy(node, owner)
+            return kept[1]() if kept is not None else {}
+    return {}
 
 
-def _keepers(tree: ast.Module) -> Iterator[tuple[Keeper, Uses | Callable[[], Uses]]]:
+def _keepers(tree: ast.Module) -> Iterator[Keeper]:
     plain = {}
     for node, owner in functions(tree):
         if owner is None:
             plain[node.name] = node
         if any(_keeps(last_name(decorator)) for decorator in node.decorator_list):
-            yield _cached(node, owner, node.name), partial(uses_of, node)
+            yield _cached(node, owner, node.name)
             continue
         kept = _lazy(node, owner)
         if kept is not None:
-            yield kept
+            yield kept[0]
     for statement in tree.body:  # parse = lru_cache(maxsize=None)(_parse)
         if not (isinstance(statement, ast.Assign) and isinstance(statement.value, ast.Call)):
             continue
@@ -135,7 +143,7 @@ def _keepers(tree: ast.Module) -> Iterator[tuple[Keeper, Uses | Callable[[], Use
             continue
         for target in statement.targets:
             if isinstance(target, ast.Name):
-                yield _cached(wrapped, None, target.id), partial(uses_of, wrapped)
+                yield _cached(wrapped, None, target.id)
 
 
 def _cached(node: Function, owner: str | None, name: str) -> Keeper:
@@ -148,8 +156,11 @@ def _cached(node: Function, owner: str | None, name: str) -> Keeper:
         _keeps(d) and ("propert" in d or d in ("reify", "lazy", "lazyattribute", "lazy_attribute"))
         for d in decorators
     )
+    in_object = member or (
+        owner is not None and not decorators & {"lru_cache", "cache", "classmethod", "staticmethod"}
+    )
     kind = MEMBER if member else CALLS
-    return Keeper(kind, owner, name, first, last, lines, lines, many=True, in_object=member)
+    return Keeper(kind, owner, name, first, last, lines, lines, many=True, in_object=in_object)
 
 
 @dataclass
@@ -163,8 +174,11 @@ class _Stored:
     item: bool = False
 
 
-def _lazy(function: Function, owner: str | None) -> tuple[Keeper, Uses] | None:
-    """What a function stores outside itself, when it makes the value by calling something."""
+def _lazy(function: Function, owner: str | None) -> tuple[Keeper, Callable[[], Uses]] | None:
+    """What a function stores outside itself, when it makes the value by calling something.
+
+    With what the value is made with, worked out only when asked for.
+    """
     changed = modifications(function)
     if not changed:
         return None
@@ -174,6 +188,7 @@ def _lazy(function: Function, owner: str | None) -> tuple[Keeper, Uses] | None:
     kept_in_default = parameters & _mutable_defaults(function)
     own = parameters & {"self", "cls"}
     lost = (parameters | {"self", "cls"}) - kept_in_default - own
+    lost |= _BUILTINS | _inner_names(function)  # list.append(items, item)
     outside = {name for name, _ in changed} - lost
     shared = {name for name in outside if (name, None) in changed} - {"self", "cls"}
     given: dict[str, list[ast.expr]] = {}  # local name -> what it is given
@@ -237,9 +252,8 @@ def _lazy(function: Function, owner: str | None) -> tuple[Keeper, Uses] | None:
     if not lines:
         return None
     # A test on the way to the value has a say in it too.
-    values += _flow(tests, given)
+    values = _distinct([*values, *_flow(tests, given)])
     first = function.body[0].lineno
-    uses = uses_in([ast.copy_location(ast.Expr(v), v) for v in values], local_names(function))
     decides = lines
     for value in values:
         decides |= _lines(value)
@@ -255,7 +269,29 @@ def _lazy(function: Function, owner: str | None) -> tuple[Keeper, Uses] | None:
         many=many,
         in_object=names == {"self"},
     )
+
+    def uses() -> Uses:
+        return uses_in([ast.copy_location(ast.Expr(v), v) for v in values], local_names(function))
+
     return keeper, uses
+
+
+def _inner_names(function: Function) -> set[str]:
+    """What is defined inside a function: other functions, their parameters, classes, imports."""
+    found: set[str] = set()
+    outside: set[str] = set()
+    for node in ast.walk(function):
+        if node is function or node is function.args:
+            continue
+        if isinstance(node, ast.FunctionDef | ast.AsyncFunctionDef | ast.ClassDef):
+            found.add(node.name)
+        if isinstance(node, ast.FunctionDef | ast.AsyncFunctionDef | ast.Lambda):
+            found |= {a.arg for a in ast.walk(node.args) if isinstance(a, ast.arg)}
+        elif isinstance(node, ast.Import | ast.ImportFrom):
+            found |= {alias.asname or alias.name.split(".")[0] for alias in node.names}
+        elif isinstance(node, ast.Global):
+            outside.update(node.names)
+    return found - outside - {"self", "cls"}
 
 
 def _mutable_defaults(function: Function) -> set[str]:
@@ -336,13 +372,21 @@ def _member(target: ast.expr) -> str | None:
 def _flow(values: list[ast.expr], sources: Mapping[str, list[ast.expr]]) -> list[ast.expr]:
     """``values``, with the expressions behind the local names they are made of."""
     found = list(values)
+    read: set[int] = set()
     seen: set[str] = set()
     for value in found:  # grows while it is read
+        if id(value) in read:
+            continue
+        read.add(id(value))
         for node in ast.walk(value):
             if isinstance(node, ast.Name) and node.id not in seen:
                 seen.add(node.id)
                 found += sources.get(node.id, [])
-    return found
+    return _distinct(found)
+
+
+def _distinct(nodes: list[ast.expr]) -> list[ast.expr]:
+    return list({id(node): node for node in nodes}.values())
 
 
 def _keeps(decorator: str) -> bool:

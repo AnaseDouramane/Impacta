@@ -237,44 +237,56 @@ class ImportTimeTracer:
                 nodeid = str(file) if test is None else f"{file}::{test}"
                 traced.add(nodeid, f"names {name}(), whose signature changed")
 
-    def trace_names(self, module: str, names: set[str]) -> TracedChange:
-        """Tests that read any of ``names`` of ``module``, through any import of it."""
+    def trace_names(self, module: str, names: set[str], *, running: bool = True) -> TracedChange:
+        """Tests that read any of ``names`` of ``module``, through any import of it.
+
+        Unless ``running``, those that do by running the library are left to
+        the caller, who gets the lines that read a name and knows who ran them.
+        """
         traced = TracedChange(names=set(names))
         state = _State(names={module: set(names)})
         if names and module in self.graph.modules:
-            self._follow(module, state, traced)
+            self._follow(module, state, traced, running=running)
         elif names:  # a module of the test code
             self._test_files(module, state, _show(state), traced)
         return traced
 
-    def tests_reading(self, attribute: str) -> set[str]:
-        """Tests that read an attribute of this name, of whatever object."""
+    def readers_of(self, attribute: str) -> TracedChange:
+        """Tests that read an attribute of this name, of whatever object, and the
+        lines outside them that do."""
         matcher = Matcher(attributes={attribute})
-        found: set[str] = set()
+        traced = TracedChange(names={attribute})
         for info in self.graph.modules.values():
-            self._running_readers(str(info.path), matcher, found)
+            self._lines_reading(str(info.path), matcher, traced)
         for file in self.test_files:
             path = str(file)
             if not is_test_file(file):
-                self._running_readers(path, matcher, found)
+                self._lines_reading(path, matcher, traced)
                 continue
             outline = self._outline(path, current=True)
             tree = self._tree(path, current=True)
             if outline is None or tree is None or not matcher.may_match_reads(outline.reads):
                 continue
             everything, tests = _reads_in_test_file(tree, matcher, set())
-            found |= {path} if everything else {f"{path}::{test}" for test in tests}
-        return found
+            for nodeid in [path] if everything else (f"{path}::{test}" for test in tests):
+                traced.add(nodeid, f"reads {attribute}")
+        return traced
 
-    def _running_readers(self, path: str, matcher: Matcher, found: set[str]) -> None:
+    def _lines_reading(self, path: str, matcher: Matcher, traced: TracedChange) -> None:
         outline, tree = self._outline(path), self._tree(path)
         if outline is None or tree is None or not matcher.may_match_reads(outline.reads):
             return
         for reader in self._uses_of(("file", path), tree, matcher, strict=False).readers:
-            found.update(self.store.tests_covering(path, set(reader.reads or reader.body)))
+            traced.lines.setdefault(path, set()).update(reader.reads or reader.body)
 
     def _follow(
-        self, module: str, state: _State, traced: TracedChange, *, spread: bool = True
+        self,
+        module: str,
+        state: _State,
+        traced: TracedChange,
+        *,
+        spread: bool = True,
+        running: bool = True,
     ) -> None:
         # A package's __main__ runs only as `python -m package`, never on import.
         changed = {module, *(name for name in state.names if name in self.graph.modules)}
@@ -319,7 +331,7 @@ class ImportTimeTracer:
                 # Only a test that ran a line reading the binding saw its new value.
                 lines = set(reader.reads or reader.body)
                 traced.lines.setdefault(path, set()).update(lines)
-                for nodeid in self.store.tests_covering(path, lines):
+                for nodeid in self.store.tests_covering(path, lines) if running else ():
                     traced.add(nodeid, f"runs {reader.name}(), which uses {shown}")
         self._test_files(module, state, shown, traced)
 

@@ -1,10 +1,11 @@
 """Outlines: what the import-time tracer needs of a file, kept on disk."""
 
 import ast
+import hashlib
 from pathlib import Path
 
 from impacta.bindings import reads
-from impacta.outlines import OutlineCache, outline_of
+from impacta.outlines import KEPT_UNUSED, OutlineCache, outline_of
 
 SOURCE = """
 import os.path as osp
@@ -70,7 +71,12 @@ def test_outlines_are_kept_by_content(tmp_path: Path) -> None:
         outline.fixtures,
         outline.requests,
     )
-    later = OutlineCache(path)
-    later.get("x = 1\n")
-    later.save()  # only what was used stays
-    assert len(OutlineCache(path)._load()) == 1
+    # What a selection does not use stays for the next ones, not for ever.
+    for number in range(KEPT_UNUSED + 1):
+        assert number == KEPT_UNUSED or len(OutlineCache(path)._load()) == number + 1
+        later = OutlineCache(path)
+        later.get(f"x = {number}\n")
+        later.save()
+    kept = OutlineCache(path)._load()
+    assert hashlib.sha256(SOURCE.encode()).hexdigest() not in kept
+    assert len(kept) == KEPT_UNUSED + 1

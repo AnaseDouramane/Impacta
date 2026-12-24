@@ -191,3 +191,174 @@ def test_settings_a_root_conftest_reads_while_pytest_starts(git_repo: GitRepo) -
     )
     (repo.root / "pyproject.toml").write_text(settings.replace("limit = 3", "limit = 4"))
     assert "tests/test_limit.py::test_limit" in _selected(repo)
+
+
+# What Hypothesis's plugin does once the tests are collected: it reads every
+# module the tests imported, looking for constants to try.
+READS_EVERY_MODULE = """\
+import sys
+from pathlib import Path
+
+
+def pytest_collection_modifyitems():
+    for module in list(sys.modules.values()):
+        file = getattr(module, "__file__", None)
+        if file and file.startswith(str(Path.cwd())):
+            Path(file).read_bytes()
+"""
+
+
+@pytest.mark.parametrize(
+    ("plugin", "reader"), [("_hypothesis_pytestplugin", False), ("tables", True)]
+)
+def test_a_plugin_that_reads_the_code_of_every_module(
+    git_repo: GitRepo,
+    tmp_path_factory: pytest.TempPathFactory,
+    monkeypatch: pytest.MonkeyPatch,
+    plugin: str,
+    reader: bool,
+) -> None:
+    site = tmp_path_factory.mktemp("site")
+    (site / f"{plugin}.py").write_text(READS_EVERY_MODULE)
+    monkeypatch.setenv("PYTHONPATH", str(site))
+    monkeypatch.setenv("PYTEST_PLUGINS", plugin)
+    repo = _project(
+        git_repo,
+        {
+            "pkg/one.py": "def one():\n    return 1\n",
+            "tests/test_one.py": "from pkg.one import one\n\n\n"
+            "def test_one():\n    assert one() == 1\n",
+        },
+    )
+    repo.write("pkg/one.py", "def one():\n    return 2\n")
+    unrelated = {"tests/test_unrelated.py::test_unrelated"} if reader else set()
+    assert _selected(repo) == {"tests/test_one.py::test_one"} | unrelated
+
+
+# A cache and a cached property that many tests go through, each with a value of its own.
+MANY = """\
+import functools
+
+from pkg.make import Options, common, value
+
+
+class Box:
+    def __init__(self, number):
+        self.number = number
+
+    @functools.cached_property
+    def content(self):
+        return value(self.number)
+
+
+@functools.lru_cache(None)
+def shared(number):
+    return common(number)
+
+
+@functools.lru_cache(None)
+def asked(number):
+    options = {"number": number}
+    return options.get("number")
+
+
+def limit():
+    options = Options()
+    return options.get("limit")
+"""
+MADE = """\
+def value(number):
+    if number == 3:
+        return rare(number)
+    return number
+
+
+def rare(number):
+    return number
+
+
+def common(number):
+    if number == 5:
+        return seldom(number)
+    return number
+
+
+def seldom(number):
+    return number
+
+
+class Options:
+    def get(self, name):
+        return name
+"""
+
+
+@pytest.mark.parametrize(
+    ("changed", "expected"),
+    [
+        # Each test fills a box of its own: only the one that got there.
+        ("def rare(number):\n", {"test_content[3]"}),
+        # The first test to ask for a number leaves it to the others.
+        ("def common(number):\n", {"test_shared", "test_given"}),
+        ("def seldom(number):\n", {"test_shared", "test_given"}),
+        # "options" is a dictionary there, whatever has that name elsewhere.
+        ("    def get(self, name):\n", {"test_asked[0]"}),
+    ],
+)
+def test_values_that_many_tests_make(git_repo: GitRepo, changed: str, expected: set[str]) -> None:
+    many = "@pytest.mark.parametrize('n', range(12))\n"
+    repo = _project(
+        git_repo,
+        {
+            "pkg/make.py": MADE,
+            "pkg/keep.py": MANY,
+            "tests/test_keep.py": "import pytest\n\n"
+            "from pkg.keep import Box, asked, limit, shared\n"
+            f"\n\n{many}def test_content(n):\n    assert Box(n).content == n\n"
+            f"\n\n{many}def test_shared(n):\n    assert shared(n) == n\n"
+            "\n\ndef test_given():\n    assert shared(0) == 0\n"
+            f"\n\n{many}def test_asked(n):\n    assert asked(n) == n\n"
+            "    assert n or limit() == 'limit'\n"
+            "\n\ndef test_asked_again():\n    assert asked(0) == 0\n",
+        },
+    )
+    indent = " " * (len(changed) - len(changed.lstrip()) + 4)
+    repo.write("pkg/make.py", MADE.replace(changed, f"{changed}{indent}assert True\n"))
+    assert _selected(repo) == {f"tests/test_keep.py::{name}" for name in expected}
+
+
+def test_an_object_shared_by_many_tests(git_repo: GitRepo) -> None:
+    repo = _project(
+        git_repo,
+        {
+            "pkg/make.py": "def value():\n    return 1\n",
+            "pkg/keep.py": "import functools\n\nfrom pkg.make import value\n\n\n"
+            "class Box:\n    def __init__(self):\n        self.name = 'box'\n\n"
+            "    @functools.cached_property\n    def content(self):\n        return value()\n\n\n"
+            "BOX = Box()\n",
+            # Each of the twelve makes the value again, as the first test of a run does.
+            "tests/test_box.py": "import pytest\n\nfrom pkg.keep import BOX\n\n\n"
+            "@pytest.mark.parametrize('n', range(12))\ndef test_box(n):\n"
+            "    vars(BOX).pop('content', None)\n    assert BOX.content == 1\n\n\n"
+            "def test_given():\n    assert BOX.content == 1\n",
+        },
+    )
+    repo.write("pkg/make.py", "def value():\n    return 2\n")
+    assert "tests/test_box.py::test_given" in _selected(repo)
+
+
+def test_what_python_says_about_the_code_is_not_printed(
+    git_repo: GitRepo, recwarn: pytest.WarningsRecorder
+) -> None:
+    repo = _project(
+        git_repo,
+        {
+            "pkg/text.py": "def digits():\n    return '\\d'\n",
+            "tests/test_text.py": "from pkg.text import digits\n\n\n"
+            "def test_digits():\n    assert len(digits()) == 2\n",
+        },
+    )
+    repo.write("pkg/text.py", "def digits():\n    return '\\d+'\n")
+    recwarn.clear()
+    assert _selected(repo) == {"tests/test_text.py::test_digits"}
+    assert not recwarn.list

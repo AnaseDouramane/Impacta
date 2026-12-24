@@ -7,6 +7,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from impacta.log import event, get_logger
+from impacta.parsing import parse_quietly
 
 logger = get_logger("imports")
 
@@ -39,7 +40,7 @@ def extract_imports(source: str | bytes, filename: str = "<source>") -> list[Imp
     ``pytest_plugins`` are imported too, by pytest. Bytes are read in the
     encoding they declare.
     """
-    tree = ast.parse(source, filename=filename)
+    tree = parse_quietly(source, filename)
     collector = _ImportCollector()
     collector.visit(tree)
     collector.imports += [
