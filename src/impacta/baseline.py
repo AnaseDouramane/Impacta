@@ -26,6 +26,7 @@ from typing import cast
 
 from impacta.git import ChangedFile, FileLineChanges, GitError, run_git
 from impacta.parsing import definitions, parse
+from impacta.reaching import reaching
 
 # Directories that never hold project files worth tracking.
 SKIPPED_DIRS = frozenset(
@@ -367,32 +368,22 @@ def line_changes(
         opcodes = diff_many([(old_text, new_text)])[0]
     python = path.endswith((".py", ".pyi"))
     blocks = _blocks(old_text) if python else None
-    trivia: dict[str, set[int] | None] = {}  # worked out once some change looks like it
-
-    split: dict[str, list[str]] = {}
-
-    def only_trivia(text: str, start: int, end: int) -> bool:
-        if not python:
-            return False
-        key = "old" if text is old_text else "new"
-        if key not in split:
-            split[key] = _lines(text)
-        lines = split[key]
-        if not all(_maybe_trivia(lines, n) for n in range(start, end)):
-            return False  # most changes: code, seen without parsing anything
-        if key not in trivia:
-            trivia[key] = python_trivia(text)
-        known = trivia[key]
-        return known is not None and all(n in known for n in range(start, end))
-
+    # Lines that are no code: the change may be one comment for another.
+    old_trivia = (python_trivia(old_text) if python else None) or set()
+    new_trivia = (python_trivia(new_text) if python else None) or set()
     new_lines: list[str] | None = None
+    reached, placed = _reaching(old_text, new_text, opcodes) if python else (set(), set())
+    change.old_lines |= reached
     for tag, i1, i2, j1, j2 in opcodes:
         if tag == "equal":
             continue
-        if only_trivia(old_text, i1 + 1, i2 + 1) and only_trivia(new_text, j1 + 1, j2 + 1):
+        added = set(range(j1 + 1, j2 + 1)) - new_trivia
+        if python and not added and old_trivia.issuperset(range(i1 + 1, i2 + 1)):
             continue  # only comments and blank lines: nothing runs differently
         if i2 > i1:
             change.old_lines.update(range(i1 + 1, i2 + 1))
+        elif added and placed >= added:
+            pass  # inside a function: what it stands on is among the lines reached
         elif blocks is not None:  # pure insertion after old line i1
             if new_lines is None:
                 new_lines = new_text.splitlines()
@@ -401,6 +392,27 @@ def line_changes(
             change.old_lines.update(n for n in (i1, i1 + 1) if n > 0)
         change.new_lines.update(range(j1 + 1, j2 + 1))
     return change
+
+
+def _reaching(old_text: str, new_text: str, opcodes: list[Opcode]) -> tuple[set[int], set[int]]:
+    """The old lines run by the tests that get to what changed inside functions,
+    and the new lines they stand for."""
+    try:
+        old, new = parse(old_text), parse(new_text)
+    except (SyntaxError, ValueError):
+        return set(), set()
+    deleted: set[int] = set()
+    added: set[int] = set()
+    kept: dict[int, int] = {}
+    for tag, i1, i2, j1, j2 in opcodes:
+        if tag == "equal":
+            kept.update(zip(range(j1 + 1, j2 + 1), range(i1 + 1, i2 + 1), strict=True))
+        else:
+            deleted.update(range(i1 + 1, i2 + 1))
+            added.update(range(j1 + 1, j2 + 1))
+    deleted -= python_trivia(old_text) or set()
+    added -= python_trivia(new_text) or set()
+    return reaching(old, new, deleted, added, kept)
 
 
 def _indent_of(lines: list[str], number: int) -> int | None:

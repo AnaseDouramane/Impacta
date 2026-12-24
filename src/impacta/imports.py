@@ -108,7 +108,7 @@ class _ImportCollector(ast.NodeVisitor):
         )
 
     def visit_If(self, node: ast.If) -> None:
-        if _is_type_checking(node.test):
+        if is_type_checking(node.test):
             self._type_checking_depth += 1
             for child in node.body:
                 self.visit(child)
@@ -138,7 +138,7 @@ def pytest_plugins(tree: ast.Module) -> list[tuple[str, int]]:
     return found
 
 
-def _is_type_checking(test: ast.expr) -> bool:
+def is_type_checking(test: ast.expr) -> bool:
     if isinstance(test, ast.Name):
         return test.id == "TYPE_CHECKING"
     if isinstance(test, ast.Attribute):

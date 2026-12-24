@@ -146,9 +146,17 @@ version can change behaviour or configuration.
 
 ### Fixed
 
+- Code added inside a function could select no test at all: beside a blank line, a
+  comment or the end of a branch no test took, the lines next to it said nothing about
+  who gets there. The statement that follows in the same block now does, or the one
+  before, or the header of the block. The same goes for a new `else:`, `except` or
+  `case`, for a `global` that goes, and with `--base` for a line taken out before the map
+  was recorded. In random edits of random functions, one run in ten that changed was
+  missed; now none in 37,000.
 - Tests a change could break were not selected when the change reached them through:
   - a value another test had made: `lru_cache`, `cached_property`, a global or an
-    attribute filled on first use, a singleton;
+    attribute filled on first use (of an object other tests share, even when a test
+    makes one of its own), a singleton;
   - a registration: `@register(...)`, a new subclass, a metaclass or
     `__init_subclass__` filling a table that other tests read;
   - a file read, listed or looked for by a Python process the test starts, one that
@@ -164,6 +172,14 @@ version can change behaviour or configuration.
   selects 278 tests in a few seconds, not all of them after more than seven minutes).
 - With Hypothesis installed, any change to a module selected every test: its pytest
   plugin reads the code of all imported modules, which counted as the tests reading it.
+- A method added to a class or removed from it selects the tests that ran it and those
+  that reach code asking for it by name, no longer everything that uses the class (Django
+  REST framework's new `BooleanField.iter_options`: 47 test functions instead of 286).
+  The whole class still counts when other code may call the method: Python (`__eq__`), a
+  library the class extends, a decorator, a base class that needs it to make an object, or
+  code run on import that goes through all a class has (a metaclass, `dir(cls)`).
+- An import under `if TYPE_CHECKING:` that changes no longer counts as a change: no
+  running code reads it.
 - Python's warnings about the code read (`invalid escape sequence`) are not printed
   during a selection.
 - The map of a project installed with setuptools (`pip install -e .`) was never recorded:

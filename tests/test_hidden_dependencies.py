@@ -35,6 +35,12 @@ def _selected(repo: GitRepo) -> set[str]:
     return set(select(load_config(repo.root)).nodeids)
 
 
+def _reached(repo: GitRepo) -> set[str]:
+    """The tests selected for what they do, not only to see that a file still loads."""
+    tests = select(load_config(repo.root)).tests
+    return {t.path for t in tests if any(not reason.startswith("loads ") for reason in t.reasons)}
+
+
 def test_a_data_file_read_through_a_built_path(git_repo: GitRepo) -> None:
     repo = _project(
         git_repo,
@@ -347,6 +353,26 @@ def test_an_object_shared_by_many_tests(git_repo: GitRepo) -> None:
     assert "tests/test_box.py::test_given" in _selected(repo)
 
 
+def test_an_object_shared_by_tests_that_make_their_own(git_repo: GitRepo) -> None:
+    repo = _project(
+        git_repo,
+        {
+            "pkg/make.py": "def value():\n    return 1\n",
+            "pkg/keep.py": "from pkg.make import value\n\n\n"
+            "class Box:\n    def __init__(self):\n        self._content = None\n\n"
+            "    def content(self):\n        if self._content is None:\n"
+            "            self._content = value()\n        return self._content\n\n\n"
+            "BOX = Box()\n",
+            "tests/test_box.py": "from pkg.keep import BOX, Box\n\n\n"
+            "def test_first():\n    assert BOX.content() == 1\n\n\n"
+            # It has a box of its own, and is given what test_first put in the other.
+            "def test_second():\n    assert Box() is not BOX\n    assert BOX.content() == 1\n",
+        },
+    )
+    repo.write("pkg/make.py", "def value():\n    return 2\n")
+    assert _selected(repo) == {"tests/test_box.py::test_first", "tests/test_box.py::test_second"}
+
+
 def test_what_python_says_about_the_code_is_not_printed(
     git_repo: GitRepo, recwarn: pytest.WarningsRecorder
 ) -> None:
@@ -362,3 +388,241 @@ def test_what_python_says_about_the_code_is_not_printed(
     recwarn.clear()
     assert _selected(repo) == {"tests/test_text.py::test_digits"}
     assert not recwarn.list
+
+
+# A class whose instance the whole module reads, one that has to have its method,
+# and one with a method no test runs.
+MARKS = """\
+from __future__ import annotations
+
+import abc
+from typing import TYPE_CHECKING
+
+if TYPE_CHECKING:
+    from collections.abc import Callable
+
+
+class Mark:
+    def copy(self):
+        return self
+
+    def __copy__(self):
+        return self
+
+
+class Task(abc.ABC):
+    @abc.abstractmethod
+    def run(self):
+        ...
+
+
+class Print(Task):
+    def run(self):
+        return 1
+
+
+class Idle:
+    def rest(self):
+        return 2
+
+
+NONE = Mark()
+
+
+def pick(value=NONE):
+    return "none" if value is NONE else value
+
+
+class Maker:
+    def make(self, how: Callable):
+        return how()
+
+
+def call(how: Callable):
+    return how()
+"""
+
+
+@pytest.mark.parametrize(
+    ("before", "after", "expected"),
+    [
+        # Only the tests that ran the method: the others never saw it.
+        ("    def __copy__(self):\n        return self\n", "", {"test_copy"}),
+        ("    def copy(self):\n        return self\n\n", "", {"test_copy"}),
+        # Nothing makes the object without the method.
+        ("    def run(self):\n        return 1\n", "    pass\n", {"test_run", "test_made"}),
+        # No test ran it: whoever names the class may still ask for it.
+        ("    def rest(self):\n        return 2\n", "    pass\n", {"test_idle"}),
+        # An import for the type checker, that no running code read.
+        ("Callable", "Iterable", {"test_call"}),
+    ],
+)
+def test_a_method_or_a_type_that_goes(
+    git_repo: GitRepo, before: str, after: str, expected: set[str]
+) -> None:
+    repo = _project(
+        git_repo,
+        {
+            "pkg/marks.py": MARKS,
+            "tests/test_marks.py": "import copy\n\n"
+            "from pkg.marks import NONE, Idle, Maker, Print, call, pick\n\n\n"
+            "def test_copy():\n    assert copy.copy(NONE).copy() is NONE\n\n\n"
+            "def test_pick():\n    assert pick() == 'none'\n\n\n"
+            "def test_run():\n    assert Print().run() == 1\n\n\n"
+            "def test_made():\n    assert Print() is not None\n\n\n"
+            "def test_idle():\n    assert hasattr(Idle, 'rest')\n\n\n"
+            "def test_maker():\n    assert Maker()\n\n\n"
+            "def test_call():\n    assert call(lambda: 3) == 3\n",
+        },
+    )
+    repo.write("pkg/marks.py", MARKS.replace(before, after))
+    assert _reached(repo) == {f"tests/test_marks.py::{name}" for name in expected}
+
+
+SHAPES = """\
+import json
+
+import attr
+
+
+class Shape:
+    def area(self):
+        return 1
+
+
+class Square(Shape):
+    pass
+
+
+class Encoder(json.JSONEncoder):
+    pass
+
+
+class Visitor:
+    def visit(self, kind):
+        return getattr(self, "visit_" + kind, self.other)()
+
+    def other(self):
+        return "other"
+
+
+@attr.s
+class Point:
+    x = attr.ib(default=0)
+
+
+class Listed(type):
+    def __init__(cls, name, bases, given):
+        super().__init__(name, bases, given)
+        cls.known = [key for key in given if not key.startswith("_")]
+
+
+class Form(metaclass=Listed):
+    def fields(self):
+        return self.known
+
+
+def register(cls):
+    REGISTERED.extend(key for key in dir(cls) if not key.startswith("_"))
+    return cls
+
+
+REGISTERED = []
+
+
+@register
+class Command:
+    def names(self):
+        return REGISTERED
+
+
+class Record:
+    def __init__(self):
+        self.__dict__.update({"kind": 1})
+
+    def public(self):
+        return [key for key in dir(self) if not key.startswith("_")]
+
+    def held(self):
+        return list(self.__dict__), type(self).__dict__["kind_of"]
+
+    kind_of = "record"
+
+
+def described(shape):
+    return shape.area()
+
+
+def flat(shape):
+    return isinstance(shape, Shape)
+"""
+
+
+ZOOM = "    def zoom(self):\n        return 0\n\n"
+
+
+@pytest.mark.parametrize(
+    ("after", "added", "expected"),
+    [
+        # Nothing asks for it yet, but for a method that lists what an object has.
+        ("class Square(Shape):\n", ZOOM, {"test_public"}),
+        ('    kind_of = "record"\n', f"\n{ZOOM}", {"test_public"}),
+        # It takes the place of the one its base class has.
+        (
+            "class Square(Shape):\n",
+            "    def area(self):\n        return 2\n",
+            {"test_area", "test_public"},
+        ),
+        # Called by a name made up while running, by Python, by the library it extends.
+        (
+            "class Visitor:\n",
+            "    def visit_leaf(self):\n        return 'leaf'\n\n",
+            {"test_visit", "test_public"},
+        ),
+        (
+            "class Square(Shape):\n",
+            "    def __eq__(self, other):\n        return False\n",
+            {"test_area", "test_flat"},
+        ),
+        (
+            "class Encoder(json.JSONEncoder):\n",
+            "    def default(self, o):\n        return 'made'\n",
+            {"test_encoder"},
+        ),
+        # By a decorator from another library, when the object is made.
+        (
+            "    x = attr.ib(default=0)\n",
+            "\n    @x.validator\n    def check(self, attribute, value):\n        assert value\n",
+            {"test_point"},
+        ),
+        # Listed on import, by its metaclass and by what the class is given to.
+        ("class Form(metaclass=Listed):\n", ZOOM, {"test_form"}),
+        ("class Command:\n", ZOOM, {"test_command"}),
+    ],
+)
+def test_a_method_that_comes(git_repo: GitRepo, after: str, added: str, expected: set[str]) -> None:
+    repo = _project(
+        git_repo,
+        {
+            "attr.py": "class ib:\n    def __init__(self, default):\n        pass\n\n"
+            "    def validator(self, check):\n        return check\n\n\n"
+            "def s(cls):\n    return cls\n",
+            "pkg/shapes.py": SHAPES,
+            "tests/test_shapes.py": "import pytest\n\nfrom pkg import shapes\n\n\n"
+            "def test_area():\n    assert shapes.described(shapes.Square()) == 1\n\n\n"
+            "def test_flat():\n    assert shapes.flat(shapes.Square())\n\n\n"
+            "def test_visit():\n    assert shapes.Visitor().visit('leaf') == 'other'\n\n\n"
+            "def test_encoder():\n    with pytest.raises(TypeError):\n"
+            "        shapes.Encoder().encode(object())\n\n\n"
+            "def test_point():\n    assert shapes.Point().x is not None\n\n\n"
+            "def test_form():\n    assert len(shapes.Form().fields()) == 1\n\n\n"
+            "def test_command():\n    assert len(shapes.Command().names()) == 1\n\n\n"
+            "def test_public():\n    assert len(shapes.Record().public()) == 4\n\n\n"
+            "def test_held():\n    assert shapes.Record().held() == (['kind'], 'record')\n\n\n"
+            "def test_listed():\n    assert len(vars(shapes.Record)) == 8\n",
+        },
+    )
+    repo.write("pkg/shapes.py", SHAPES.replace(after, after + added))
+    # test_listed reads all that a class has, whatever the class.
+    expected = expected | {"test_listed"}
+    assert _reached(repo) == {f"tests/test_shapes.py::{name}" for name in expected}

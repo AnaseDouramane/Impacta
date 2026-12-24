@@ -231,6 +231,14 @@ def changed_lines(root: Path, base: str, head: str | None = None) -> list[FileLi
     return changes
 
 
+def file_at(root: Path, commit: str, path: str) -> str | None:
+    """The text of a file at a commit, None when it is not there."""
+    try:
+        return run_git(root, "show", f"{check_ref(commit)}:./{path}")
+    except GitError:
+        return None
+
+
 def parse_unified_diff(diff: str) -> list[FileLineChanges]:
     """Parse ``git diff -U0`` output into per-file line changes."""
     files: list[FileLineChanges] = []

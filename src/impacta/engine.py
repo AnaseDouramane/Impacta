@@ -25,6 +25,7 @@ from impacta.git import (
     GitError,
     changed_lines,
     check_ref,
+    file_at,
     run_git,
     working_tree_changes,
 )
@@ -509,11 +510,29 @@ def _narrow_to_base(
             FileLineChanges(
                 old_path=earlier.new_path,
                 new_path=earlier.new_path,
-                old_lines=set(earlier.new_lines),
+                old_lines=earlier.new_lines | _reached_since(root, base, earlier, store),
                 new_lines=set(earlier.new_lines),
             )
         )
     return sorted(files.values(), key=lambda c: c.path), line_changes
+
+
+def _reached_since(root: Path, base: str, change: FileLineChanges, store: CoverageMap) -> set[int]:
+    """The lines, as the map has them, that ran for the tests getting to a change since ``base``.
+
+    A line that was taken out is in no version the map knows: seen backwards,
+    from the map to ``base``, it is a line put in.
+    """
+    path = change.new_path
+    if path is None or change.old_path is None or not path.endswith((".py", ".pyi")):
+        return set()
+    now, before = store.baseline_text(path), file_at(root, base, change.old_path)
+    if now is None or before is None:
+        return set()
+    now = now.replace("\r\n", "\n")
+    return line_changes(
+        path, now, before.replace("\r\n", "\n"), old_size=len(now), new_size=len(before)
+    ).old_lines
 
 
 def _check_environment(

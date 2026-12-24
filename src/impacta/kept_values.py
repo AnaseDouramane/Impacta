@@ -451,8 +451,13 @@ class KeptValues:
         source, keeper = kept.source, kept.keeper
         others = self._tests.all
         if keeper.in_object:
-            # A test that makes such an object is taken to use its own.
-            others &= ~self._making(keeper, self._runs, project)
+            # A test that makes such an object is taken to use its own, unless it
+            # asked for the value and never filled it: that one was in the object.
+            path, asked = source.path, keeper.decides & ~keeper.stores
+            filled = self._runs.running(path, keeper.stores)
+            others &= ~self._making(keeper, self._runs, project) | (
+                self._runs.running(path, asked) & ~filled if asked else 0
+            )
         if keeper.kind == CALLS and keeper.owner is None:
             return self._reading(source, {keeper.name})
         if keeper.kind in (CALLS, MEMBER) and keeper.owner is not None:

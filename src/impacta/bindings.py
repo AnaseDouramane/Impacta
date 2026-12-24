@@ -21,7 +21,9 @@ from contextlib import suppress
 from dataclasses import dataclass, field
 from typing import cast
 
+from impacta.imports import is_type_checking
 from impacta.parsing import definitions, parse
+from impacta.reaching import runs_anything
 
 # Names whose change affects a module in ways that name lookups do not show.
 _OPAQUE_NAMES = {"__getattr__", "__dir__", "__path__", "__builtins__"}
@@ -57,6 +59,16 @@ class Bindings:
     # form: its decorators from elsewhere (``app.route``), and its base classes.
     decorators: set[str] = field(default_factory=set)
     bases: set[str] = field(default_factory=set)
+    # Methods, by class and name, that the other side does not have under this name and
+    # with these decorators; of a comparison, those that went. And those that came.
+    methods: dict[tuple[str, str], ast.FunctionDef | ast.AsyncFunctionDef] = field(
+        default_factory=dict
+    )
+    added: dict[tuple[str, str], ast.FunctionDef | ast.AsyncFunctionDef] = field(
+        default_factory=dict
+    )
+    # Names imported only under ``if TYPE_CHECKING:``, which no running code can read.
+    unrun: set[str] = field(default_factory=set)
 
 
 def changed_bindings(source: str, lines: Iterable[int], other: str | None = None) -> Bindings:
@@ -88,6 +100,7 @@ def changed_bindings(source: str, lines: Iterable[int], other: str | None = None
         # Even with no line changed on this side (lines only deleted): the
         # imports are compared with the other side's, which has them all.
         result.imports = _module_imports(tree.body)
+        result.unrun = result.imports.keys() - _module_imports(tree.body, run=True).keys()
     if not wanted:
         return result
     _visit_block(tree.body, wanted, result, scope, owner=None)
@@ -105,12 +118,13 @@ def compare(old: Bindings, new: Bindings) -> Bindings:
 
     An import counts only for the names it adds, removes or takes from
     somewhere else. Function headers are those of the file before, whose line
-    numbers the coverage map knows.
+    numbers the coverage map knows; so are the methods, those that went.
     """
     imports = {
         name
         for name in old.imports.keys() | new.imports.keys()
         if old.imports.get(name) != new.imports.get(name)
+        and not all(name in side.unrun or name not in side.imports for side in (old, new))
     }
     result = Bindings(
         names=old.names | new.names | imports,
@@ -119,6 +133,8 @@ def compare(old: Bindings, new: Bindings) -> Bindings:
         signatures=dict(old.signatures),
         decorators=old.decorators | new.decorators,
         bases=old.bases | new.bases,
+        methods=dict(old.methods),
+        added=dict(new.methods),
     )
     for owner, name in new.signatures.keys() - old.signatures.keys():
         # Its lines before the change are unknown: follow it by name instead.
@@ -276,9 +292,16 @@ class Matcher:
     attributes: set[str] = field(default_factory=set)
     module_attributes: set[str] = field(default_factory=set)
     modules: set[str] = field(default_factory=set)
+    # The attributes are only read by name: no ``getattr(x, name)`` can mean one.
+    spelled: bool = False
 
     def __bool__(self) -> bool:
         return bool(self.names or self.attributes or self.module_attributes)
+
+    @property
+    def wild(self) -> bool:
+        """Whether a read by a name worked out at run time may be one of the attributes."""
+        return not self.spelled and bool(self.attributes - _NOT_BY_NAME)
 
     def matches(self, node: ast.AST) -> bool:
         """Whether ``node`` reads a changed binding."""
@@ -291,8 +314,7 @@ class Matcher:
             return True
         anything = attributes.get(ANY_ATTRIBUTE)
         if anything is not None and (
-            self.attributes - _NOT_BY_NAME
-            or (self.module_attributes and not self.modules.isdisjoint(anything))
+            self.wild or (self.module_attributes and not self.modules.isdisjoint(anything))
         ):
             return True
         return any(
@@ -309,9 +331,7 @@ class Matcher:
     ) -> bool:
         """``may_match``, given what the tree reads (``reads(tree)``)."""
         names, attributes = found
-        if ANY_ATTRIBUTE in attributes and (
-            self.attributes - _NOT_BY_NAME or self.module_attributes
-        ):
+        if ANY_ATTRIBUTE in attributes and (self.wild or self.module_attributes):
             return True
         return not (
             self.names.isdisjoint(names)
@@ -366,7 +386,7 @@ def read_lines(
         for root, span in index.attributes[attribute]:
             if anywhere or root in matcher.modules:
                 add(span)
-    wild = matcher.attributes - _NOT_BY_NAME
+    wild = matcher.wild
     if (wild or matcher.module_attributes) and ANY_ATTRIBUTE in index.attributes:
         for root, span in index.attributes[ANY_ATTRIBUTE]:
             if wild or root in matcher.modules:
@@ -608,10 +628,16 @@ def _visit_block(
                     # A route's parameters are part of what its application knows.
                     result.names |= _registries(statement, scope, strict=False)
                 else:
-                    _bind(result, _function_names(statement, owner), owner)
+                    if owner is None:
+                        result.names.add(statement.name)
+                    else:
+                        result.methods[(owner, statement.name)] = statement
                     result.names |= _registries(statement, scope)
                 result.decorators |= _foreign_decorators(statement, scope)
                 result.headers.append(statement)
+            elif header & wanted and _was_empty(statement, owner, scope):
+                # A call left no trace of it: who calls it can only be found by name.
+                result.signatures[(owner, statement.name)] = statement
             if _docstring_lines(statement) & wanted:
                 _docstring_changed(result, statement, _function_names(statement, owner), owner)
                 if _reads_its_docstring(statement):
@@ -633,6 +659,9 @@ def _visit_block(
             elif _docstring_lines(statement) & wanted:
                 _docstring_changed(result, statement, {statement.name}, owner)
             _visit_block(statement.body, wanted, result, scope, owner=statement.name)
+            continue
+        if isinstance(statement, ast.If) and is_type_checking(statement.test):
+            _visit_block(statement.orelse, wanted, result, scope, owner)
             continue
         if isinstance(statement, ast.If | ast.Try | ast.With | ast.For | ast.While):
             inner = [child for child in _children(statement) if _spans(child) & wanted]
@@ -747,6 +776,20 @@ def _shape(function: ast.FunctionDef | ast.AsyncFunctionDef, owner: str | None) 
     return f"{owner}:shape:{type(function).__name__}:{function.name}:{decorators}"
 
 
+def _was_empty(
+    function: ast.FunctionDef | ast.AsyncFunctionDef, owner: str | None, scope: _Scope
+) -> bool:
+    """Whether a function held only a docstring, and has code on the other side."""
+    if runs_anything(function.body) or _filled(function, owner) not in scope.known:
+        return False
+    return not any(ast.unparse(d).endswith("overload") for d in function.decorator_list)
+
+
+def _filled(function: ast.FunctionDef | ast.AsyncFunctionDef, owner: str | None) -> str:
+    """Says that a function of this name has code in its body."""
+    return f"{owner}:filled:{function.name}"
+
+
 def _prints(statements: list[ast.stmt], owner: str | None) -> set[str]:
     """Prints of every statement that runs at import time, nested ones included."""
     prints = set()
@@ -754,6 +797,8 @@ def _prints(statements: list[ast.stmt], owner: str | None) -> set[str]:
         prints.add(_print(statement, owner))
         if isinstance(statement, ast.FunctionDef | ast.AsyncFunctionDef):
             prints.add(_shape(statement, owner))
+            if runs_anything(statement.body):
+                prints.add(_filled(statement, owner))
         if isinstance(statement, ast.ClassDef):
             prints |= _prints(statement.body, statement.name)
         elif isinstance(statement, ast.If | ast.Try | ast.With | ast.For | ast.While):
@@ -761,15 +806,20 @@ def _prints(statements: list[ast.stmt], owner: str | None) -> set[str]:
     return prints
 
 
-def _module_imports(statements: list[ast.stmt]) -> dict[str, str]:
-    """Every name a module binds by importing, outside functions and classes."""
+def _module_imports(statements: list[ast.stmt], *, run: bool = False) -> dict[str, str]:
+    """Every name a module binds by importing, outside functions and classes.
+
+    With ``run``, without those only a type checker imports.
+    """
     origins: dict[str, str] = {}
     for statement in statements:
         if isinstance(statement, ast.Import | ast.ImportFrom):
             with suppress(Untraceable):  # a star import binds names no one can list
                 origins.update(import_origins(statement))
+        elif run and isinstance(statement, ast.If) and is_type_checking(statement.test):
+            origins.update(_module_imports(statement.orelse, run=run))
         elif isinstance(statement, ast.If | ast.Try | ast.With | ast.For | ast.While):
-            origins.update(_module_imports(list(_children(statement))))
+            origins.update(_module_imports(list(_children(statement)), run=run))
     return origins
 
 

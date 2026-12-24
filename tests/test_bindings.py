@@ -3,6 +3,7 @@ import ast
 import pytest
 
 from impacta.bindings import (
+    Bindings,
     Matcher,
     ModuleUse,
     Untraceable,
@@ -58,6 +59,15 @@ def lines_of(text: str) -> set[int]:
     return {i for i, line in enumerate(SOURCE.splitlines(), 1) if text in line}
 
 
+def added(source: str, lines: set[int], other: str | None = None) -> Bindings:
+    """What the lines rebind when the change adds them, a method by its class and name."""
+    found = compare(Bindings(), changed_bindings(source, lines, other=other))
+    for class_name, name in found.added:
+        found.names.add(class_name)
+        found.attributes |= set() if name.startswith("__") else {name}
+    return found
+
+
 @pytest.mark.parametrize(
     ("marker", "names"),
     [
@@ -70,13 +80,13 @@ def lines_of(text: str) -> set[int]:
     ],
 )
 def test_changed_bindings_name_what_a_statement_binds(marker: str, names: set[str]) -> None:
-    assert changed_bindings(SOURCE, lines_of(marker)).names == names
+    assert added(SOURCE, lines_of(marker)).names == names
 
 
 def test_class_members_are_attributes() -> None:
     assert changed_bindings(SOURCE, lines_of("sides = 4")).attributes == {"sides"}
-    assert changed_bindings(SOURCE, lines_of("def area")).attributes == {"area"}
-    assert changed_bindings(SOURCE, lines_of("def __init__")).attributes == set()
+    assert added(SOURCE, lines_of("def area")).attributes == {"area"}
+    assert added(SOURCE, lines_of("def __init__")).attributes == set()
 
 
 def test_an_import_counts_only_for_what_it_binds_differently() -> None:
@@ -112,7 +122,7 @@ def test_a_changed_header_lists_the_function_for_its_callers() -> None:
     bindings = changed_bindings(SOURCE, lines_of("def area"))
     assert [f.name for f in bindings.headers] == ["area"]
     # A dunder method is reached through its class.
-    assert changed_bindings(SOURCE, lines_of("def __init__")).names == {"Shape"}
+    assert added(SOURCE, lines_of("def __init__")).names == {"Shape"}
 
 
 def test_decorators_of_a_registry_object_rebind_it() -> None:
@@ -255,9 +265,9 @@ def test_a_signature_change_is_for_the_callers_not_a_rebinding() -> None:
     assert list(old.signatures) == [("_XFail", "__call__")]
     # A new decorator, or a new name, still rebinds it.
     renamed = after.replace("def __call__", "def invoke")
-    assert changed_bindings(renamed, {6}, other=before).attributes == {"invoke"}
+    assert added(renamed, {6}, other=before).attributes == {"invoke"}
     decorated = after.replace("    def __call__", "    @staticmethod\n    def __call__")
-    assert changed_bindings(decorated, {6, 7}, other=before).names == {"_XFail"}
+    assert added(decorated, {6, 7}, other=before).names == {"_XFail"}
 
 
 def test_reads_match_a_plain_walk() -> None:

@@ -57,9 +57,11 @@ ref are kept, which is how CI asks about a pull request alone.
 ## From a diff to tests
 
 1. **Line numbers.** The diff is taken from the map's copy of each file, so changed
-   line numbers match what the map recorded. A pure insertion has no old line, so the
-   lines around it count: code inserted into a function body runs whenever its
-   neighbours run.
+   line numbers match what the map recorded. New code in a function has no old line,
+   so the code around it counts: the statement that follows it in the same block, which
+   ran for the same tests; with none, the one before it, or the header of the block. The
+   lines right beside it would not do: a blank line, a comment or the end of a branch not
+   taken says nothing about who gets there.
 2. **Lines inside function bodies** select exactly the tests that ran them, and those
    that depend on a module whose import ran them, below.
 3. **A changed function signature** selects the tests that run the function's body:
@@ -143,8 +145,14 @@ file before and after the change and finds the names whose binding changed:
   adding `reduce` to `from functools import partial` rebinds `reduce` alone;
 - an assignment rebinds its targets, a `def` or `class` its name, a method call on
   one of the module's objects (`MAPPING.update(...)`) that object;
-- a changed class attribute or method rebinds its class, which is how instances and
-  subclasses are reached;
+- a changed class attribute rebinds its class, which is how instances and subclasses
+  are reached;
+- a method that comes or goes is followed by its own name: the tests that ran it, and
+  those that reach code asking an object for it. It rebinds its class when code that does
+  not show the name may call it: Python (`__eq__`), a library the class extends, a
+  decorator, a base class that has to have it (`abstractmethod`), or code run on import
+  that goes through all a class has (a metaclass, `dir(cls)`);
+- what stands under `if TYPE_CHECKING:` binds nothing, since it never runs;
 - a changed decorator or signature also selects the tests that run the function.
 
 Then it follows the names. In the changed module and in every module that can see the
@@ -235,6 +243,7 @@ added by implementing the required methods and registering it with
 | --- | --- |
 | `languages/` | What depends on the language: `python.py` |
 | `coverage_plugin.py`, `coverage.py` | Python: run pytest with per-test contexts |
+| `reaching.py` | Python: the old lines that say which tests get to new code |
 | `installed.py` | Python: find installed copies of the project and compare them with its source |
 | `imports.py`, `graph.py`, `discovery.py`, `cache.py` | Python: the import graph |
 | `importing.py` | Python: give each test the lines run by importing the modules it uses |

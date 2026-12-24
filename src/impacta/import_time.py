@@ -24,7 +24,9 @@ keeps the import graph's answer.
 from __future__ import annotations
 
 import ast
-from collections.abc import Callable, Iterable
+import builtins
+import re
+from collections.abc import Callable, Iterable, Iterator
 from contextlib import suppress
 from dataclasses import dataclass, field
 from pathlib import PurePosixPath
@@ -44,15 +46,16 @@ from impacta.bindings import (
     exported_names,
     uses,
 )
+from impacta.calling import last_name
 from impacta.discovery import is_test_file
 from impacta.graph import DependencyGraph
 from impacta.imports import ImportStatement, absolute_module, pytest_plugins
 from impacta.outlines import Outline, OutlineCache, outline_of
-from impacta.parsing import parse
+from impacta.parsing import definitions, parse
 from impacta.registering import Registering, Tables
 from impacta.rules import is_in_scope
 from impacta.store import CoverageMap
-from impacta.test_changes import is_test_class
+from impacta.test_changes import changed_tests, is_test_class
 
 SourceReader = Callable[[str], str | None]
 MAX_ROUNDS = 20
@@ -123,6 +126,7 @@ class ImportTimeTracer:
     outlines: OutlineCache | None = None
     _outlined: dict[tuple[str, bool], Outline | None] = field(default_factory=dict)
     _registering: Registering | None = None
+    _bases: dict[str, set[str]] | None = None  # the classes of the project, with their bases
 
     def trace(
         self,
@@ -160,18 +164,23 @@ class ImportTimeTracer:
         if bindings.names & {"__getattr__", "__dir__"}:
             # A module's own __getattr__ answers every attribute it lacks, by any name.
             raise Untraceable("the module's __getattr__ changed")
+        called = TracedChange(names=set())
+        for class_name, name in sorted(bindings.methods.keys() | bindings.added.keys()):
+            went = bindings.methods.get((class_name, name))
+            came = bindings.added.get((class_name, name))
+            if not self._method(path, class_name, name, went, came, called):
+                bindings.names.add(class_name)
         for (owner, name), function in bindings.signatures.items():
-            body = set(range(function.body[0].lineno, (function.end_lineno or 0) + 1))
-            if not self.store.tests_covering(path, body):
+            if not self.store.tests_covering(path, _body_of(function)):
                 # No test runs it: whoever calls it can only be found by name.
                 if owner is None:
                     bindings.names.add(name)
                 else:
                     bindings.attributes.add(name)
-        traced = TracedChange(names=bindings.names | bindings.attributes)
+        called.names = bindings.names | bindings.attributes
+        traced = called
         for function in bindings.headers:
-            body = set(range(function.body[0].lineno, (function.end_lineno or 0) + 1))
-            for nodeid in self.store.tests_covering(path, body):
+            for nodeid in self.store.tests_covering(path, _body_of(function)):
                 traced.add(nodeid, f"runs {function.name}(), whose definition changed in {path}")
         rebound = {module: set(bindings.names)}
         if bindings.decorators or bindings.bases:
@@ -190,6 +199,188 @@ class ImportTimeTracer:
         for owner, name in bindings.signatures:
             self._replaced_by_name(module, owner, name, traced)
         return traced
+
+    def _is_abstract(self, name: str) -> bool:
+        """Whether a class may have to define a method of this name to be of any use."""
+        if name in _ABSTRACT:
+            return True
+        declared = re.compile(
+            rf"abstractmethod\b[^\n]*\n(?:[ \t]*@[^\n]*\n)*[ \t]*(?:async[ \t]+)?def {name}\b"
+        )
+        sources = (self.read_source(str(info.path)) for info in self.graph.modules.values())
+        return any(source and declared.search(source) for source in sources)
+
+    def _method(
+        self,
+        path: str,
+        class_name: str,
+        name: str,
+        went: ast.FunctionDef | ast.AsyncFunctionDef | None,
+        came: ast.FunctionDef | ast.AsyncFunctionDef | None,
+        traced: TracedChange,
+    ) -> bool:
+        """Add the tests that call a method that went or came; False to follow its class.
+
+        A method is called by its name, so the code that says the name is enough.
+        Unless Python calls it, or a library does, or code run on import.
+        """
+        if came is not None and _is_wrapped(came):
+            return False  # a validator, or a method the subclasses now have to define
+        if went is not None:
+            if self._is_abstract(name):
+                return False  # without it, no object can be made
+            if self.store.import_time_lines(path) & _body_of(went):
+                return False  # what was made on import may have used it
+            if self.store.tests_covering(path, _body_of(went)):
+                return True  # the tests that ran it are known
+            if _is_wrapped(went):
+                return False
+        if _is_special(name) or name in _ASKED_FOR or self._extends_elsewhere(class_name):
+            return False
+        found = self._asking_for(name, class_name)
+        if found is None:
+            return False
+        change = "no longer has" if came is None else "now has"
+        reason = f"uses {name}(), which {class_name} {change}"
+        for file, lines in found.lines.items():
+            traced.lines.setdefault(file, set()).update(lines)
+            for nodeid in self.store.tests_covering(file, lines):
+                traced.add(nodeid, reason)
+        for nodeid in found.tests:
+            traced.add(nodeid, reason)
+        return True
+
+    def _asking_for(self, name: str, class_name: str) -> TracedChange | None:
+        """The tests and the lines of the library that may ask a ``class_name`` for ``name``.
+
+        Those that read it by name, ran the method of a base class it takes the
+        place of, say the name or a part of it in a string, for ``getattr``, or
+        list what the class has. None when code run on import does.
+        """
+        found = self.readers_of(name, spelled=True)
+        below, above = self._family(class_name)
+        searched: list[tuple[str, set[int] | None]] = []
+        if self._listed_on_import(below):
+            return None
+        for file, tree in self._defining(above):
+            own: set[int] = set()
+            for node in definitions(tree):
+                if isinstance(node, ast.ClassDef) and node.name in above:
+                    own.update(range(node.lineno, (node.end_lineno or node.lineno) + 1))
+                    if node.name not in below:
+                        searched += [(file, _body_of(m)) for m in _methods(node) if m.name == name]
+            lines = _lines_with(tree, _MemberLists(tree))
+            if lines is not None:
+                # What stands beside a class is often given some other one.
+                here = self._outline(file)
+                beside = here is None or below.isdisjoint(here.summary.bases)
+                lines &= own if beside else own | lines - self.store.import_time_lines(file)
+            searched.append((file, lines))
+        said = _Said(name)
+        for info in self.graph.modules.values():
+            file = str(info.path)
+            if said.may_be_in(self.read_source(file) or ""):
+                searched.append((file, _lines_with(self._tree(file), said)))
+        for test_file in self.test_files:
+            file = str(test_file)
+            text = self.read_current(file) or ""
+            if said.may_be_in(text) or any(word in text for word in _MemberLists.WORDS):
+                lines = _lines_with(self._tree(file, current=True), said, lists=True)
+                if not is_test_file(test_file):
+                    searched.append((file, lines))
+                    continue
+                if lines == set():
+                    continue
+                tests = changed_tests(text, file, lines, (text, set())) if lines else None
+                for nodeid in [file] if tests is None else tests:
+                    found.add(nodeid, f"asks for {name}")
+        for file, lines in searched:
+            if lines is None:
+                return None
+            found.lines.setdefault(file, set()).update(lines)
+        for file, lines in found.lines.items():
+            if lines & self.store.import_time_lines(file):
+                return None
+        return found
+
+    def _listed_on_import(self, classes: set[str]) -> bool:
+        """Whether one of ``classes`` is handed, on import, to code that may go
+        through what it has: a decorator, or a call outside any function."""
+        for info in self.graph.modules.values():
+            text = self.read_source(str(info.path)) or ""
+            if not any(name in text for name in classes):
+                continue
+            tree = self._tree(str(info.path))
+            pending: list[ast.AST] = [tree] if tree is not None else []
+            while pending:
+                node = pending.pop()
+                given: list[ast.expr] = []
+                if isinstance(node, ast.ClassDef) and node.name in classes:
+                    given = node.decorator_list
+                elif isinstance(node, ast.Call):
+                    handed = [*node.args, *(k.value for k in node.keywords)]
+                    names = {
+                        last_name(x) for x in handed if isinstance(x, ast.Name | ast.Attribute)
+                    }
+                    given = [] if names.isdisjoint(classes) else [node.func]
+                if any(self._goes_through(last_name(function)) for function in given):
+                    return True
+                if not isinstance(node, ast.FunctionDef | ast.AsyncFunctionDef | ast.Lambda):
+                    pending.extend(ast.iter_child_nodes(node))
+        return False
+
+    def _goes_through(self, function: str) -> bool:
+        """Whether a function may list what a class it is given has."""
+        if function in _PLAIN_TAKERS:
+            return False
+        found = False
+        for info in self.graph.modules.values():
+            if f" {function}" not in (self.read_source(str(info.path)) or ""):
+                continue
+            tree = self._tree(str(info.path))
+            for node in definitions(tree) if tree is not None else ():
+                if node.name == function:
+                    found = True
+                    lists = _MemberLists(node)
+                    if any(lists(inner) for inner in ast.walk(node)):
+                        return True
+        return not found
+
+    def _family(self, class_name: str) -> tuple[set[str], set[str]]:
+        """A class with its subclasses, and those with every class they inherit from."""
+        if self._bases is None:
+            self._bases = {}
+            for info in self.graph.modules.values():
+                outline = self._outline(str(info.path))
+                for name, bases in outline.summary.bases.items() if outline is not None else ():
+                    self._bases.setdefault(name, set()).update(bases)
+        below, above = {class_name}, set[str]()
+        while more := {n for n, bases in self._bases.items() if bases & below} - below:
+            below |= more
+        pending = set(below)
+        while pending:
+            above |= pending
+            pending = {base for n in pending for base in self._bases.get(n, ())} - above
+        return below, above
+
+    def _defining(self, classes: set[str]) -> Iterator[tuple[str, ast.Module]]:
+        """The files of the library that define one of ``classes``."""
+        for info in self.graph.modules.values():
+            path = str(info.path)
+            outline = self._outline(path)
+            if outline is not None and not classes.isdisjoint(outline.summary.bases):
+                tree = self._tree(path)
+                if tree is not None:
+                    yield path, tree
+
+    def _extends_elsewhere(self, class_name: str) -> bool:
+        """Whether a class, or a subclass of it, has a base from outside the project.
+
+        That code may call its methods, by names no file here shows.
+        """
+        _, above = self._family(class_name)
+        known = self._bases.keys() if self._bases is not None else set[str]()
+        return not above - {class_name} <= known | _PLAIN_BASES
 
     def _tables(self, module: str, sources: list[str], bindings: Bindings) -> Tables:
         """The tables that take note of the definitions the change adds, removes or edits."""
@@ -251,10 +442,13 @@ class ImportTimeTracer:
             self._test_files(module, state, _show(state), traced)
         return traced
 
-    def readers_of(self, attribute: str) -> TracedChange:
+    def readers_of(self, attribute: str, *, spelled: bool = False) -> TracedChange:
         """Tests that read an attribute of this name, of whatever object, and the
-        lines outside them that do."""
-        matcher = Matcher(attributes={attribute})
+        lines outside them that do.
+
+        Unless ``spelled``, one read by a name worked out at run time may be it.
+        """
+        matcher = Matcher(attributes={attribute}, spelled=spelled)
         traced = TracedChange(names={attribute})
         for info in self.graph.modules.values():
             self._lines_reading(str(info.path), matcher, traced)
@@ -264,8 +458,10 @@ class ImportTimeTracer:
                 self._lines_reading(path, matcher, traced)
                 continue
             outline = self._outline(path, current=True)
+            if outline is None or not matcher.may_match_reads(outline.reads):
+                continue
             tree = self._tree(path, current=True)
-            if outline is None or tree is None or not matcher.may_match_reads(outline.reads):
+            if tree is None:
                 continue
             everything, tests = _reads_in_test_file(tree, matcher, set())
             for nodeid in [path] if everything else (f"{path}::{test}" for test in tests):
@@ -273,8 +469,11 @@ class ImportTimeTracer:
         return traced
 
     def _lines_reading(self, path: str, matcher: Matcher, traced: TracedChange) -> None:
-        outline, tree = self._outline(path), self._tree(path)
-        if outline is None or tree is None or not matcher.may_match_reads(outline.reads):
+        outline = self._outline(path)
+        if outline is None or not matcher.may_match_reads(outline.reads):
+            return
+        tree = self._tree(path)
+        if tree is None:
             return
         for reader in self._uses_of(("file", path), tree, matcher, strict=False).readers:
             traced.lines.setdefault(path, set()).update(reader.reads or reader.body)
@@ -369,6 +568,7 @@ class ImportTimeTracer:
             frozenset(matcher.attributes),
             frozenset(matcher.module_attributes),
             frozenset(matcher.modules),
+            matcher.spelled,
         )
         known = self._uses.get(memo)
         if known is None:
@@ -547,6 +747,192 @@ class ImportTimeTracer:
             except SyntaxError:
                 self._trees[key] = None
         return self._trees[key]
+
+
+# The methods the standard library's abstract classes (``collections.abc``) ask for.
+_ABSTRACT = frozenset(
+    {
+        *("__aiter__", "__anext__", "__await__", "__buffer__", "__call__", "__contains__"),
+        *("__delitem__", "__getitem__", "__hash__", "__iter__", "__len__", "__next__"),
+        *("__setitem__", "add", "asend", "athrow", "discard", "insert", "send", "throw"),
+    }
+)
+
+
+# What Python or its library may ask of any object it is given: a file, a mapping.
+_ASKED_FOR = frozenset(
+    {"close", "fileno", "flush", "isatty", "items", "keys", "read", "readline", "seek", "write"}
+)
+# Bases that call no method of a subclass but the special ones.
+_PLAIN_BASES = frozenset(
+    {
+        *dir(builtins),
+        *("ABC", "ABCMeta", "Generic", "Protocol", "NamedTuple", "TypedDict"),
+        *("Enum", "EnumMeta", "Flag", "IntEnum", "IntFlag", "StrEnum"),
+    }
+)
+# Decorators that leave a method to be called by its name.
+_PLAIN_DECORATORS = frozenset(
+    {
+        *("property", "cached_property", "getter", "setter", "deleter", "staticmethod"),
+        *("classmethod", "lru_cache", "cache", "contextmanager", "asynccontextmanager"),
+        *("final", "overload", "override", "wraps"),
+    }
+)
+
+# What a class may be given to, or decorated with, without its methods being listed.
+_PLAIN_TAKERS = frozenset(
+    {
+        *(set(dir(builtins)) - {"dir", "vars"}),
+        *("dataclass", "final", "runtime_checkable", "total_ordering", "unique"),
+        *("attrs", "define", "frozen", "mutable", "s"),
+        *("NewType", "TypeVar", "cast", "field", "namedtuple", "partial"),
+    }
+)
+
+
+def _is_wrapped(method: ast.FunctionDef | ast.AsyncFunctionDef) -> bool:
+    """Whether a decorator may hand the method to code that calls it on its own."""
+    return any(last_name(d) not in _PLAIN_DECORATORS for d in method.decorator_list)
+
+
+class _Said:
+    """Finds the strings that say a name, or a part of it to complete while running.
+
+    ``"visit_leaf"``, and for ``visit_leaf`` too ``"visit_" + kind``, ``"visit_%s"``
+    or ``f"{action}_leaf"``.
+    """
+
+    def __init__(self, name: str) -> None:
+        cuts = [
+            i
+            for i in range(1, len(name))
+            if (name[i - 1] == "_" and i > 1) or (name[i].isupper() and name[i - 1].islower())
+        ]
+        starts = [name[:i] for i in cuts]
+        # "leaf" alone is any word: what completes it says "visit_" itself.
+        ends = [name[i - 1 :] if name[i - 1] == "_" else name[i:] for i in cuts]
+        self._name = name
+        self._parts = [start + mark for start in starts for mark in "\"'%{"]
+        self._parts += [mark + end for end in ends for mark in ('"', "'", "%s", "}")]
+        self._said = re.compile(
+            "|".join(
+                [
+                    rf"\b{name}\b",
+                    *(rf"\b{start}(?:$|[%{{])" for start in starts),
+                    *(rf"(?:^|%s|\}}){end}\b" for end in ends),
+                ]
+            )
+        )
+
+    def may_be_in(self, text: str) -> bool:
+        return self._name in text or any(part in text for part in self._parts)
+
+    def __call__(self, node: ast.AST) -> bool:
+        return (
+            isinstance(node, ast.Constant)
+            and isinstance(node.value, str)
+            and self._said.search(node.value) is not None
+        )
+
+
+class _MemberLists:
+    """Finds the code that goes through all a class has: ``dir(x)``, ``vars(x)``,
+    ``x.__dict__.items()``, a metaclass that loops over what the class defines.
+
+    What an object holds itself (``self.__dict__``) are no methods, and
+    ``x.__dict__["name"]`` asks for one thing.
+    """
+
+    WORDS = ("dir(", "vars(", "getmembers", "__dict__")
+
+    def __init__(self, tree: ast.AST) -> None:
+        self._one: set[int] = set()  # the nodes only asked for one thing, or given more
+        self._given: set[int] = set()  # what a metaclass is given to make the class from
+        for node in ast.walk(tree):
+            if isinstance(node, ast.Subscript):
+                self._one.add(id(node.value))
+            elif isinstance(node, ast.Compare):
+                self._one.update(id(x) for x in node.comparators)
+            elif isinstance(node, ast.Assign):
+                if any(isinstance(x, ast.Attribute) and x.attr == "__dict__" for x in node.targets):
+                    self._one.update(id(x) for x in ast.walk(node.value))  # one object to another
+            elif isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute):
+                if node.func.attr in {"get", "pop", "setdefault", "update"}:
+                    self._one.add(id(node.func.value))
+                    owner = node.func.value
+                    if isinstance(owner, ast.Attribute) and owner.attr == "__dict__":
+                        self._one.update(id(y) for x in node.args for y in ast.walk(x))
+                elif node.func.attr in {"__new__", "__init__"}:
+                    self._one.update(id(x) for x in node.args)
+            elif isinstance(node, ast.FunctionDef) and node.name in {"__new__", "__init__"}:
+                given = [a.arg for a in node.args.args]
+                if len(given) == 4 and given[0] != "self":
+                    self._given.update(
+                        id(x)
+                        for x in ast.walk(node)
+                        if isinstance(x, ast.Name) and x.id == given[3]
+                    )
+
+    def __call__(self, node: ast.AST) -> bool:
+        if id(node) in self._one:
+            return False
+        if isinstance(node, ast.Call):
+            name = last_name(node.func)
+            if name == "vars":
+                return bool(node.args) and not _is_self(node.args[0])
+            return name in {"dir", "getmembers", "getmembers_static"} and bool(node.args)
+        if isinstance(node, ast.Attribute):
+            loaded = node.attr == "__dict__" and isinstance(node.ctx, ast.Load)
+            return loaded and not _is_self(node.value)
+        return id(node) in self._given
+
+
+def _is_self(node: ast.expr) -> bool:
+    return isinstance(node, ast.Name) and node.id == "self"
+
+
+def _methods(node: ast.ClassDef) -> list[ast.FunctionDef | ast.AsyncFunctionDef]:
+    return [m for m in node.body if isinstance(m, ast.FunctionDef | ast.AsyncFunctionDef)]
+
+
+def _lines_with(
+    tree: ast.Module | None, wanted: Callable[[ast.AST], bool], *, lists: bool = False
+) -> set[int] | None:
+    """The lines inside functions where a node is ``wanted``; None when one is outside them.
+
+    Docstrings and ``__all__`` say names no code asks an object for. ``lists``
+    adds the lines that go through all a class has.
+    """
+    listing = _MemberLists(tree) if tree is not None and lists else None
+    lines: set[int] = set()
+    pending: list[tuple[ast.AST, int]] = [(tree, 0)] if tree else []  # and its statement's line
+    while pending:
+        node, statement = pending.pop()
+        if wanted(node) or (listing is not None and listing(node)):
+            if not statement:
+                return None
+            lines |= {statement, getattr(node, "lineno", statement)}
+        for child in ast.iter_child_nodes(node):
+            if isinstance(child, ast.Expr) and isinstance(child.value, ast.Constant):
+                continue
+            if isinstance(child, ast.Assign) and "__all__" in {last_name(x) for x in child.targets}:
+                continue
+            inside = statement or isinstance(node, ast.FunctionDef | ast.AsyncFunctionDef)
+            if inside and isinstance(child, ast.stmt):
+                pending.append((child, child.lineno))
+            else:
+                pending.append((child, statement))
+    return lines
+
+
+def _is_special(name: str) -> bool:
+    """``__eq__``, or an enumeration's ``_missing_``: called without being named."""
+    return name.startswith("_") and name.endswith("_")
+
+
+def _body_of(function: ast.FunctionDef | ast.AsyncFunctionDef) -> set[int]:
+    return set(range(function.body[0].lineno, (function.end_lineno or 0) + 1))
 
 
 def _called_at_import(source: str, lines: set[int]) -> tuple[set[str], set[str]]:
