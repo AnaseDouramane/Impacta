@@ -215,6 +215,8 @@ def test_python_trivia_is_blank_and_comment_lines_outside_strings() -> None:
     )
     assert python_trivia(source) == {3, 4, 10}
     assert python_trivia("def f(:\n\n  (\n") is None
+    # The function stands on one line, what decorates it on others.
+    assert python_trivia('@doc("""\n\n# text\n""")\ndef f(): pass\n\n') == {6}
 
 
 def test_comment_only_edits_change_no_python_line() -> None:

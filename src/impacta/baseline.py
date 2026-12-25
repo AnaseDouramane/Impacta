@@ -671,16 +671,24 @@ def _maybe_trivia(lines: list[str], number: int) -> bool:
 
 
 def _strings(tree: ast.AST) -> list[ast.expr]:
+    """The strings of a file that go on over several lines, found once and kept."""
     found = getattr(tree, "_impacta_strings", None)
     if found is None:
         kinds = tuple(
             k for k in (ast.Constant, ast.JoinedStr, getattr(ast, "TemplateStr", None)) if k
         )
-        found = [
-            node
-            for node in ast.walk(tree)
-            if isinstance(node, kinds)
-            and (not isinstance(node, ast.Constant) or isinstance(node.value, str | bytes))
-        ]
+        found = []
+        pending = [tree]
+        while pending:
+            for node in ast.iter_child_nodes(pending.pop()):
+                line = getattr(node, "lineno", None)
+                decorated = getattr(node, "decorator_list", None)  # from lines above its own
+                if line and line == getattr(node, "end_lineno", None) and not decorated:
+                    continue  # on one line, and so is all it holds
+                pending.append(node)
+                if isinstance(node, kinds) and (
+                    not isinstance(node, ast.Constant) or isinstance(node.value, str | bytes)
+                ):
+                    found.append(node)
         tree._impacta_strings = found  # type: ignore[attr-defined]
     return cast(list[ast.expr], found)

@@ -1179,7 +1179,7 @@ def _add_loaders(
     test importing it fails: running one of them is enough to know.
     """
     config, language = analysis.config, analysis.language
-    results: dict[str, TestResult] | None = None
+    passed: list[str] | None = None  # the cheapest first
     deleted = _DeletedTests(config.root, read_before)
     # In an edited test file, only a test it still defines is sure to run.
     defined: dict[str, Collection[str]] = {}
@@ -1220,19 +1220,20 @@ def _add_loaders(
         }
         if any(nodeid.split("::", 1)[0] in files for nodeid in selected):
             continue
-        if results is None:
+        if passed is None:
             results = store.test_results()
-        passed = [n for n, r in results.items() if r.outcome == "passed" and can_run(n)]
-        candidates = [n for n in passed if n in ran] or [
-            n for n in passed if n.split("::", 1)[0] in files
-        ]
-        if candidates:
-            known = results
-            cheapest = min(candidates, key=lambda n: (known[n].duration, n))
-        elif path in files:
+            took = {n: result.duration for n, result in results.items()}
+            passed = sorted(
+                (n for n, result in results.items() if result.outcome == "passed"),
+                key=lambda n: (took[n], n),
+            )
+        cheapest = next((n for n in passed if n in ran and can_run(n)), None) or next(
+            (n for n in passed if n.split("::", 1)[0] in files and can_run(n)), None
+        )
+        if cheapest is None:
+            if path not in files:
+                continue
             cheapest = path  # a test file no test of which passed: pytest still loads it
-        else:
-            continue
         selection.tests = sorted(
             [*selection.tests, SelectedTest(path=cheapest, reasons=(LOADS.format(path),))],
             key=lambda test: test.path,
