@@ -501,73 +501,94 @@ them. At every commit Impacta and pytest-testmon pick tests with a map their own
 earlier runs keep up to date, and the whole suite runs too, as the truth. Mutants
 are injected on the lines each commit changed. Times cover everything a developer
 waits for: picking the tests and running them, with measurement on. The numbers
-are for the version that also records the files each test reads while it runs
-(see [limitations](limitations.md)), added after an outside review found data
-files reached by built paths were missed.
+were measured on December 24, 2026, after a series of fixes for changes that could
+have left out a test. The runners are shared and their speed changes from one run to
+the next, so times compare within a row, not with other rounds.
 
 | Project | Tests | Commits | Real outcome changes | Missed (Impacta / testmon) | Mutants caught (Impacta / testmon) | Tests run, median (Impacta / testmon) | Time (full / Impacta / testmon) |
 | --- | --- | --- | --- | --- | --- | --- | --- |
-| boltons | 621 | 50 | 0 | 0 / 0 | 69/69 / 69/69 | 0.4% / 0.6% | 104 s / 29 s / 26 s |
-| cachetools | 500 | 50 | 2 | 0 / 0 | 39/39 / 39/39 | 7.1% / 10.5% | 35 s / 21 s / 44 s |
-| click | 3,629 | 50 | 0 | 0 / 0 | 50/50 / 50/50 | 1.4% / 3.2% | 195 s / 202 s / 193 s |
-| cookiecutter | 383 | 50 | 4 | 0 / 0 | 6/6 / 6/6 | 1.4% / 4.2% | 141 s / 44 s / 39 s |
-| csvkit | 371 | 50 | 1 | 0 / 0 | 25/25 / 25/25 | 2.3% / 7.5% | 257 s / 36 s / 45 s |
-| django-rest-framework | 1,704 | 40 | 0 | 0 / 0 | 11/11 / 11/11 | 0.8% / 2.2% | 265 s / 68 s / 85 s |
-| fastapi | 5,244 | 25 | 0 | 0 / 0 | 6/6 / 6/6 | 6.6% / 7.1% | 1917 s / 623 s / 322 s |
-| flask | 494 | 15 | 0 | 0 / 0 | 7/7 / 7/7 | 0.8% / 4.5% | 29 s / 24 s / 38 s |
-| humanize | 878 | 50 | 0 | 0 / 0 | 25/25 / 24/25 | 3.4% / 8.1% | 87 s / 32 s / 38 s |
-| itsdangerous | 297 | 50 | 0 | 0 / 0 | 6/6 / 6/6 | 40.7% / 73.4% | 36 s / 13 s / 15 s |
-| jinja | 911 | 50 | 0 | 0 / n/a | 19/19 / n/a | 2.4% / n/a | 128 s / 97 s / n/a |
-| langchain-core | 3,121 | 40 | 0 | 0 / 0 | 7/7 / 7/7 | 1.7% / 3.2% | 897 s / 117 s / 106 s |
-| marshmallow | 1,195 | 37 | 0 | 0 / 0 | 5/5 / 5/5 | 0.9% / 1.0% | 45 s / 18 s / 23 s |
-| more-itertools | 775 | 50 | 0 | 0 / 0 | 45/45 / 45/45 | 0.7% / 0.9% | 877 s / 114 s / 1567 s |
-| pylint | 2,953 | 15 | 65 | 0 / 0 | 12/12 / 12/12 | 2.3% / 6.6% | 1636 s / 709 s / 764 s |
-| pytest | 4,884 | 12 | 0 | 0 / 0 | 5/5 / 5/5 | 1.8% / 3.7% | 1958 s / 361 s / 410 s |
-| rich | 981 | 50 | 9 | 0 / 0 | 33/33 / 31/33 | 1.5% / 2.3% | 243 s / 113 s / 113 s |
-| sphinx | 2,428 | 15 | 0 | 0 / 0 | 3/3 / 3/3 | 0.2% / 0.1% | 1198 s / 180 s / 130 s |
-| sqlalchemy | 29,116 | 2 | 0 | 0 / n/a | 0/0 / n/a | - / - | 845 s / 10 s / n/a |
-| sqlite-utils | 1,648 | 50 | 0 | 0 / 0 | 57/57 / 57/57 | 0.6% / 16.2% | 383 s / 174 s / 235 s |
-| yamllint | 432 | 50 | 0 | 0 / 0 | 16/16 / 16/16 | 2.6% / 81.6% | 327 s / 114 s / 165 s |
+| attrs | 1,432 | 50 | 0 | 0 / 0 | 3/3 / 3/3 | 0.6% / 1.2% | 425 s / 10 s / 32 s |
+| boltons | 621 | 50 | 0 | 0 / 0 | 69/69 / 69/69 | 0.4% / 0.6% | 102 s / 36 s / 25 s |
+| cachetools | 500 | 50 | 2 | 0 / 0 | 39/39 / 39/39 | 7.4% / 10.5% | 40 s / 33 s / 50 s |
+| click | 3,629 | 50 | 0 | 0 / 0 | 50/50 / 50/50 | 1.4% / 3.2% | 248 s / 274 s / 243 s |
+| cookiecutter | 383 | 50 | 4 | 0 / 0 | 6/6 / 6/6 | 1.0% / 4.2% | 94 s / 37 s / 26 s |
+| csvkit | 371 | 50 | 1 | 0 / 0 | 25/25 / 25/25 | 2.4% / 7.5% | 255 s / 39 s / 44 s |
+| django-rest-framework | 1,704 | 40 | 0 | 0 / 0 | 11/11 / 11/11 | 0.8% / 2.2% | 245 s / 76 s / 74 s |
+| fastapi | 5,244 | 25 | 0 | 0 / 0 | 6/6 / 6/6 | 12.7% / 7.1% | 1708 s / 675 s / 258 s |
+| flask | 494 | 15 | 0 | 0 / 0 | 7/7 / 7/7 | 0.8% / 4.5% | 20 s / 19 s / 26 s |
+| humanize | 878 | 50 | 0 | 0 / 0 | 25/25 / 24/25 | 4.4% / 8.1% | 62 s / 28 s / 28 s |
+| itsdangerous | 297 | 50 | 0 | 0 / 0 | 6/6 / 6/6 | 40.7% / 73.4% | 37 s / 13 s / 16 s |
+| jinja | 911 | 50 | 0 | 0 / n/a | 19/19 / n/a | 2.4% / n/a | 124 s / 98 s / n/a |
+| langchain-core | 3,121 | 40 | 0 | 0 / 0 | 7/7 / 7/7 | 1.7% / 3.2% | 768 s / 171 s / 82 s |
+| marshmallow | 1,195 | 50 | 0 | 0 / 0 | 10/10 / 10/10 | 1.1% / 2.5% | 60 s / 28 s / 37 s |
+| more-itertools | 775 | 50 | 0 | 0 / 0 | 45/45 / 45/45 | 0.7% / 0.9% | 1374 s / 99 s / 3385 s |
+| pylint | 2,953 | 15 | 65 | 0 / 0 | 12/12 / 12/12 | 3.0% / 6.6% | 2663 s / 1672 s / 1205 s |
+| pytest | 4,884 | 12 | 0 | 0 / 0 | 5/5 / 5/5 | 1.9% / 3.7% | 2926 s / 602 s / 594 s |
+| rich | 981 | 50 | 9 | 0 / 0 | 33/33 / 31/33 | 2.5% / 2.3% | 228 s / 152 s / 102 s |
+| sphinx | 2,428 | 15 | 0 | 0 / 0 | 3/3 / 3/3 | 0.3% / 0.1% | 1722 s / 317 s / 183 s |
+| sqlalchemy | 29,116 | 2 | 0 | 0 / n/a | 0/0 / n/a | - / - | 760 s / 781 s / n/a |
+| sqlite-utils | 1,648 | 50 | 0 | 0 / 0 | 57/57 / 57/57 | 0.7% / 16.2% | 428 s / 218 s / 274 s |
+| yamllint | 432 | 50 | 0 | 0 / 0 | 16/16 / 16/16 | 4.4% / 81.6% | 331 s / 117 s / 172 s |
 
-21 projects, 801 commits:
+22 projects, 864 commits:
 
 - Real outcome changes (regressions and fixes): 81. Missed by Impacta: 0; by testmon: 0.
-- Mutants caught: Impacta 446 of 446; testmon 424 of 427 (it does not run on jinja and sqlalchemy).
-- Fewer tests run than testmon on 18 of the 19 projects both run on; sphinx is the exception (0.2% against 0.1%).
-- Total time, faster than testmon on 12 of 19 projects and level on rich; over the 19,
-  2,992 s against 4,358 s. Leaving out more-itertools, where testmon reruns most of the
-  suite, 2,878 s against 2,791 s: about level.
-- Over every commit, Impacta takes 0.86 h against 3.2 h for the full suite (3.7 times faster).
+- Mutants caught: Impacta 454 of 454; testmon 432 of 435 (it does not run on jinja and sqlalchemy).
+- Every failing test selected, a stricter measure than catching the mutant: of the
+  28,756 tests the mutants make fail, Impacta leaves out 70; testmon 3,072 of 27,672.
+  67 of the 70 come from one click mutant that makes pytest itself end with an
+  error, so every test counts as failing, also those the mutant does not touch. The
+  version of December 20 left out 2,987 of 28,533.
+- Fewer tests run than testmon on 17 of the 20 projects both run on; the exceptions are
+  fastapi (12.7% against 7.1%), rich (2.5% against 2.3%) and sphinx (0.3% against 0.1%).
+- Total time, faster than testmon on 9 of 20 projects, level on humanize, slower on 10;
+  over the 20, 4,616 s against 6,856 s. That lead comes from more-itertools alone, where
+  testmon reruns most of the suite: without it, 4,517 s against 3,471 s, so testmon is
+  the faster one.
+- Over every commit, Impacta takes 1.53 h against 4.06 h for the full suite (2.7 times faster).
+
+The selections are more complete than those of December 20, and slower: that version
+was 3.7 times faster than the full suite over 21 projects, and ran fewer tests on
+several of them (rich 1.5%, yamllint 2.6%, fastapi 6.6%).
 
 Where testmon is faster, and why:
 
-- boltons and cookiecutter, by 3 and 5 s over 50 commits: within the noise of a
-  shared runner, plus a few one-test runs where a test reads a file the commit changed.
-- click, by 9 s, and langchain-core, by 11 s: the selections are already small on
-  both sides, and measuring every line a test runs costs more than testmon's lighter
-  measurement.
-- sphinx, by 50 s: one commit edits `tests/roots/test-root/markup.txt`, a data file
-  that 955 tests build their documentation from, so all of them run. testmon does
-  not track data files and runs none of them; here that is luck, since the edit
-  breaks no test, but the same blindness misses real failures elsewhere.
-- fastapi, by 301 s, the largest gap. Six commits only bump the version: they change
-  `__version__`, which 215 telemetry tests read, and Impacta runs them (54 s each
-  time), because a test that reads a value must rerun when the value changes;
-  testmon runs none. Three commits run almost the whole suite on both sides, where
-  measuring every line costs Impacta about 40 s more than testmon's lighter
-  measurement. On the one commit where the selections differ in size, Impacta runs
-  365 tests in 56 s against testmon's 4,713 in 86 s.
+- pylint, by 467 s. One commit accounts for 223 s of it: Impacta runs 1,221 tests,
+  testmon 29. On most of the others Impacta runs about as many tests or more, and
+  measuring every line they run costs more than testmon's lighter measurement.
+- fastapi, by 417 s. Five commits change `__version__`, which 215 telemetry tests
+  read, and Impacta runs them (38 to 49 s each time), because a test that reads a value
+  must rerun when the value changes; testmon runs none. Three commits run almost the
+  whole suite on both sides, where Impacta takes about 45 s more each time. One more
+  runs the whole suite in Impacta (98 s) and nothing in testmon. On the one commit
+  where the selections differ the other way, Impacta runs 365 tests in 41 s against
+  testmon's 4,712 in 56 s.
+- sphinx, by 134 s: one commit edits `tests/roots/test-root/markup.txt`, a data file
+  many tests build their documentation from. Impacta runs 1,895 tests (129 s), testmon
+  17 (7 s). testmon does not track data files; here that is luck, since the edit breaks
+  no test, but the same blindness misses real failures elsewhere.
+- langchain-core, by 89 s: a commit that only deletes a folder of generated
+  documentation runs 2,782 tests, and two releases that change the version run 450 and
+  483; testmon runs 2 each time.
+- rich, by 50 s: three commits run 955, 461 and 461 tests against 7, 15 and 15. The
+  others average less than a second each.
+- click, by 31 s: a change to `pyproject.toml` runs the whole suite (12 s), and most
+  other runs take a little longer.
+- cookiecutter, by 11 s: two packaging changes run the whole suite (9 s in all).
+- boltons, by 11 s: a fraction of a second on each run.
+- pytest, by 8 s, and django-rest-framework, by 2 s: level, within the noise of a
+  shared runner.
 
 ### Scale: 100,000 generated tests
 
 | Run | Time | Peak memory | Result |
 | --- | --- | --- | --- |
-| Plain pytest | 153.26 s | 799 MB | 100000 passed |
-| First `--impacta` (records the map) | 160.69 s | 1040 MB | 100000 passed |
-| No change | 18.56 s | 1040 MB | 100000 deselected |
-| One-line edit | 18.67 s | 1040 MB | 43 passed, 99957 deselected |
+| Plain pytest | 162.30 s | 799 MB | 100000 passed |
+| First `--impacta` (records the map) | 166.40 s | 1048 MB | 100000 passed |
+| No change | 19.53 s | 1048 MB | 100000 deselected |
+| One-line edit | 37.83 s | 1048 MB | 43 passed, 99957 deselected |
 
-Map: 51.3 MB.
+Map: 51.4 MB.
 
 ## A correction found on the way
 

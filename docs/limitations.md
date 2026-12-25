@@ -91,6 +91,11 @@ how to run it on your own repositories, which is the measurement that matters.
   had loaded, and a server a fixture stops that way is not attributed.
 - **One coverage tracer at a time.** With `pytest-cov` (or `coverage run`) measuring
   the same run, Impacta still selects but cannot update its map for that run.
+- **Some changes select far too much.** Nothing is missed, but nothing is saved either.
+  Replaying real history found three such commits: one of SQLAlchemy selects all of its
+  29,116 tests, one of rich all 955, and one of LangChain core that only deletes generated
+  documentation 2,782 of 2,817. An earlier version selected 72, 8 and 3. The cause is not
+  known yet.
 - **Overhead.** Building the map runs the suite with per-test coverage, which is slower
   than a plain run. Selected runs also record coverage to keep the map up to date.
 - **Flaky tests** are detected (both outcomes on the same code) and flagged, not fixed.
