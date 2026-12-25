@@ -53,6 +53,7 @@ from impacta.hints import READERS
 from impacta.imports import ImportStatement, absolute_module, pytest_plugins
 from impacta.outlines import Outline, OutlineCache, outline_of
 from impacta.parsing import definitions, parse
+from impacta.reaching import runs_anything
 from impacta.registering import Registering, Tables
 from impacta.rules import is_in_scope
 from impacta.store import CoverageMap
@@ -1156,6 +1157,8 @@ def _called_at_import(source: str, lines: set[int]) -> tuple[set[str], set[str]]
 
     def touched(function: ast.FunctionDef | ast.AsyncFunctionDef) -> bool:
         body = function.body
+        if not runs_anything(body):
+            return False  # an overload's "..." on the line that defines it: that one ran
         if len(body) > 1 and _is_docstring(body[0]):
             body = body[1:]  # its docstring is not code that ran
         first = body[0].lineno

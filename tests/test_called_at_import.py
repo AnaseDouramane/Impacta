@@ -97,6 +97,33 @@ def test_an_object_made_at_import_carries_its_methods(
     assert "test_other" not in found
 
 
+def test_an_overload_is_not_taken_for_a_method_run_at_import(git_repo: GitRepo) -> None:
+    # marshmallow swapped "None | T" for "T | None" in an overload of Field: the line
+    # holds the "..." too, and it had run, as every "def" does.
+    git_repo.write(".gitignore", ".impacta/\n__pycache__/\n")
+    git_repo.write("pyproject.toml", "[tool.pytest.ini_options]\npythonpath = ['src']\n")
+    git_repo.write(
+        "src/fields.py",
+        "import typing\n\n\nclass Field:\n"
+        "    @typing.overload\n    def load(self, value: None) -> None: ...\n"
+        "    @typing.overload\n    def load(\n        self, value: int\n    ) -> int | None: ...\n"
+        "    def load(self, value):\n        return value\n\n\nFIELD = Field()\n",
+    )
+    git_repo.write(
+        "tests/test_fields.py",
+        "from fields import FIELD\n\n\ndef test_field():\n    assert FIELD\n\n\n"
+        "def test_type():\n    assert type(FIELD)\n",
+    )
+    git_repo.commit("fields")
+    root = git_repo.root
+    assert "2 passed" in _run(root, "pytest", "-q", "-p", "no:cacheprovider", "--impacta")
+
+    fields = root / "src/fields.py"
+    fields.write_text(fields.read_text().replace("int | None", "None | int"))
+    # One of the two, to see that the file still loads.
+    assert "1 test(s) to run" in _run(root, "impacta", "select")
+
+
 def test_a_default_used_at_import_reaches_what_it_made(git_repo: GitRepo) -> None:
     git_repo.write(".gitignore", ".impacta/\n__pycache__/\n")
     git_repo.write("pyproject.toml", "[tool.pytest.ini_options]\npythonpath = ['src']\n")
