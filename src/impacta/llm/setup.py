@@ -12,10 +12,7 @@ from impacta.llm.usage import Prices
 OFFLINE_VARIABLE = "IMPACTA_OFFLINE"
 # The address the user lets their key and the diffs go to, besides the provider's.
 BASE_URL_VARIABLE = "IMPACTA_LLM_BASE_URL"
-NEEDS_EXTRA = (
-    "the model layer needs an extra: pip install "
-    '"impacta[llm] @ git+https://github.com/AnaseDouramane/Impacta.git"'
-)
+NEEDS_EXTRA = 'the model layer needs an extra: pip install "impacta[llm]"'
 
 
 @dataclass(frozen=True)

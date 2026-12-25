@@ -536,8 +536,7 @@ def mcp(project: ProjectOption = Path()) -> None:
         from impacta.mcp_server import create_server
     except ImportError as exc:
         typer.echo(
-            "The MCP server needs an extra: pip install "
-            '"impacta[mcp] @ git+https://github.com/AnaseDouramane/Impacta.git"',
+            'The MCP server needs an extra: pip install "impacta[mcp]"',
             err=True,
         )
         raise typer.Exit(1) from exc

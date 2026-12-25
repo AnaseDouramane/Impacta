@@ -3,255 +3,114 @@
 **Run only the tests your change affects.**
 
 [![CI](https://github.com/AnaseDouramane/Impacta/actions/workflows/ci.yml/badge.svg)](https://github.com/AnaseDouramane/Impacta/actions/workflows/ci.yml)
-[![License](https://img.shields.io/github/license/AnaseDouramane/Impacta)](LICENSE)
+[![PyPI](https://img.shields.io/pypi/v/impacta)](https://pypi.org/project/impacta/)
+[![License](https://img.shields.io/github/license/AnaseDouramane/Impacta)](https://github.com/AnaseDouramane/Impacta/blob/main/LICENSE)
 
-**[Documentation](docs/index.md)** ·
-[Quickstart](docs/quickstart.md) ·
-[Benchmark](bench/results/REPORT.md) ·
-[Changelog](CHANGELOG.md)
-
-## The problem
-
-Coding agents write code in seconds, then wait 30 to 60 minutes for CI to tell
-them whether it works. Most teams still run every test on every change, so the
-feedback loop gets slower as the test suite grows, and agents grow it fast.
-
-Most of those tests have nothing to do with the change. A fix in a date helper
-does not need the payment integration tests, but CI runs them anyway.
-
-## What Impacta does
-
-Impacta works out which tests can be affected by a change and runs only those,
-locally, before the code is pushed.
-
-- **Per-test coverage.** A coverage map records which lines each test executes.
-  A change inside a function selects only the tests that run that function.
-- **Names for import-time code.** Module-level code (imports, constants, class
-  attributes, decorators) runs outside any test. Impacta finds the names a change
-  rebinds and follows them to the code and tests that read them, across modules,
-  helpers and fixtures.
-- **Import graph.** Where neither can answer (new files, code run for its effect at
-  import), Impacta falls back to the import graph and selects every test that
-  imports the changed module, directly or not.
-- **Nothing to set up.** `pytest --impacta` records the map on its first run and
-  keeps it up to date on every run after, in the same process. Changes are found by
-  comparing file contents, so git is optional and uncommitted work counts.
-- **Safety first.** Changes that can affect everything (dependencies, the Python
-  version or pytest settings in `pyproject.toml`, lock files, an upgraded package in
-  the environment) run the full suite; a changed `conftest.py` runs every test below
-  it. A test a change affected keeps being selected until it has run and passed, even
-  if you narrowed a run with `-k` or stopped it with `-x`.
-  Every selected test comes with the reason it was selected.
-- **Fast feedback.** Tests that failed last time run first, then new tests, then the
-  rest from fastest to slowest. An optional time budget keeps the riskiest tests that fit.
-- **Beyond Python.** A changed data file, template or fixture selects the tests seen
-  reading it while they ran, however its path was built, and a file added to a folder
-  selects the tests that listed it; code naming the file counts too. For what remains,
-  an optional model layer can only add tests, never remove them. See [docs/llm.md](docs/llm.md).
-
-## Results
-
-**On projects it was never tuned on.** Seven held-out projects:
-[jinja](https://github.com/pallets/jinja),
-[cachetools](https://github.com/tkem/cachetools),
-[boltons](https://github.com/mahmoud/boltons), [rich](https://github.com/Textualize/rich),
-[yamllint](https://github.com/adrienverge/yamllint),
-[csvkit](https://github.com/wireservice/csvkit) and
-[cookiecutter](https://github.com/cookiecutter/cookiecutter). The code was frozen
-before each run, every failure was confirmed by running it again with and without
-the bug, and three kinds of change were measured:
-
-| Change | Bugs | **Impacta** | pytest-testmon | pytest-picked |
-| --- | ---: | ---: | ---: | ---: |
-| Bugs in the source, and real bug fixes undone | 152 | **152 caught, 26.8% of tests** | 143 caught, 29.1% | 66 caught, 4.6% |
-| Bugs in test code (fixtures, helpers, `conftest.py`) | 154 | **153 caught, 29.2%** | 128 caught, 34.8% | 129 caught, 8.2% |
-| Source bugs, with a map 10 commits old | 107 | **107 caught, 34.5%** | 104 caught, 70.3% | 68 caught, 7.0% |
-
-The one miss, an autouse fixture turned off, was fixed afterwards. No miss in 152
-source bugs means a miss rate below 2.5% with 95% confidence, not zero. Picking the
-same number of tests at random catches about half of them, so the selection is
-informed, not just small; the median change runs 12% of the suite, and the tests
-that fail come first, after a median 0.3% of the suite's time. A selection takes a
-median 0.13 seconds. The [validation page](docs/validation.md) has the method, the
-first round and what it found, and the
-[held-out reports](bench/results-heldout-2/REPORT.md) every number.
-
-**Against the most used plugins.** On the same held-out changes, the share of the test
-suite each tool runs, and the bugs it lets through:
-
-| | Source bugs and fixes (152) | Test-code edits (154) | Data 10 commits old (107) | Day to day, 20 commits (58) |
-| --- | --- | --- | --- | --- |
-| **Impacta** | **26.9%**, 0 missed | **29.3%**, 0 missed | **34.7%**, 0 missed | **5.5%**, 0 missed |
-| pytest-testmon | 30.9%, 0 missed¹ | 40.9%, 3 missed¹ | 72.3%, 0 missed¹ | 12.3%, 0 missed¹ |
-| pytest-picked | 4.6%, 86 missed | 8.2%, 25 missed | 7.0%, 39 missed | 0.0%, 58 missed |
-| pytest-impacted | 67.2%, 2 missed | 86.4%, 1 missed | 66.2%, 0 missed | 48.4%, 0 missed |
-| pytest-incremental | 75.6%, 0 missed | 89.9%, 8 missed | 83.0%, 0 missed | 48.2%, 0 missed |
-
-¹ testmon could not run on jinja (an internal error while saving its data), which
-leaves 9, 23, 3 and 4 changes out of its counts. Details in the
-[fourth round](docs/validation.md#fourth-round-against-the-most-used-plugins).
-
-**Day to day, with a map that keeps itself up to date.** Following the last 20
-commits of each held-out project the way a developer works, with the map updated by
-every run and never rebuilt, and two bugs put on each commit that changed source
-code: 58 of 58 caught. On the 54 bugs testmon could run on, both caught every one;
-Impacta ran 5.3% of the tests on average (median 0.6%), testmon 12.3% (median 1.4%).
-After 20 commits the updated map matches one recorded from scratch to within a dozen
-lines out of tens of thousands, all from tests that run different lines from one run
-to the next. Selecting since the last run takes a median 0.06 to 0.2 seconds. See the
-[third round](docs/validation.md#third-round-the-map-that-keeps-itself-up-to-date).
-
-**On the projects used to develop it.** 56 commits from seven other projects
-([click](https://github.com/pallets/click),
-[humanize](https://github.com/python-humanize/humanize),
-[marshmallow](https://github.com/marshmallow-code/marshmallow),
-[more-itertools](https://github.com/more-itertools/more-itertools),
-[flask](https://github.com/pallets/flask),
-[sqlite-utils](https://github.com/simonw/sqlite-utils),
-[llm](https://github.com/simonw/llm)), 141 injected bugs. Impacta's rules were
-improved by studying its misses here, so these numbers are optimistic.
-
-| Strategy | Bugs caught | Tests run (mean) | Tests run (median) |
-| --- | ---: | ---: | ---: |
-| **Impacta** | **141/141 (100%)** | **26.1%** | **8.3%** |
-| pytest-testmon | 140/141 (99.3%) | 50.0% | 51.4% |
-| pytest-picked | 122/141 (86.5%) | 24.3% | 13.3% |
-| Random tests, same number as Impacta | 73/141 (51.8%) | 26.1% | 8.3% |
-
-![Bugs caught against tests run, per strategy](bench/results-heldout-2/tradeoff.png)
-
-Impacta's advantage over testmon in tests run shrinks from half the suite on the
-development projects to a few points on the held-out ones: part of the earlier gap
-came from those projects. It is widest with older maps and real fixes. The savings
-depend on the project: from 1% of the tests on more-itertools to about half on
-yamllint. The [method](bench/README.md) and the raw results are in [`bench/`](bench).
-
-## Usage
+A pytest plugin for people, and coding agents, who run the tests all day and wait for
+them every time.
 
 ```bash
-pip install "git+https://github.com/AnaseDouramane/Impacta.git"
+pip install impacta
 pytest --impacta
 ```
 
-That is all. The first run runs your tests as usual and records which lines each one
-executes. Every run after that runs only the tests that the changes since the
-previous run can affect, and folds what they executed back into the map, so it never
-goes stale and never needs rebuilding. It works the way pytest does:
+The first run runs every test and records which lines each one executes. From then on the
+same command runs only the tests your changes can affect:
 
-- `-k`, `-m`, paths and `-x` narrow a run as usual; affected tests left out are owed a
-  run and are selected next time;
-- `pytest-xdist` (`-n 4`) works, and so does `--lf`;
-- `pytest-cov` measures the same run as usual (Python 3.12 and later). When only some tests
-  run, its report is of those, and `--cov-fail-under` waits for a full run;
-- failing tests run first, and keep running until they pass;
-- with nothing affected, pytest exits with 0.
+```text
+$ pytest --impacta
+impacta: 2 selected, 9 deselected; 1 file(s) changed since the last recorded run
+..                                                                       [100%]
+2 passed, 9 deselected in 0.02s
+```
+
+There is nothing to configure or rebuild: each run updates the record. Git is optional, and
+uncommitted work counts. Python 3.11 or later.
+
+## Does it miss failures?
+
+Measured on seven projects it was never tuned on (jinja, cachetools, boltons, rich,
+yamllint, csvkit, cookiecutter), by putting bugs in and checking that a test that fails is
+among those selected. The share of the suite each tool runs, and the bugs it misses:
+
+| | Source bugs and fixes (152) | Test-code edits (154) | Data 10 commits old (107) | Day to day (58) |
+| --- | --- | --- | --- | --- |
+| **Impacta** | **26.9%**, 0 missed | **29.3%**, 0 missed | **34.7%**, 0 missed | **5.5%**, 0 missed |
+| [pytest-testmon](https://github.com/tarpas/pytest-testmon) | 30.9%, 0 missed¹ | 40.9%, 3 missed¹ | 72.3%, 0 missed¹ | 12.3%, 0 missed¹ |
+| [pytest-picked](https://github.com/anapaulagomes/pytest-picked) | 4.6%, 86 missed | 8.2%, 25 missed | 7.0%, 39 missed | 0.0%, 58 missed |
+
+¹ testmon stopped with an error on jinja, which leaves 9, 23, 3 and 4 changes out of its
+counts.
+
+An earlier round missed one of the test-code edits, which was fixed before this one. No miss
+in 152 bugs means a miss rate below 2.5% with 95% confidence, not zero: keep a full run
+somewhere, in CI or at night. How much you save depends on the project.
+[Method and every number](https://github.com/AnaseDouramane/Impacta/blob/main/docs/validation.md) ·
+[Compared with other tools](https://github.com/AnaseDouramane/Impacta/blob/main/docs/comparison.md)
+
+## Works the way pytest does
+
+- `-k`, `-m`, paths, `-x`, `--lf` and `pytest-xdist` work. Affected tests that a run leaves
+  out are selected next time.
+- `pytest-cov` measures the same run (Python 3.12 and later). When only some tests run, its
+  report is of those, and `--cov-fail-under` waits for a full run.
+- Failing tests run first, and again until they pass.
+- A new Python or package version, or a change to the dependencies, runs every test once.
+- Data files, templates and Python programs that a test starts count too.
 
 ```bash
 impacta watch                        # rerun the affected tests on every save
-pytest --impacta-all                 # run everything and rebuild the map
+impacta select                       # which tests your changes affect, and why
 pytest --impacta --impacta-base=main # only the changes since a branch point
-pytest --impacta --impacta-env py312 # a separate map per environment (tox, CI matrix)
+pytest --impacta-all                 # every test, and a new record
 ```
 
-To make it the default, add `--impacta` to `addopts` in your pytest configuration.
-When the Python version or an installed package changes, the next run runs every
-test once (`check-environment = false` turns that off).
+To always run this way, add `--impacta` to `addopts` in your pytest settings.
 
-From the command line, with the reasons behind each choice:
+## With a coding agent
 
-```bash
-impacta select             # the tests affected by your changes, and why
-impacta select --base main # only the changes since a branch point
-impacta run                # run them and keep the map up to date
-impacta run --budget 60    # only the riskiest tests that fit in 60 seconds
-impacta map status         # what the map knows, and how much changed since
-impacta graph shop.money   # what a module imports, what depends on it, which tests reach it
-impacta check-order TEST    # find the test TEST depends on, and run them together
+One line in the instructions of your agent (`AGENTS.md`, for example) is enough:
+
+```text
+Run the tests with `pytest --impacta`: it runs those your changes affect.
 ```
 
-`impacta select --json` and `--paths-only` give output for scripts.
+There is an [MCP server](https://github.com/AnaseDouramane/Impacta/blob/main/docs/mcp.md)
+too, which gives each failure back as the failing line and the error.
 
-In CI, the GitHub Action runs only the affected tests on pull requests, the full
-suite on `main`, and checks on every full run whether selection would have missed a
-failure. See [docs/ci.md](docs/ci.md).
+## In CI
 
-For coding agents there is an MCP server (`pip install "impacta[mcp] @ git+https://github.com/AnaseDouramane/Impacta.git"`, then
-`impacta mcp`): agents call `select_tests` and `run_impacted_tests` and get
-failures back as the failing line and the error. See [docs/mcp.md](docs/mcp.md).
+The [GitHub Action](https://github.com/AnaseDouramane/Impacta/blob/main/docs/ci.md) runs
+the affected tests on pull requests and the whole suite on `main`, and reports any failure
+that selection would have missed:
 
-Ready-to-copy workflows, a pre-push hook and a sample configuration are in
-[`examples/`](examples).
-
-## Configuration
-
-Settings live in `pyproject.toml`:
-
-None of it is needed: without `src` or `tests`, the project root is used.
-
-```toml
-[tool.impacta]
-source-paths = ["src"]                # where your code lives; code outside src/ is found too
-test-paths = ["tests"]
-ignore = ["docs/*"]                   # changes that never need tests
-always-run = ["tests/test_smoke.py"]  # run whenever anything changes
-check-environment = true              # a new package version runs every test once
-measure-children = true               # code tests run in subprocesses counts too
-skip-dirs = ["tests/typing_cases"]    # never collected; default: pytest's norecursedirs
-test-files = ["test_*.py", "check_*.py"]  # default: pytest's python_files
-store-dir = ".impacta"                # where the map is kept
-
-[tool.impacta.llm]                    # optional, see docs/llm.md
-enabled = false
+```yaml
+- uses: AnaseDouramane/Impacta@v0.1.0
 ```
-
-## How it works
-
-1. A small pytest plugin switches the coverage *context* to each test's node id,
-   so every executed line is attributed to the test that ran it. Library code run by
-   importing a test file or a helper counts for the tests that use it; other lines run
-   at import time are kept apart. The map is a SQLite file in `.impacta/` that also keeps the
-   project's files as it recorded them.
-2. `select` diffs the files on disk against that copy, with git's diff algorithm, so
-   changed line numbers match what the map recorded, with or without git. `--base`
-   limits the result to files changed since a git ref.
-3. Changed lines inside function bodies select the tests that ran them. A changed
-   function signature selects the tests that run the function. Other code that
-   runs at import time is followed by the names it rebinds to the functions and
-   tests that read them. New files, and changes names cannot describe, go to the
-   import graph, built with `ast` and cached by file content hash.
-4. Rules widen the selection for changes neither method can trace, and the
-   result is ordered by recent failures, novelty and duration.
-5. After the run, the tests that ran replace their coverage, and every other test's
-   lines are renumbered through the diff, so the map moves forward with the code.
-   Tests the change affected but that did not run stay pending until they do.
 
 ## Limits
 
 - Python with pytest only.
-- Imports done dynamically (`importlib.import_module`, plugins loaded by name)
-  are not traced.
-- Non-Python files are traced when a test, or a Python process it starts, reads them,
-  or when code names them; the others are reported as untraced unless the optional
-  model layer is enabled.
-- A test whose outcome depends on another test running first (state left behind)
-  cannot be seen in coverage. Impacta points out failures nothing in the change
-  explains, and `impacta check-order` finds the pair so they always run together.
-- On Python 3.11, with `pytest-cov` measuring the same run, Impacta still selects but
-  cannot update its map (one coverage tracer at a time): add `--no-cov`.
+- A test that depends on another one running first cannot be seen in what it executes;
+  `impacta check-order` finds the pair, and they run together from then on.
+- Modules loaded by a name built at run time, environment variables, databases and network
+  services are not followed.
+- On Python 3.11, add `--no-cov` for the record to be updated in a project that uses
+  `pytest-cov`.
 
-The full list of known false negatives, and what to do about each, is in
-[docs/limitations.md](docs/limitations.md).
+[Every known limit, and what to do about it](https://github.com/AnaseDouramane/Impacta/blob/main/docs/limitations.md).
+If Impacta misses a failure, or runs far more than it should,
+[please say so](https://github.com/AnaseDouramane/Impacta/issues).
 
-## Development
+## More
 
-```bash
-git clone https://github.com/AnaseDouramane/Impacta.git
-cd Impacta
-uv sync
-uv run pre-commit install
-uv run pytest
-```
+[Quickstart](https://github.com/AnaseDouramane/Impacta/blob/main/docs/quickstart.md) ·
+[Settings](https://github.com/AnaseDouramane/Impacta/blob/main/docs/configuration.md) ·
+[How it works](https://github.com/AnaseDouramane/Impacta/blob/main/docs/architecture.md) ·
+[Examples](https://github.com/AnaseDouramane/Impacta/tree/main/examples) ·
+[Benchmark](https://github.com/AnaseDouramane/Impacta/blob/main/bench/README.md) ·
+[Changelog](https://github.com/AnaseDouramane/Impacta/blob/main/CHANGELOG.md)
 
-## License
+To work on Impacta itself: `uv sync --all-extras`, then `uv run pytest`.
 
-MIT
+MIT license.

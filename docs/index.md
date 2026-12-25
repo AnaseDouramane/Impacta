@@ -8,9 +8,9 @@ tests a change can affect and runs only those, locally or in CI, with the full
 suite kept as the safety net.
 
 ```bash
-pip install "git+https://github.com/AnaseDouramane/Impacta.git"
-impacta map build     # once: record which lines each test runs
-impacta run           # then: run the tests your changes affect
+pip install impacta
+pytest --impacta      # the first run records which lines each test runs
+pytest --impacta      # every run after: only the tests your changes affect
 ```
 
 On seven projects it was never tuned on, Impacta caught 152 of 152 bugs in the
@@ -22,6 +22,7 @@ and an eighth on a typical change.
 ## Where to go next
 
 - [Quickstart](quickstart.md): from install to a selected test run in five minutes.
+- [Settings](configuration.md): none is needed.
 - [CI](ci.md): the GitHub Action, the cached coverage map and the selection check.
 - [Coding agents](mcp.md): the MCP server and a recommended loop.
 - [Data files and the model layer](llm.md): changes that are not Python.

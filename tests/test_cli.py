@@ -238,7 +238,7 @@ def test_mcp_command_without_the_extra(
     monkeypatch.setitem(sys.modules, "impacta.mcp_server", None)
     result = runner.invoke(app, ["mcp", "--project", str(sample_project)])
     assert result.exit_code == 1
-    command = 'pip install "impacta[mcp] @ git+https://github.com/AnaseDouramane/Impacta.git"'
+    command = 'pip install "impacta[mcp]"'
     assert command in result.output
 
 

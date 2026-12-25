@@ -6,8 +6,8 @@ Python project tested with pytest. Git is optional.
 ## 1. Install and run
 
 ```bash
-pip install "git+https://github.com/AnaseDouramane/Impacta.git"
-# or: uv add --dev "git+https://github.com/AnaseDouramane/Impacta.git"
+pip install impacta
+# or: uv add --dev impacta
 pytest --impacta
 ```
 
@@ -39,6 +39,8 @@ impacta watch               # rerun the affected tests on every save
 
 ## 3. See why
 
+After an edit, before running the tests:
+
 ```bash
 impacta select
 ```
@@ -66,7 +68,7 @@ source-paths = ["mypackage"]
 test-paths = ["tests"]
 ```
 
-More ways to run:
+Every setting is on [its own page](configuration.md). More ways to run:
 
 ```bash
 impacta run --base main     # only the changes since a branch point

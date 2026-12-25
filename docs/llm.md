@@ -33,7 +33,7 @@ never costs a second call. Every call is logged with its tokens, latency and cos
 ## Setup
 
 ```bash
-pip install "impacta[llm] @ git+https://github.com/AnaseDouramane/Impacta.git"
+pip install "impacta[llm]"
 export OPENROUTER_API_KEY=...
 ```
 

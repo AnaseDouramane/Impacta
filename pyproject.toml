@@ -43,7 +43,7 @@ dependencies = [
 
 [project.urls]
 Homepage = "https://github.com/AnaseDouramane/Impacta"
-Documentation = "https://anasedouramane.github.io/Impacta/"
+Documentation = "https://github.com/AnaseDouramane/Impacta/blob/main/docs/index.md"
 Repository = "https://github.com/AnaseDouramane/Impacta"
 Issues = "https://github.com/AnaseDouramane/Impacta/issues"
 Changelog = "https://github.com/AnaseDouramane/Impacta/blob/main/CHANGELOG.md"
@@ -72,7 +72,7 @@ packages = ["src/impacta"]
 
 [tool.hatch.build.targets.sdist]
 # The benchmark's raw results and working copies are not needed to build or use Impacta.
-exclude = ["bench/results", "bench/.work", ".github"]
+exclude = ["bench/results*", "bench/.work", ".github"]
 
 [dependency-groups]
 dev = [

@@ -18,7 +18,7 @@ store-dir = ".impacta"
 
 # Optional: a model adds tests for changes that no code names (data files read
 # through computed paths, for example). It can only add tests, never remove them.
-# Needs `pip install "impacta[llm] @ git+https://github.com/AnaseDouramane/Impacta.git"`.
+# Needs `pip install "impacta[llm]"`.
 [tool.impacta.llm]
 enabled = false
 provider = "openrouter"        # openrouter, openai, groq or anthropic

@@ -7,6 +7,22 @@ version can change behaviour or configuration.
 
 ## [Unreleased]
 
+## [0.1.0] - 2026-12-25
+
+First release meant for use on real projects.
+
+- `pytest --impacta` runs only the tests your changes can affect. The first run records
+  which lines each test executes; every run after keeps that map up to date. There is
+  nothing to configure, and git is optional.
+- It works with `pytest-xdist`, `-k`, `-x` and `--lf`, and on Python 3.12 and later with
+  `pytest-cov`.
+- `impacta watch` for every save, a GitHub Action for pull requests, and an MCP server for
+  coding agents.
+- What it can miss is written down in the
+  [known limits](https://github.com/AnaseDouramane/Impacta/blob/main/docs/limitations.md).
+
+The details below compare it with the earlier development versions.
+
 ### Added
 
 - `pytest-cov` and `coverage run` can measure the same run (Python 3.12 and later): the map
@@ -43,6 +59,15 @@ version can change behaviour or configuration.
   exist"): renamed or deleted, or made to disappear by a change.
 - Python code outside `src/` (`tools/`, `scripts/`) is measured without a setting.
 - `impacta select --python` compares the packages of the environment the tests run in.
+- GitHub Action: affected tests on pull requests, full suite with a selection check
+  on pushes, merge queues and schedules, coverage map cached per commit, sharding,
+  pull request comments and job summaries (`impacta ci run`).
+- `impacta stats`: test time saved so far.
+- Python 3.14 support; tests on macOS and Windows.
+- Releases published to PyPI from tags with trusted publishing.
+- Documentation site: quickstart, CI and MCP guides, architecture, comparison with
+  other tools, and known limits.
+- `examples/`: GitHub Actions workflows, a pre-push hook and a sample configuration.
 
 ### Changed
 
@@ -342,6 +367,10 @@ version can change behaviour or configuration.
   test ids no longer get that directory's prefix, so changed test files are selected.
 - `source-paths = ["mypackage"]` in a flat layout: modules are named
   `mypackage.module`, so the import graph finds the tests that depend on them.
+- On Python 3.14, coverage's default core recorded each line only for the first test
+  that ran it; per-test coverage now uses the C tracer.
+- A file in an encoding other than UTF-8 no longer breaks reading the diff.
+- Failure locations use forward slashes on Windows too.
 
 ### Benchmark
 
@@ -354,29 +383,6 @@ version can change behaviour or configuration.
   the first failing test.
 - A change that broke a test file's import was counted as undetected, and made
   the other tools look as if they selected nothing; both are fixed.
-
-## [0.1.0] - 2026-12-06
-
-First release meant for use on real projects.
-
-### Added
-
-- GitHub Action: affected tests on pull requests, full suite with a selection check
-  on pushes, merge queues and schedules, coverage map cached per commit, sharding,
-  pull request comments and job summaries (`impacta ci run`).
-- `impacta stats`: test time saved so far.
-- Python 3.14 support; tests on macOS and Windows.
-- Releases published to PyPI from tags with trusted publishing.
-- Documentation site: quickstart, CI and MCP guides, architecture, comparison with
-  other tools, and known limits.
-- `examples/`: GitHub Actions workflows, a pre-push hook and a sample configuration.
-
-### Fixed
-
-- On Python 3.14, coverage's default core recorded each line only for the first test
-  that ran it; per-test coverage now uses the C tracer.
-- A file in an encoding other than UTF-8 no longer breaks reading the diff.
-- Failure locations use forward slashes on Windows too.
 
 ## [0.0.7] - 2026-12-01
 

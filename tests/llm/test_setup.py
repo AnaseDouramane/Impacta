@@ -86,7 +86,7 @@ def test_missing_extra_is_a_note(tmp_path: Path, monkeypatch: pytest.MonkeyPatch
     config = load_config(_config(tmp_path, 'enabled = true\nmodel = "m"\n'))
     setup = llm_from_config(config)
     assert setup.client is None
-    command = 'pip install "impacta[llm] @ git+https://github.com/AnaseDouramane/Impacta.git"'
+    command = 'pip install "impacta[llm]"'
     assert setup.note is not None and command in setup.note
 
 
