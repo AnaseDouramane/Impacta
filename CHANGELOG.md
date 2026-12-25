@@ -116,7 +116,11 @@ The details below compare it with the earlier development versions.
     not a new class or function for all that name it (sqlite-utils: 634 tests instead of
     1,208);
   - a method that hands over to its base class by name (`Cache.clear(self)`) is not taken
-    to fill a value that tests share (cachetools: 128 tests instead of 331).
+    to fill a value that tests share (cachetools: 128 tests instead of 331);
+  - a comment changed at the end of a line of code selects nothing, as one on a line of its
+    own (humanize: no test instead of 302), nor does an import added under
+    `if TYPE_CHECKING:` (humanize: 11 tests instead of 156), or the docstring of a
+    function that changes a global (humanize: no test instead of 617).
 - More precise selection, as safe:
   - a changed constant (a version string) selects the tests that ran a line
     reading it, not every test that ran the function holding that line;

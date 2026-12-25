@@ -232,6 +232,24 @@ def test_comment_only_edits_change_no_python_line() -> None:
     assert other.new_lines
 
 
+@pytest.mark.parametrize(
+    ("old", "new", "lines"),
+    [
+        ("x = f(1)  # noqa: A1  # why\n", "x = f(1)  # why\n", set()),
+        ("x = f(1)  # noqa\n", "x = f(1)\n", set()),
+        ("x = f(1)  # noqa\n", "x = f(2)  # noqa\n", {1}),
+        ("if a:  # one\n    b()\n", "if a:  # two\n    c()\n", {2}),
+        ("x = [\n    1,  # one\n]\n", "x = [\n    1,  # first\n    # more\n]\n", set()),
+        ("x = '#a'\n", "x = '#b'\n", {1}),
+        ('x = """\na  # b\n"""\n', 'x = """\na  # c\n"""\n', {2}),
+        ("# coding: utf-8\nx = 1\n", "# coding: latin-1\nx = 1\n", {1}),
+        ("x = 1  # a\n)\n", "x = 1  # b\n)\n", {1}),  # not Python: every line counts
+    ],
+)
+def test_a_comment_at_the_end_of_a_line_is_no_change(old: str, new: str, lines: set[int]) -> None:
+    assert _old_lines(old, new) == lines
+
+
 def test_code_turned_into_a_comment_is_a_change() -> None:
     old = "def f():\n    return 1\n"
     new = "def f():\n    # return 1\n    return 2\n"
@@ -295,6 +313,18 @@ def test_code_inserted_at_the_end_of_a_block_is_not_the_next_definition() -> Non
 @pytest.mark.skipif(
     sys.platform == "win32", reason="Windows has no change time a program cannot set"
 )
+def test_code_only_a_type_checker_reads_stands_for_no_line() -> None:
+    # humanize loads its modules when a test first uses them: that test ran the
+    # line "if TYPE_CHECKING:", and an import added below it changes nothing for it.
+    old = "import os\n\nif TYPE_CHECKING:\n    import re\nelse:\n    re = None\n\nX = 1\n"
+    assert _old_lines(old, old.replace("    import re", "    import ast\n    import re")) == set()
+    assert _old_lines(old, old.replace("import re\n", "import re\n    import ast\n")) == set()
+    assert _old_lines(old, old.replace("else:\n", "else:\n    y = 1\n")) == {5, 6}
+    block = "if TYPE_CHECKING:\n    import ast\n\n"
+    assert _old_lines(old, old.replace("X = 1", block + "X = 1")) == set()
+    assert _old_lines(old, old.replace("X = 1", block + "Y = 1\nX = 1")) == {7, 8}
+
+
 def test_an_edit_that_keeps_size_and_modification_time_is_seen(tmp_path: Path) -> None:
     import os
 

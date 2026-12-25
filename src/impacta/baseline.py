@@ -13,18 +13,22 @@ from __future__ import annotations
 import ast
 import difflib
 import hashlib
+import io
 import itertools
 import os
 import re
 import stat as _stat
 import subprocess
 import tempfile
+import tokenize
 from collections.abc import Callable, Collection, Iterable, Iterator, Mapping
+from contextlib import suppress
 from dataclasses import dataclass
 from pathlib import Path, PurePosixPath
 from typing import cast
 
 from impacta.git import ChangedFile, FileLineChanges, GitError, run_git
+from impacta.imports import is_type_checking
 from impacta.parsing import definitions, parse
 from impacta.reaching import reaching
 
@@ -375,6 +379,8 @@ def line_changes(
     if opcodes is None:
         opcodes = diff_many([(old_text, new_text)])[0]
     python = path.endswith((".py", ".pyi"))
+    if python:
+        opcodes = _without_comments(old_text, new_text, opcodes)
     blocks = _blocks(old_text) if python else None
     # Lines that are no code: the change may be one comment for another.
     old_trivia = (python_trivia(old_text) if python else None) or set()
@@ -382,6 +388,7 @@ def line_changes(
     new_lines: list[str] | None = None
     reached, placed = _reaching(old_text, new_text, opcodes) if python else (set(), set())
     change.old_lines |= reached
+    unrun = _only_type_checked(new_text) if python else set()
     for tag, i1, i2, j1, j2 in opcodes:
         if tag == "equal":
             continue
@@ -392,6 +399,8 @@ def line_changes(
             change.old_lines.update(range(i1 + 1, i2 + 1))
         elif added and placed >= added:
             pass  # inside a function: what it stands on is among the lines reached
+        elif added and unrun >= added:
+            pass  # nobody gets there: the lines around it say nothing
         elif blocks is not None:  # pure insertion after old line i1
             if new_lines is None:
                 new_lines = new_text.splitlines()
@@ -421,6 +430,86 @@ def _reaching(old_text: str, new_text: str, opcodes: list[Opcode]) -> tuple[set[
     deleted -= python_trivia(old_text) or set()
     added -= python_trivia(new_text) or set()
     return reaching(old, new, deleted, added, kept)
+
+
+def _without_comments(old_text: str, new_text: str, opcodes: list[Opcode]) -> list[Opcode]:
+    """A diff of Python code where a line is the same when only its comment changed."""
+    old, new = _lines(old_text), _lines(new_text)
+    commented = [
+        tag == "replace"
+        and max(i2 - i1, j2 - j1) <= _FEW_LINES
+        and any("#" in line for line in (*old[i1:i2], *new[j1:j2]))
+        for tag, i1, i2, j1, j2 in opcodes
+    ]
+    if not any(commented):
+        return opcodes
+    inside = _inside_strings(old_text), _inside_strings(new_text)
+    found: list[Opcode] = []
+    for opcode, rewrite in zip(opcodes, commented, strict=True):
+        _, i1, i2, j1, j2 = opcode
+        if not rewrite:
+            found.append(opcode)
+            continue
+        was, now = (
+            [
+                lines[n] if strings is None or n + 1 in strings else _code_of(lines[n], n + 1)
+                for n in range(start, end)
+            ]
+            for lines, strings, start, end in ((old, inside[0], i1, i2), (new, inside[1], j1, j2))
+        )
+        found += [
+            (tag, i1 + a1, i1 + a2, j1 + b1, j1 + b2) for tag, a1, a2, b1, b2 in _difflib(was, now)
+        ]
+    return found
+
+
+_FEW_LINES = 500  # a longer change is taken as it is
+
+
+def _inside_strings(text: str) -> set[int] | None:
+    """The lines of the strings that go on over several lines, None if it does not parse."""
+    try:
+        tree = parse(text)
+    except (SyntaxError, ValueError):
+        return None
+    return {
+        number
+        for node in _strings(tree)
+        for number in range(node.lineno, (node.end_lineno or node.lineno) + 1)
+    }
+
+
+def _code_of(line: str, number: int) -> str:
+    """A line without the comment that ends it, when it can be told by itself."""
+    if "#" not in line or (number <= 2 and _CODING.match(line)):
+        return line
+    code = line.lstrip()
+    # Out of its statement, a line often ends in an error: only after its comment does it matter.
+    with suppress(tokenize.TokenError, SyntaxError):
+        for token in tokenize.generate_tokens(io.StringIO(code).readline):
+            if token.type == tokenize.COMMENT:
+                return line[: len(line) - len(code) + token.start[1]].rstrip()
+    return line
+
+
+def _only_type_checked(text: str) -> set[int]:
+    """The lines at the top level of a file that only a type checker reads.
+
+    Those under ``if TYPE_CHECKING:``, and that line itself when it has no ``else``.
+    """
+    if "TYPE_CHECKING" not in text:
+        return set()
+    try:
+        tree = parse(text)
+    except (SyntaxError, ValueError):
+        return set()
+    lines: set[int] = set()
+    for statement in tree.body:
+        if isinstance(statement, ast.If) and is_type_checking(statement.test):
+            first = statement.body[0].lineno if statement.orelse else statement.lineno
+            last = statement.body[-1]
+            lines.update(range(first, (last.end_lineno or last.lineno) + 1))
+    return lines
 
 
 def _indent_of(lines: list[str], number: int) -> int | None:
@@ -654,9 +743,6 @@ def python_trivia(text: str) -> set[int] | None:
 
 
 def _trivia_by_tokens(text: str, candidates: set[int]) -> set[int] | None:
-    import io
-    import tokenize
-
     try:
         # newline=None reads "\r" and "\r\n" as line ends, as Python does.
         for token in tokenize.generate_tokens(io.StringIO(text, newline=None).readline):

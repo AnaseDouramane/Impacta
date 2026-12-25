@@ -1033,7 +1033,7 @@ def state_writes(source: str, lines: Iterable[int]) -> set[str]:
         if not isinstance(node, ast.FunctionDef | ast.AsyncFunctionDef):
             continue
         body = set(range(node.body[0].lineno, (node.end_lineno or node.lineno) + 1))
-        if body & wanted:
+        if (body - _docstring_lines(node)) & wanted:
             written |= modified_names(node) & module_names
     return written
 

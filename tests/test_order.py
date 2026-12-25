@@ -79,7 +79,7 @@ def test_check_order_records_the_pair_and_selection_runs_both(tmp_path: Path) ->
     # A change to what the first test runs selects the second one too, which
     # alone would fail for no reason.
     test = root / "tests/test_aa_settings.py"
-    test.write_text(test.read_text().replace("'USD'  #", "'USD'   #"), encoding="utf-8")
+    test.write_text(test.read_text().replace("= 'USD'", "= 'US' + 'D'"), encoding="utf-8")
     assert "2 passed" in pytest("--impacta")
 
 

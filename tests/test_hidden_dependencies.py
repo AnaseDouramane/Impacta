@@ -157,6 +157,20 @@ def test_module_state_a_changed_function_modifies(git_repo: GitRepo) -> None:
     assert _selected(repo) == {"tests/test_add.py::test_add", "tests/test_seen.py::test_seen"}
 
 
+def test_the_docstring_of_a_function_that_modifies_module_state(git_repo: GitRepo) -> None:
+    reg = 'items = []\n\n\ndef add():\n    """Add one."""\n    items.append(1)\n'
+    repo = _project(
+        git_repo,
+        {
+            "pkg/reg.py": reg,
+            "tests/test_seen.py": "from pkg import reg\n\n\n"
+            "def test_seen():\n    assert reg.items == []\n",
+        },
+    )
+    repo.write("pkg/reg.py", reg.replace("Add one.", "Add one more."))
+    assert _selected(repo) == set()
+
+
 def test_a_renamed_module_loaded_by_name(git_repo: GitRepo) -> None:
     repo = _project(
         git_repo,

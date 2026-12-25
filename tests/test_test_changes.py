@@ -77,9 +77,10 @@ def test_changes_outside_tests_need_the_whole_file() -> None:
 
 def test_engine_runs_only_the_edited_test(git_repo: GitRepo) -> None:
     repo = sample_repo_with_map(git_repo)
-    edit_line(
-        repo.root / "tests/test_money.py", 9, '    assert format_price(1250) == "€12.50"  # edited'
-    )
+    test_file = repo.root / "tests/test_money.py"
+    edit_line(test_file, 9, '    assert format_price(1250) == "€12.50"  # a comment')
+    assert select(load_config(repo.root)).nodeids == []
+    edit_line(test_file, 9, '    assert format_price(1250) == "€12.50", "edited"')
     selection = select(load_config(repo.root))
     assert selection.nodeids == ["tests/test_money.py::test_format_price"]
     # The map saw the test run that line, and the edit sits inside the test.
