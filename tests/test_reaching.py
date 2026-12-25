@@ -7,8 +7,8 @@ from types import FrameType
 from typing import Any
 
 import pytest
-from tests.helpers import GitRepo, build_map
 
+from helpers import GitRepo, build_map
 from impacta.baseline import line_changes
 from impacta.config import load_config
 from impacta.engine import select
