@@ -10,6 +10,7 @@ from impacta.baseline import (
     changed_files,
     line_changes,
     line_map,
+    python_trivia,
     scan,
     stat_all,
     unified_diff,
@@ -137,7 +138,7 @@ def test_random_edits_keep_unchanged_lines_unchanged() -> None:
         # (an inserted blank line no longer stands in for its old neighbours).
         assert python.old_lines <= change.old_lines
         assert all(not new[n - 1] for n in change.new_lines - python.new_lines)
-        mapping = line_map(old_text, new_text)
+        mapping = line_map("m.py", old_text, new_text)
         old_lines, new_lines = old_text.splitlines(), new_text.splitlines()
         for number in range(1, len(old_lines) + 1):
             if number not in change.old_lines:
@@ -149,6 +150,37 @@ def test_random_edits_keep_unchanged_lines_unchanged() -> None:
                 assert number in sources
 
 
+def test_a_line_that_starts_no_test_keeps_its_tests_in_the_map() -> None:
+    """Whatever selection takes as unchanged, the map must carry over: nothing else would."""
+    rng = random.Random(7)
+    lines = ["x = 1", "x = 1  # a", "x = 1  # b", "y = 2", "y = 2  # a", "# a", "# b", ""]
+    lines += ["if x:  # a\n    y = 3", "if x:  # b\n    y = 3  # c", '"""\n# a\n"""']
+    lines += [f'def f():\n    """{doc}"""\n    return 1' for doc in ("A.", "B.")]
+    for _ in range(300):
+        old = [rng.choice(lines) for _ in range(rng.randrange(1, 12))]
+        new = list(old)
+        for _ in range(rng.randrange(1, 4)):
+            position = rng.randrange(len(new) + 1)
+            if rng.random() < 0.3:
+                new.insert(position, rng.choice(lines))
+            elif rng.random() < 0.3 and len(new) > 1:
+                del new[min(position, len(new) - 1)]
+            else:
+                new[min(position, len(new) - 1)] = rng.choice(lines)
+        old_text, new_text = "\n".join(old) + "\n", "\n".join(new) + "\n"
+        change = line_changes(
+            "m.py", old_text, new_text, old_size=len(old_text), new_size=len(new_text)
+        )
+        mapping = line_map("m.py", old_text, new_text)
+        was, now = old_text.splitlines(), new_text.splitlines()
+        for number in set(range(1, len(was) + 1)) - change.old_lines:
+            if number in (python_trivia(old_text) or set()):
+                continue
+            assert number in mapping, (old_text, new_text, number)
+            code = was[number - 1].split("  #")[0]
+            assert now[mapping[number] - 1].split("  #")[0] == code
+
+
 def test_without_git_difflib_still_keeps_unchanged_lines(monkeypatch: pytest.MonkeyPatch) -> None:
     from impacta import baseline
 
@@ -157,7 +189,7 @@ def test_without_git_difflib_still_keeps_unchanged_lines(monkeypatch: pytest.Mon
     change = line_changes("f.py", old, new, old_size=len(old), new_size=len(new))
     # The insertion after line 4 counts the lines around it, as git -U0 would.
     assert (change.old_lines, change.new_lines) == ({2, 4, 5}, {2, 5})
-    assert line_map(old, new) == {1: 1, 3: 3, 4: 4}
+    assert line_map("m.py", old, new) == {1: 1, 3: 3, 4: 4}
 
 
 def test_form_feeds_do_not_split_lines() -> None:
@@ -172,7 +204,7 @@ def test_lines_end_as_python_ends_them() -> None:
     new = "a\rb\r\nc = 2\n"
     change = line_changes("f.py", old, new, old_size=len(old), new_size=len(new))
     assert change.old_lines == {3}
-    assert line_map(old, new) == {1: 1, 2: 2}
+    assert line_map("m.py", old, new) == {1: 1, 2: 2}
 
 
 def test_many_files_are_diffed_in_one_call() -> None:

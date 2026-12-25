@@ -376,11 +376,8 @@ def line_changes(
         change.new_lines = _every_line(new_text, new_size)
     if old_size is None or new_size is None or old_text is None or new_text is None:
         return change
-    if opcodes is None:
-        opcodes = diff_many([(old_text, new_text)])[0]
-    python = path.endswith((".py", ".pyi"))
-    if python:
-        opcodes = _without_comments(old_text, new_text, opcodes)
+    opcodes = _code_diff(path, old_text, new_text, opcodes)
+    python = _is_python(path)
     blocks = _blocks(old_text) if python else None
     # Lines that are no code: the change may be one comment for another.
     old_trivia = (python_trivia(old_text) if python else None) or set()
@@ -430,6 +427,23 @@ def _reaching(old_text: str, new_text: str, opcodes: list[Opcode]) -> tuple[set[
     deleted -= python_trivia(old_text) or set()
     added -= python_trivia(new_text) or set()
     return reaching(old, new, deleted, added, kept)
+
+
+def _is_python(path: str) -> bool:
+    return path.endswith((".py", ".pyi"))
+
+
+def _code_diff(
+    path: str, old_text: str, new_text: str, opcodes: list[Opcode] | None
+) -> list[Opcode]:
+    """The diff that says both which lines changed and where the others are now.
+
+    A line that selection takes as unchanged must keep its tests in the map: one
+    that did not would lose them for good, since none of them runs again.
+    """
+    if opcodes is None:
+        opcodes = diff_many([(old_text, new_text)])[0]
+    return _without_comments(old_text, new_text, opcodes) if _is_python(path) else opcodes
 
 
 def _without_comments(old_text: str, new_text: str, opcodes: list[Opcode]) -> list[Opcode]:
@@ -695,12 +709,12 @@ def _git_hunks(
     return hunks
 
 
-def line_map(old_text: str, new_text: str, opcodes: list[Opcode] | None = None) -> dict[int, int]:
+def line_map(
+    path: str, old_text: str, new_text: str, opcodes: list[Opcode] | None = None
+) -> dict[int, int]:
     """Where each unchanged line of the old text is in the new one (1-based)."""
     mapping: dict[int, int] = {}
-    if opcodes is None:
-        opcodes = diff_many([(old_text, new_text)])[0]
-    for tag, i1, i2, j1, _ in opcodes:
+    for tag, i1, i2, j1, _ in _code_diff(path, old_text, new_text, opcodes):
         if tag == "equal":
             for offset in range(i2 - i1):
                 mapping[i1 + offset + 1] = j1 + offset + 1

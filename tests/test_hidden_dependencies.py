@@ -7,6 +7,8 @@ changed function modifies, a renamed module loaded by name.
 """
 
 import shutil
+import subprocess
+import sys
 
 import pytest
 
@@ -155,6 +157,26 @@ def test_module_state_a_changed_function_modifies(git_repo: GitRepo) -> None:
     )
     repo.write("pkg/reg.py", "items = []\n\n\ndef add():\n    items.append(2)\n")
     assert _selected(repo) == {"tests/test_add.py::test_add", "tests/test_seen.py::test_seen"}
+
+
+def test_a_line_changed_after_its_comment_was(git_repo: GitRepo) -> None:
+    code = "def double(n):\n    return n * 2  # twice\n"
+    repo = _project(
+        git_repo,
+        {
+            "pkg/double.py": code,
+            "tests/test_double.py": "from pkg.double import double\n\n\n"
+            "def test_double():\n    assert double(1) == 2\n",
+        },
+    )
+    repo.write("pkg/double.py", code.replace("twice", "two times"))
+    assert _selected(repo) == set()
+    # No test runs, and the map moves on: it still knows who runs the line.
+    command = [sys.executable, "-m", "pytest", "-q", "-p", "no:cacheprovider", "--impacta"]
+    run = subprocess.run(command, cwd=repo.root, capture_output=True, text=True, check=False)
+    assert "2 deselected" in run.stdout, run.stdout + run.stderr
+    repo.write("pkg/double.py", code.replace("n * 2  # twice", "n * 3  # two times"))
+    assert _selected(repo) == {"tests/test_double.py::test_double"}
 
 
 def test_the_docstring_of_a_function_that_modifies_module_state(git_repo: GitRepo) -> None:

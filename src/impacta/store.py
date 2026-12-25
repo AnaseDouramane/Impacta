@@ -561,7 +561,7 @@ class CoverageMap:
             for index, (path, file_id, new_sha) in enumerate(changed):
                 old_text, new_text = texts[index]
                 mapping = (
-                    line_map(old_text, new_text, diffs[index])
+                    line_map(path, old_text, new_text, diffs[index])
                     if index in diffs and old_text is not None and new_text
                     else {}
                 )
