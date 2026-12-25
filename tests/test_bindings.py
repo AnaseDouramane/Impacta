@@ -274,6 +274,39 @@ def test_a_signature_change_is_for_the_callers_not_a_rebinding() -> None:
     assert added(decorated, {6, 7}, other=before).names == {"_XFail"}
 
 
+def test_a_parameter_added_on_its_own_line_is_a_signature_change() -> None:
+    # sqlite-utils adds "strict=None," to Table.transform(): no line of the file
+    # before changed, and the whole class was taken for another one.
+    before = "class Table:\n    def transform(\n        self,\n    ):\n        return self\n"
+    after = before.replace("self,\n", "self,\n        strict=None,\n")
+    old, new = (
+        changed_bindings(before, set(), other=after),
+        changed_bindings(after, {4}, other=before),
+    )
+    change = compare(old, new)
+    assert (change.names, change.attributes, change.defaults) == (set(), set(), set())
+    assert [(f.name, f.lineno) for f in change.headers] == [("transform", 2)]
+    assert change.signatures == {("Table", "transform"): change.headers[0]}
+    # With two of them, nothing says which one it was.
+    two = before + before.replace("class", "if 1:\n  class").replace("\n   ", "\n     ")
+    old = changed_bindings(two, set(), other=after)
+    assert compare(old, new).names == {"Table"}
+
+
+def test_a_changed_default_is_told_from_a_new_parameter() -> None:
+    before = "def load(path, size=1, *, deep=False):\n    return path\n"
+    for after, changed in {
+        before.replace("size=1", "size=2"): True,
+        before.replace("deep=False", "deep=True"): True,
+        before.replace("size=1", "size=1, more=2"): False,
+        before.replace("path,", "path: str,"): False,
+    }.items():
+        change = compare(
+            changed_bindings(before, {1}, other=after), changed_bindings(after, {1}, other=before)
+        )
+        assert bool(change.defaults) is changed, after
+
+
 def test_reads_match_a_plain_walk() -> None:
     from impacta.bindings import _root_name, reads
 

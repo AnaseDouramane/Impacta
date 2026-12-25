@@ -147,11 +147,11 @@ def _count(selection: Any, before: dict[str, Any], env: RepoEnv) -> int:
         return int(before["selected_tests"])
     with CoverageMap.open(bench_config(env)) as store:
         known = store.test_ids()
-    count = 0
+    # A test can be named twice: by its function, and by one of its cases.
+    found: set[str] = set()
     for chosen in selection.nodeids:
-        matched = sum(1 for nodeid in known if covers(chosen, nodeid))
-        count += matched or 1
-    return count
+        found.update([nodeid for nodeid in known if covers(chosen, nodeid)] or [chosen])
+    return len(found)
 
 
 def write(path: Path, rows: list[Replayed]) -> None:

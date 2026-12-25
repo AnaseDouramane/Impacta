@@ -74,7 +74,8 @@ ref are kept, which is how CI asks about a pull request alone.
 2. **Lines inside function bodies** select exactly the tests that ran them, and those
    that depend on a module whose import ran them, below.
 3. **A changed function signature** selects the tests that run the function's body:
-   every call runs the body, and calls are what a signature change affects.
+   every call runs the body, and calls are what a signature change affects. When a
+   default value changed and the body also ran on import, what was made there counts too.
 4. **Everything else that runs at import time** (imports, constants, class
    attributes, decorators) is followed by what it rebinds, below.
 5. **A source file the map never saw**, when the map comes from a run of the whole

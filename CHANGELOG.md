@@ -111,7 +111,12 @@ The details below compare it with the earlier development versions.
     18 tests instead of 146);
   - a value set in the body of a class goes to the tests that read it by its name, as a
     method does, not to all that use the class, and a file named in one (a template) goes
-    to them too (Django REST framework: 246 tests instead of 929).
+    to them too (Django REST framework: 246 tests instead of 929);
+  - a parameter added on a line of its own is a change for those who call the function,
+    not a new class or function for all that name it (sqlite-utils: 634 tests instead of
+    1,208);
+  - a method that hands over to its base class by name (`Cache.clear(self)`) is not taken
+    to fill a value that tests share (cachetools: 128 tests instead of 331).
 - More precise selection, as safe:
   - a changed constant (a version string) selects the tests that ran a line
     reading it, not every test that ran the function holding that line;
@@ -288,6 +293,10 @@ The details below compare it with the earlier development versions.
   before any test. Those lines now count for every test of the file, and for every
   test that uses the module that ran them (`tests/main.py`, an example application),
   whoever imported it first. Maps recorded before this are rebuilt by the next run.
+- An object made while a file is imported (`CODECS = [Codec("utf-8")]`, in a module or in
+  the test file itself) did not carry a change to the constructor or the methods that made
+  it, and what a function made on import did not carry a change to its default values: the
+  tests that use them were left out.
 - A change to a function the library calls only through another one while it is
   imported (`HOME = clean("/home")`, where `clean` calls the changed function)
   selected no test.
@@ -295,7 +304,8 @@ The details below compare it with the earlier development versions.
   was recorded as a complete map, and the tests it never reached were not selected
   afterwards. It is an error now, and the map is left as it was.
 - Benchmark: a test the suite never reached, because the change made the session
-  stop early, no longer counts as failing.
+  stop early, no longer counts as failing. `replay` counts once a test that is selected
+  both by its function and by one of its cases.
 - The package check read Impacta's own environment, not the tests', when both
   are virtual environments linked to the same Python: an upgraded package in
   the project's environment did not run the whole suite.

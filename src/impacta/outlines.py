@@ -29,7 +29,7 @@ from impacta.parsing import parse
 from impacta.references import python_files
 
 OUTLINES = "outlines.json"  # in the store
-OUTLINE_VERSION = 16
+OUTLINE_VERSION = 17
 # An outline is dropped when so many saves passed without using it: which ones a
 # selection needs depends on the change, and the next may need the others.
 KEPT_UNUSED = 20

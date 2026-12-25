@@ -11,7 +11,7 @@ from __future__ import annotations
 
 import ast
 import builtins
-from collections.abc import Callable, Iterator, Mapping
+from collections.abc import Callable, Collection, Iterator, Mapping
 from dataclasses import dataclass
 
 from impacta.bindings import modifications
@@ -19,6 +19,7 @@ from impacta.calling import (
     Function,
     Uses,
     bits,
+    class_bases,
     functions,
     last_name,
     local_names,
@@ -123,20 +124,21 @@ def made_with(tree: ast.Module, keeper: Keeper) -> Uses:
         if node.body[0].lineno == keeper.first:
             if keeper.kind != STATE:
                 return uses_of(node)
-            kept = _lazy(node, owner)
+            kept = _lazy(node, owner, class_bases(tree).get(owner or "", ()))
             return kept[1]() if kept is not None else {}
     return {}
 
 
 def _keepers(tree: ast.Module) -> Iterator[Keeper]:
     plain = {}
+    bases = class_bases(tree)
     for node, owner in functions(tree):
         if owner is None:
             plain[node.name] = node
         if any(_keeps(last_name(decorator)) for decorator in node.decorator_list):
             yield _cached(node, owner, node.name)
             continue
-        kept = _lazy(node, owner)
+        kept = _lazy(node, owner, bases.get(owner or "", ()))
         if kept is not None:
             yield kept[0]
     for statement in tree.body:  # parse = lru_cache(maxsize=None)(_parse)
@@ -179,10 +181,13 @@ class _Stored:
     item: bool = False
 
 
-def _lazy(function: Function, owner: str | None) -> tuple[Keeper, Callable[[], Uses]] | None:
+def _lazy(
+    function: Function, owner: str | None, bases: Collection[str]
+) -> tuple[Keeper, Callable[[], Uses]] | None:
     """What a function stores outside itself, when it makes the value by calling something.
 
-    With what the value is made with, worked out only when asked for.
+    With what the value is made with, worked out only when asked for. ``bases``
+    are those of its class.
     """
     changed = modifications(function)
     by_name = {id(node): one for node in ast.walk(function) if (one := _set_by_name(node))}
@@ -233,6 +238,8 @@ def _lazy(function: Function, owner: str | None) -> tuple[Keeper, Callable[[], U
                 holder, member, value = by_name[id(node)]
                 if holder in outside:
                     stored.append(_Stored(node, holder, member, [value], item=member is None))
+            elif _is_inherited(node, bases):
+                continue  # Cache.pop(self, key) is super().pop(key), and fills no Cache
             elif isinstance(node.func, ast.Attribute):  # items.append(make())
                 name, _, _ = _root(node.func)
                 if name in outside:
@@ -289,6 +296,17 @@ def _lazy(function: Function, owner: str | None) -> tuple[Keeper, Callable[[], U
         return uses_in([ast.copy_location(ast.Expr(v), v) for v in values], local_names(function))
 
     return keeper, uses
+
+
+def _is_inherited(call: ast.Call, bases: Collection[str]) -> bool:
+    """Whether a call is of a method of a base class, on the object itself."""
+    given = call.args[0] if call.args else None
+    return (
+        isinstance(call.func, ast.Attribute)
+        and isinstance(given, ast.Name)
+        and given.id in ("self", "cls")
+        and last_name(call.func.value) in bases
+    )
 
 
 def _set_by_name(node: ast.AST) -> tuple[str, str | None, ast.expr] | None:

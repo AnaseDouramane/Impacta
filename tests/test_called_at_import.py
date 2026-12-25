@@ -5,6 +5,8 @@ import subprocess
 import sys
 from pathlib import Path
 
+import pytest
+
 from helpers import GitRepo
 
 
@@ -48,6 +50,77 @@ def test_a_body_run_at_import_reaches_what_module_level_code_built(git_repo: Git
     found = _run(root, "impacta", "select")
     assert "tests/test_number.py::test_ordinal" in found
     assert "test_double" not in found
+
+
+CODEC = (
+    "class {name}:\n"
+    "    def __init__(self, name, size):\n"
+    "        self.name = name\n"
+    "        self.keep(size)\n\n"
+    "    def keep(self, size):\n"
+    "        self.size = size\n"
+    "        self.kept = True\n\n\n"
+)
+
+
+@pytest.mark.parametrize("line", ["self.name = name", "self.size = size"], ids=["init", "method"])
+@pytest.mark.parametrize("place", ["library", "test file", "subclass"])
+def test_an_object_made_at_import_carries_its_methods(
+    git_repo: GitRepo, place: str, line: str
+) -> None:
+    # yamllint lists its codecs at the top of a test file, and no test makes one: what
+    # changed runs before any test, and only the class is named where it is called.
+    made = "CODECS = [{0}('utf-8', 1), {0}('utf-16', 2)]\n\n\n"
+    uses = (
+        "def test_codecs():\n    assert [c.name for c in CODECS if c.size]\n\n\n"
+        "def test_other():\n    assert 1\n"
+    )
+    library, tests = CODEC.format(name="Codec") + made.format("Codec"), ""
+    if place == "test file":
+        library, tests = "", library
+    elif place == "subclass":
+        library = CODEC.format(name="Codec") + "class Wide(Codec):\n    pass\n\n\n"
+        library += made.format("Wide")
+    git_repo.write(".gitignore", ".impacta/\n__pycache__/\n")
+    git_repo.write("pyproject.toml", "[tool.pytest.ini_options]\npythonpath = ['src']\n")
+    git_repo.write("src/codecs_of.py", library or "CODECS = []\n")
+    head = tests or "from codecs_of import CODECS\n\n\n"
+    git_repo.write("tests/test_codecs.py", head + uses)
+    git_repo.commit("codecs")
+    root = git_repo.root
+    assert "2 passed" in _run(root, "pytest", "-q", "-p", "no:cacheprovider", "--impacta")
+
+    changed = root / ("tests/test_codecs.py" if place == "test file" else "src/codecs_of.py")
+    changed.write_text(changed.read_text().replace(line, line.split(" = ")[0] + " = None"))
+    found = _run(root, "impacta", "select")
+    assert "tests/test_codecs.py::test_codecs" in found
+    assert "test_other" not in found
+
+
+def test_a_default_used_at_import_reaches_what_it_made(git_repo: GitRepo) -> None:
+    git_repo.write(".gitignore", ".impacta/\n__pycache__/\n")
+    git_repo.write("pyproject.toml", "[tool.pytest.ini_options]\npythonpath = ['src']\n")
+    git_repo.write(
+        "src/boxes.py",
+        "def box(name, size=1):\n    return name * size\n\n\nBOX = box('a')\n\n\n"
+        "def free():\n    return 2\n",
+    )
+    git_repo.write(
+        "tests/test_boxes.py",
+        "from boxes import BOX, box, free\n\n\n"
+        "def test_made():\n    assert BOX == 'a'\n\n\n"
+        "def test_makes():\n    assert box('a', 2) == 'aa'\n\n\n"
+        "def test_other():\n    assert free()\n",
+    )
+    git_repo.commit("boxes")
+    root = git_repo.root
+    assert "3 passed" in _run(root, "pytest", "-q", "-p", "no:cacheprovider", "--impacta")
+
+    boxes = root / "src/boxes.py"
+    boxes.write_text(boxes.read_text().replace("size=1", "size=3"))
+    found = _run(root, "impacta", "select")
+    assert "tests/test_boxes.py::test_made" in found
+    assert "test_other" not in found
 
 
 def test_a_module_getattr_run_at_import_runs_every_importer(git_repo: GitRepo) -> None:

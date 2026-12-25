@@ -180,6 +180,10 @@ class ImportTimeTracer:
             if not self._class_value(class_name, name, sources, called):
                 bindings.rebind(class_name, name)
         for (owner, name), function in bindings.signatures.items():
+            if (owner, name) in bindings.defaults and (
+                self.store.import_time_lines(path) & _body_of(function)
+            ):
+                bindings.names.add(owner or name)  # what was made on import may differ
             if not self.store.tests_covering(path, _body_of(function)):
                 # No test runs it: whoever calls it can only be found by name.
                 if owner is None:
@@ -1143,7 +1147,7 @@ def _called_at_import(source: str, lines: set[int]) -> tuple[set[str], set[str]]
     """Functions and methods with a changed body line that runs at import time.
 
     The lines given are those seen running at import, so the function was
-    called then. Functions as names, methods as attributes.
+    called then. Functions as names, methods as attributes and as their class.
     """
     try:
         tree = parse(source)
@@ -1165,6 +1169,8 @@ def _called_at_import(source: str, lines: set[int]) -> tuple[set[str], set[str]]
         elif isinstance(node, ast.ClassDef):
             for member in node.body:
                 if isinstance(member, ast.FunctionDef | ast.AsyncFunctionDef) and touched(member):
+                    # Whoever makes an object of the class, on import, only names the class.
+                    names.add(node.name)
                     attributes.add(member.name)
     return names, attributes
 
@@ -1380,13 +1386,17 @@ def changed_tests_by_name(
         return None
     # An edited helper or fixture body rebinds its name, whether the edit added
     # lines to it (seen in the new file) or only removed some (seen in the old).
+    # So does an edited method the name of its class: the file may make an object
+    # of a helper class when it is imported, before any test runs.
     for tree, lines in ((new_tree, new[1]), (old_tree, old[1])):
         for node in tree.body:
-            if (
-                isinstance(node, ast.FunctionDef | ast.AsyncFunctionDef)
-                and not node.name.startswith("test")
-                and set(range(node.lineno, (node.end_lineno or node.lineno) + 1)) & lines
-            ):
+            if isinstance(node, ast.ClassDef):
+                helper = not is_test_class(node)
+            elif isinstance(node, ast.FunctionDef | ast.AsyncFunctionDef):
+                helper = not node.name.startswith("test")
+            else:
+                continue
+            if helper and set(range(node.lineno, (node.end_lineno or node.lineno) + 1)) & lines:
                 if _is_hook(node.name):
                     return None
                 names.add(node.name)

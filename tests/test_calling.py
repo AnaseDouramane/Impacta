@@ -96,6 +96,17 @@ def test_a_plain_function_keeps_nothing() -> None:
     )
 
 
+def test_a_method_of_the_base_class_fills_no_global() -> None:
+    # cachetools: this is super().setdefault(key, default), written with the name.
+    base = "class Cache(dict):\n    pass\n"
+    child = "class Timed({}):\n    def setdefault(self, key):\n"
+    call = "        return Cache.setdefault(self, key, make())\n"
+    assert not _keepers(base + child.format("Cache") + call)
+    # An object that puts itself in a table of the module does fill it.
+    table = "        return made.setdefault(self, make())\n"
+    assert _keepers("made = {}\n" + child.format("dict") + table)["setdefault"].state == {"made"}
+
+
 def test_cached_functions_and_properties() -> None:
     found = _keepers(
         "import functools\n"

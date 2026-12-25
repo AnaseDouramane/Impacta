@@ -55,6 +55,8 @@ class Bindings:
     signatures: dict[tuple[str | None, str], ast.FunctionDef | ast.AsyncFunctionDef] = field(
         default_factory=dict
     )
+    # And of these, the ones that do something else for the same call: a default changed.
+    defaults: set[tuple[str | None, str]] = field(default_factory=set)
     # What may take note of a definition that changed, came or went, in dotted
     # form: its decorators from elsewhere (``app.route``), and its base classes.
     decorators: set[str] = field(default_factory=set)
@@ -71,6 +73,7 @@ class Bindings:
     values: set[tuple[str, str]] = field(default_factory=set)
     # Names imported only under ``if TYPE_CHECKING:``, which no running code can read.
     unrun: set[str] = field(default_factory=set)
+    tree: ast.Module | None = None  # the whole file, when it is compared with another
 
     def rebind(self, owner: str, name: str) -> None:
         """Take a class for another one, for the value of ``name`` in its body."""
@@ -104,8 +107,9 @@ def changed_bindings(source: str, lines: Iterable[int], other: str | None = None
     scope = _Scope(_module_locals(tree), functions, known, whole_file=other_tree is not None)
     result = Bindings()
     if scope.whole_file:
-        # Even with no line changed on this side (lines only deleted): the
+        # Even with no line changed on this side (lines only added or deleted): the
         # imports are compared with the other side's, which has them all.
+        result.tree = tree
         result.imports = _module_imports(tree.body)
         result.unrun = result.imports.keys() - _module_imports(tree.body, run=True).keys()
     if not wanted:
@@ -145,9 +149,55 @@ def compare(old: Bindings, new: Bindings) -> Bindings:
         values=old.values | new.values,
     )
     for owner, name in new.signatures.keys() - old.signatures.keys():
-        # Its lines before the change are unknown: follow it by name instead.
-        _bind(result, {name}, owner)
+        # A parameter added on a line of its own changes no line of the file before.
+        before = _same_function(old.tree, new.signatures[owner, name], owner)
+        if before is None:
+            _bind(result, {name}, owner)  # its lines are unknown: follow it by name instead
+        else:
+            result.signatures[(owner, name)] = before
+            result.headers.append(before)
+    for key, function in new.signatures.items():
+        before = result.signatures.get(key)
+        if before is not None:
+            was, now = _defaults(before), _defaults(function)
+            if any(was[name] != now[name] for name in was.keys() & now.keys()):
+                result.defaults.add(key)
     return result
+
+
+def _defaults(function: ast.FunctionDef | ast.AsyncFunctionDef) -> dict[str, str]:
+    """The parameters that have a default value, with that value."""
+    args = function.args
+    positional = [*args.posonlyargs, *args.args]
+    given = [
+        *zip(reversed(positional), reversed(args.defaults), strict=False),
+        *zip(args.kwonlyargs, args.kw_defaults, strict=True),
+    ]
+    return {arg.arg: ast.dump(value) for arg, value in given if value is not None}
+
+
+def _same_function(
+    tree: ast.Module | None, function: ast.FunctionDef | ast.AsyncFunctionDef, owner: str | None
+) -> ast.FunctionDef | ast.AsyncFunctionDef | None:
+    """The function of another version of the file whose signature alone may differ.
+
+    None when it has no code there, or several functions are like it.
+    """
+    if tree is None:
+        return None
+    shape = _shape(function, owner)
+    pending: list[tuple[ast.stmt, str | None]] = [(statement, None) for statement in tree.body]
+    found = []
+    while pending:
+        statement, inside = pending.pop()
+        if isinstance(statement, ast.FunctionDef | ast.AsyncFunctionDef):
+            if statement.name == function.name and _shape(statement, inside) == shape:
+                found.append(statement)
+        elif isinstance(statement, ast.ClassDef):
+            pending += [(child, statement.name) for child in statement.body]
+        elif isinstance(statement, ast.If | ast.Try | ast.With | ast.For | ast.While):
+            pending += [(child, inside) for child in _children(statement)]
+    return found[0] if len(found) == 1 and runs_anything(found[0].body) else None
 
 
 @dataclass
