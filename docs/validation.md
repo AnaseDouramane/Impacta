@@ -418,7 +418,8 @@ Three problems came up along the way:
   and the handler needed to save their data could leave one of them alive.
   Forked children are no longer measured: a test that forks counts as running every
   line of the project modules it had loaded. That selects more for that test, and
-  never less.
+  never less. (Since then, on Python 3.12 and later, a forked child puts each line on
+  disk as it runs, with nothing to save at the end, and is measured.)
 - **Lost lines**: a pool worker stopped with SIGTERM while saving its data at exit
   left an empty file, about once in seven runs under load. A SIGTERM during the
   save now waits for it to finish: 0 lost in 45 runs.

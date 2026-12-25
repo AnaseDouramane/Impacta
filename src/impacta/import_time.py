@@ -49,6 +49,7 @@ from impacta.bindings import (
 from impacta.calling import last_name
 from impacta.discovery import is_test_file
 from impacta.graph import DependencyGraph
+from impacta.hints import READERS
 from impacta.imports import ImportStatement, absolute_module, pytest_plugins
 from impacta.outlines import Outline, OutlineCache, outline_of
 from impacta.parsing import definitions, parse
@@ -127,6 +128,9 @@ class ImportTimeTracer:
     _outlined: dict[tuple[str, bool], Outline | None] = field(default_factory=dict)
     _registering: Registering | None = None
     _bases: dict[str, set[str]] | None = None  # the classes of the project, with their bases
+    # What is given by name to code outside the project, which may read annotations;
+    # None in it when the project's own reads them on import.
+    _handed: set[str | None] | None = None
 
     def trace(
         self,
@@ -468,6 +472,16 @@ class ImportTimeTracer:
                 traced.add(nodeid, f"reads {attribute}")
         return traced
 
+    def is_said(self, name: str) -> bool:
+        """Whether a string of the project's code says a name, for ``getattr`` to read it by."""
+        said = _Said(name)
+        library = [(str(info.path), False) for info in self.graph.modules.values()]
+        return any(
+            said.may_be_in((self.read_current if current else self.read_source)(path) or "")
+            and _lines_with(self._tree(path, current=current), said) != set()
+            for path, current in [*library, *((str(file), True) for file in self.test_files)]
+        )
+
     def _lines_reading(self, path: str, matcher: Matcher, traced: TracedChange) -> None:
         outline = self._outline(path)
         if outline is None or not matcher.may_match_reads(outline.reads):
@@ -494,6 +508,7 @@ class ImportTimeTracer:
             for name in self.graph.affected_by(changed) | changed
             if name in changed or name.split(".")[-1] != "__main__"
         )
+        hinted = False
         if spread:
             for _ in range(MAX_ROUNDS):
                 before = state.size()
@@ -506,6 +521,7 @@ class ImportTimeTracer:
                         tree = self._source_tree(name)
                         try:
                             use = self._uses_of(("module", name), tree, matcher)
+                            hinted = hinted or use.hinted
                         except Untraceable as exc:
                             raise Untraceable(f"{self.graph.modules[name].path}: {exc}") from exc
                     state.add(name, use.names | imported)  # re-exported names belong here too
@@ -532,7 +548,67 @@ class ImportTimeTracer:
                 traced.lines.setdefault(path, set()).update(lines)
                 for nodeid in self.store.tests_covering(path, lines) if running else ():
                     traced.add(nodeid, f"runs {reader.name}(), which uses {shown}")
+        if hinted:
+            self._reading_hints(shown, traced, running=running)
         self._test_files(module, state, shown, traced)
+
+    def _reading_hints(self, shown: str, traced: TracedChange, *, running: bool) -> None:
+        """Add the tests that read annotations, some of which name a rebound type."""
+        reason = f"reads annotations, and some name {shown}"
+        for info in self.graph.modules.values():
+            path = str(info.path)
+            outline = self._outline(path)
+            if outline is None or not outline.hint_lines:
+                continue
+            traced.lines.setdefault(path, set()).update(outline.hint_lines)
+            for nodeid in (
+                self.store.tests_covering(path, set(outline.hint_lines)) if running else ()
+            ):
+                traced.add(nodeid, reason)
+        matcher = Matcher(names=set(READERS), attributes=set(READERS), spelled=True)
+        for file in self.test_files:
+            outline = self._outline(str(file), current=True)
+            if outline is None or not is_test_file(file):
+                continue
+            if matcher.may_match_reads(outline.reads):
+                tree = self._tree(str(file), current=True)
+                assert tree is not None  # it has an outline: it parses
+                everything, tests = _reads_in_test_file(tree, matcher, set())
+                for test in [None] if everything else sorted(tests):
+                    traced.add(str(file) if test is None else f"{file}::{test}", reason)
+
+    def _hints_seen(self, owner: str | None, name: str | None) -> bool:
+        """Whether something may read the annotations of a class or a function of the library.
+
+        A library it is given to, by a decorator, a call or a base class; or code
+        of the project that reads some on import, of what it cannot be told.
+        """
+        if self._handed is None:
+            self._handed = self._given_away()
+        if None in self._handed or name in self._handed:
+            return True
+        if owner is None:
+            return False
+        below, _ = self._family(owner)
+        return not below.isdisjoint(self._handed) or self._extends_elsewhere(owner)
+
+    def _given_away(self) -> set[str | None]:
+        library = [str(info.path) for info in self.graph.modules.values()]
+        outlines = [(path, self._outline(path)) for path in library]
+        tests = [(str(file), self._outline(str(file), current=True)) for file in self.test_files]
+        found: set[str | None] = set()
+        # What asks for no annotation, or whose lines tell who read some.
+        plain = {*_PLAIN_TAKERS, *_PLAIN_DECORATORS, *_OF_PYTEST, *READERS}
+        for path, outline in outlines:
+            if outline is None or outline.hint_lines & {0, *self.store.import_time_lines(path)}:
+                return {None}
+            plain.update(part.name for part in outline.summary.parts)
+            plain.update(outline.summary.bases)
+        for _, outline in [*outlines, *tests]:
+            for called, given in outline.handed if outline is not None else ():
+                if called.lstrip(".") not in plain:
+                    found.add(given)
+        return found
 
     def _called_on_import(
         self, module: str, readers: Iterable[Reader], state: _State, traced: TracedChange
@@ -573,7 +649,8 @@ class ImportTimeTracer:
         known = self._uses.get(memo)
         if known is None:
             try:
-                known = uses(tree, matcher, strict=strict)
+                seen = self._hints_seen if isinstance(key, tuple) and key[0] == "module" else None
+                known = uses(tree, matcher, strict=strict, hints_seen=seen)
             except Untraceable as exc:
                 known = exc
             self._uses[memo] = known
@@ -786,9 +863,14 @@ _PLAIN_TAKERS = frozenset(
         *(set(dir(builtins)) - {"dir", "vars"}),
         *("dataclass", "final", "runtime_checkable", "total_ordering", "unique"),
         *("attrs", "define", "frozen", "mutable", "s"),
-        *("NewType", "TypeVar", "cast", "field", "namedtuple", "partial"),
+        *("NewType", "ParamSpec", "TypeVar", "assert_type", "cast", "reveal_type"),
+        *("field", "namedtuple", "partial"),
     }
 )
+
+
+# What a test gives a class to, that asks nothing of its annotations.
+_OF_PYTEST = frozenset({"approx", "fixture", "param", "parametrize", "raises", "warns"})
 
 
 def _is_wrapped(method: ast.FunctionDef | ast.AsyncFunctionDef) -> bool:

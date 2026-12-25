@@ -34,6 +34,7 @@ from impacta.languages import Analysis, ContentPair, Language
 from impacta.outlines import OutlineCache
 from impacta.parsing import definitions, parse
 from impacta.references import python_files
+from impacta.release import ReleaseTracer, new_release
 from impacta.results import CoverageRun
 from impacta.store import CoverageMap, CoverageSnapshot, file_sha
 from impacta.test_changes import (
@@ -79,6 +80,13 @@ _DOC_READERS = re.compile(
     r"|^\s*(?:import|from)\s+(?:typer|fire|docopt)\b",
     re.MULTILINE,
 )
+
+
+def _read_file(path: Path) -> str | None:
+    try:
+        return path.read_text(encoding="utf-8")
+    except (OSError, UnicodeDecodeError):
+        return None
 
 
 def _reads_docstrings(config: Config) -> bool:
@@ -491,6 +499,59 @@ class PythonAnalysis(Analysis):
         if self._outlines is not None:
             self._outlines.save()
 
+    def trace_releases(
+        self, store: CoverageMap, line_changes: Sequence[FileLineChanges]
+    ) -> dict[str, list[str]]:
+        """Tests that can tell a new release number from the old one.
+
+        A file where nothing else changed is done with: its changed lines go.
+        """
+        root = self.config.root
+        changed: dict[str, dict[str, str]] = {}
+        done = []
+        for change in line_changes:
+            path = change.old_path
+            if path is None or path != change.new_path or not path.endswith(".py"):
+                continue
+            module = self.language.module_for_path(path, self.config)
+            before = store.baseline_text(path) if change.old_lines else None
+            if module not in self.graph.modules or before is None:
+                continue
+            numbers = new_release(before, _read_file(root / path) or "")
+            if numbers:
+                changed[module] = numbers
+                done.append(change)
+        if not changed:
+            return {}
+        tracer = ReleaseTracer(
+            graph=self.graph,
+            store=store,
+            read_source=self._reader_at_map(store),
+            read_current=lambda path: _read_file(root / path),
+            test_files=python_files(root, self.config.test_paths),
+            outlines=self._outlines,
+        )
+        try:
+            traced = tracer.trace_release(changed)
+        except Untraceable:
+            return {}  # like any other change
+        for change in done:
+            change.old_lines.clear()
+            change.new_lines.clear()
+        return traced.tests
+
+    def _reader_at_map(self, store: CoverageMap) -> Callable[[str], str | None]:
+        """Reads a file as it was when the map was made."""
+        root, hashes = self.config.root, store.file_hashes()
+
+        def read(path: str) -> str | None:
+            file = root / path
+            if file.is_file() and hashes.get(path) == file_sha(file):
+                return _read_file(file)
+            return store.baseline_text(path)
+
+        return read
+
     def trace_fallbacks(
         self,
         store: CoverageMap,
@@ -509,19 +570,10 @@ class PythonAnalysis(Analysis):
             return {}
         config = self.config
         root = config.root
-        hashes = store.file_hashes()
+        read_source = self._reader_at_map(store)
 
         def read_current(path: str) -> str | None:
-            try:
-                return (root / path).read_text(encoding="utf-8")
-            except (OSError, UnicodeDecodeError):
-                return None
-
-        def read_source(path: str) -> str | None:
-            file = root / path
-            if file.is_file() and hashes.get(path) == file_sha(file):
-                return read_current(path)
-            return store.baseline_text(path)
+            return _read_file(root / path)
 
         tracer = ImportTimeTracer(
             graph=self.graph,
@@ -582,10 +634,7 @@ class PythonAnalysis(Analysis):
             return {}
 
         def read_current(path: str) -> str | None:
-            try:
-                return (root / path).read_text(encoding="utf-8")
-            except (OSError, UnicodeDecodeError):
-                return None
+            return _read_file(root / path)
 
         tracer = ImportTimeTracer(
             graph=self.graph,
@@ -611,6 +660,7 @@ class PythonAnalysis(Analysis):
         readers: Collection[str],
         starters: Collection[str],
         chosen: Collection[str],
+        finders: Collection[str] = (),
     ) -> dict[str, str]:
         kept_values = KeptValues(
             store=store,
@@ -620,7 +670,7 @@ class PythonAnalysis(Analysis):
             root=self.config.root,
             outlines=self._outlines or OutlineCache(None),
         )
-        return kept_values.trace(lines, self._lines_read, readers, starters, chosen)
+        return kept_values.trace(lines, self._lines_read, readers, starters, chosen, finders)
 
     def function_body_lines(self, source: str) -> set[int] | None:
         try:

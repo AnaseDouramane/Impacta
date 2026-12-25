@@ -180,6 +180,15 @@ class Analysis(ABC):
     def save(self) -> None:  # noqa: B027 - nothing to save by default
         """Keep what is worth reusing on the next run (parsed files, say)."""
 
+    def trace_releases(
+        self, store: CoverageMap, line_changes: Sequence[FileLineChanges]
+    ) -> dict[str, list[str]]:
+        """Tests that can tell a new release number from the old one, with their reasons.
+
+        A file where nothing else changed is left with no changed line.
+        """
+        return {}
+
     def trace_fallbacks(
         self,
         store: CoverageMap,
@@ -210,12 +219,14 @@ class Analysis(ABC):
         readers: Collection[str],
         starters: Collection[str],
         chosen: Collection[str],
+        finders: Collection[str] = (),
     ) -> dict[str, str]:
         """Tests given a value that changed code made for another test, from a cache, with why.
 
         ``lines`` are the changed lines of each file, as the map numbers them;
-        ``readers`` the tests seen reading a changed file, and ``starters`` those
-        that ran a program which may use one. The tests ``chosen`` are left out.
+        ``readers`` the tests seen reading a changed file, ``finders`` those of them
+        that looked where one came or went, and ``starters`` those that ran a program
+        which may use one. The tests ``chosen`` are left out.
         """
         return {}
 

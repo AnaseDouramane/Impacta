@@ -1,4 +1,5 @@
 import os
+import re
 import subprocess
 import sys
 from pathlib import Path
@@ -533,7 +534,7 @@ def test_a_fork_that_starts_another_program_counts_what_the_program_runs(plain: 
         "subprocess.run([sys.executable, '-c', 'pass'], preexec_fn=shop.tool.hello)",
     ],
 )
-def test_a_fork_that_runs_project_code_before_its_program_counts_every_line(
+def test_a_fork_that_runs_project_code_before_its_program_counts_that_too(
     plain: Path, child: str
 ) -> None:
     (plain / "src/shop/tool.py").write_text(
@@ -556,10 +557,130 @@ def test_a_fork_that_runs_project_code_before_its_program_counts_every_line(
         encoding="utf-8",
     )
     assert "12 passed" in _run(plain, "--impacta").stdout
-    # Not run in the parent: only the every-line rule selects the test.
     _edit(plain / "src/shop/tool.py", "return 0", "return 10")
+    assert "test_spawns" not in _run(plain, "--impacta", "-vv").stdout
+    _edit(plain / "src/shop/tool.py", "return 'hi'", "return 'hello'")  # only the child ran it
     run = _run(plain, "--impacta", "-vv")
     assert "test_spawns PASSED" in run.stdout, run.stdout
+
+
+FORKS = """\
+import multiprocessing
+import os
+import time
+
+import pytest
+
+from shop import workers
+
+
+def forked(run):
+    pid = os.fork()
+    if pid == 0:
+        try:
+            run()
+        finally:
+            os._exit(0)
+    os.waitpid(pid, 0)
+
+
+def stopped_while_running(queue):
+    workers.first()
+    queue.put(1)
+    time.sleep(60)
+
+
+def test_stopped():
+    context = multiprocessing.get_context("fork")
+    queue = context.Queue()
+    process = context.Process(target=stopped_while_running, args=(queue,))
+    process.start()
+    queue.get(timeout=20)
+    process.kill()
+    process.join()
+
+
+def test_a_fork_of_a_fork():
+    forked(lambda: forked(workers.second))
+
+
+def test_what_the_fork_closes():
+    def close_all():
+        os.closerange(3, 256)
+        workers.third()
+
+    forked(close_all)
+
+
+def lazily():
+    from shop import late
+
+    late.fourth()
+
+
+def test_a_module_only_the_fork_loads():
+    forked(lazily)
+
+
+@pytest.fixture(scope="module")
+def server():
+    forked(workers.fifth)
+
+
+def test_served(server):
+    pass
+
+
+def test_served_too(server):
+    pass
+"""
+
+
+@pytest.mark.skipif(not hasattr(sys, "monitoring"), reason="needs sys.monitoring")
+@pytest.mark.skipif(os.name == "nt", reason="no fork on Windows")
+def test_each_line_a_forked_child_runs_is_kept(plain: Path) -> None:
+    source = plain / "src/shop/workers.py"
+    source.write_text(
+        "\n\n".join(
+            f"def {n}():\n    return '{n}'\n" for n in ("first", "second", "third", "fifth")
+        ),
+        encoding="utf-8",
+    )
+    late = plain / "src/shop/late.py"
+    late.write_text("def fourth():\n    return 'fourth'\n", encoding="utf-8")
+    (plain / "tests/test_forks.py").write_text(FORKS, encoding="utf-8")
+    assert "17 passed" in _run(plain, "--impacta").stdout
+    for file, name, tests in (
+        (source, "first", {"test_stopped"}),
+        (source, "second", {"test_a_fork_of_a_fork"}),
+        (source, "third", {"test_what_the_fork_closes"}),
+        (late, "fourth", {"test_a_module_only_the_fork_loads"}),
+        (source, "fifth", {"test_served", "test_served_too"}),
+    ):
+        _edit(file, f"return '{name}'", f"return '{name} now'")
+        ran = _run(plain, "--impacta", "-vv").stdout
+        assert set(re.findall(r"test_forks\.py::(\w+) PASSED", ran)) == tests, ran
+
+
+@pytest.mark.skipif(not hasattr(os, "fork"), reason="needs fork")
+def test_a_fork_whose_lines_cannot_be_kept_counts_every_line(plain: Path) -> None:
+    (plain / "src/shop/tool.py").write_text(
+        "def hello():\n    return 'hi'\n\n\ndef unused():\n    return 0\n", encoding="utf-8"
+    )
+    (plain / "tests/conftest.py").write_text(
+        "import impacta.recorder\n\n\ndef full(*args):\n    raise OSError('disk full')\n\n\n"
+        "impacta.recorder._ForkedLines._more_room = full\n",
+        encoding="utf-8",
+    )
+    (plain / "tests/test_fork.py").write_text(
+        "import os\n\nimport shop.tool\n\n\ndef test_forks():\n    pid = os.fork()\n"
+        "    if pid == 0:\n        os._exit(0)\n    os.waitpid(pid, 0)\n",
+        encoding="utf-8",
+    )
+    assert "12 passed" in _run(plain, "--impacta").stdout
+    _edit(plain / "src/shop/tool.py", "return 0", "return 10")
+    run = _run(plain, "--impacta", "-vv")
+    assert "test_forks PASSED" in run.stdout, run.stdout
 
 
 @pytest.mark.skipif(not hasattr(sys, "monitoring"), reason="needs sys.monitoring")

@@ -7,7 +7,15 @@ from typing import Any
 
 import pytest
 
-from impacta.recorder import Recorder, available, numbits, read, recorded, union
+from impacta.recorder import (
+    Recorder,
+    available,
+    fork_measured,
+    numbits,
+    read,
+    recorded,
+    union,
+)
 
 needs_monitoring = pytest.mark.skipif(not available(), reason="sys.monitoring is Python 3.12+")
 
@@ -158,6 +166,57 @@ def test_a_forked_child_drops_what_the_parent_recorded(project: Project) -> None
     project.recorder.abandon()
     project.triple(1)
     assert project.ran() == {}
+
+
+def _child(project: Project, fork: str) -> None:
+    project.recorder.forking()
+    project.recorder.follow_fork(project.folder, fork)
+
+
+@needs_monitoring
+def test_a_forked_child_keeps_what_it_runs(project: Project) -> None:
+    project.recorder.switch("one")
+    project.triple(1)
+    _child(project, "1-1")
+    project.triple(1)  # the parent has it, under the same context
+    project.branch(1)
+    project.double(1)
+    found = [(context, _lines(bits)) for context, file, bits in read(project.folder)]
+    assert found == [("one", {1, 20, 21})]
+    assert fork_measured(project.folder, "1-1")
+
+
+@needs_monitoring
+def test_more_lines_than_one_file_holds(project: Project, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr("impacta.recorder._ROOM", 2)
+    _child(project, "1-1")
+    list(project.count())
+    project.branch(0)
+    assert [_lines(bits) for _, _, bits in read(project.folder)] == [{9, 10, 11, 20, 22}]
+    assert fork_measured(project.folder, "1-1")
+    monkeypatch.setattr("impacta.recorder._MOST_FILES", 3)
+    project.triple(1)  # the last place, then one line too many
+    project.through_a_string()
+    assert not fork_measured(project.folder, "1-1")
+
+
+@needs_monitoring
+def test_the_forks_of_a_fork_count(project: Project) -> None:
+    _child(project, "1-1")
+    project.recorder.forked("2-1")
+    assert not fork_measured(project.folder, "1-1")  # nothing says what that one ran
+    _child(project, "2-1")
+    assert fork_measured(project.folder, "1-1")
+
+
+@needs_monitoring
+def test_a_fork_with_no_room_for_its_lines(
+    project: Project, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr("impacta.recorder._MOST_FILES", 0)
+    with pytest.raises(OSError, match="too many"):
+        _child(project, "1-1")
+    assert not fork_measured(project.folder, "1-1")
 
 
 @needs_monitoring

@@ -11,8 +11,9 @@ version can change behaviour or configuration.
 
 - Code a test runs in a child process (`subprocess`, `multiprocessing` with spawn
   or forkserver, a server started by a fixture) is measured and attributed to that
-  test. A test that forks counts as running every line of the project modules it had
-  loaded.
+  test. So is what a forked child runs, on Python 3.12 and later: each line is kept
+  as it runs, so a pool may stop its workers at any moment. On Python 3.11 a test that
+  forks counts as running every line of the project modules it had loaded.
 - `impacta check-order TEST` finds the test another one depends on (state left
   behind) by halving the tests before it; selecting either then runs both. A run
   points out failures that nothing in the change explains.
@@ -49,6 +50,33 @@ version can change behaviour or configuration.
 - Faster selection on big changes: following import-time changes through the
   modules reads each module once (rich's typing update: 133 s to 9 s), and the
   map's coverage of a file is read once per selection.
+- Fewer tests selected on the changes that selected the most:
+  - a type named only in annotations (`def complete(self) -> list[Item]`) no longer
+    counts as changing the function, its class and all that uses it, unless something
+    may read the annotations (click: 75 entries instead of 448);
+  - a new release number selects the tests that read it, look into it or say the old
+    one, not every test that ran a line passing it on (LangChain core: 19 tests
+    instead of 384);
+  - a data file some test was seen reading is known by who reads it: the tests that
+    only name its folder are left out (LangChain core's generated documentation: 3
+    tests instead of 2,782);
+  - `pyproject.toml` read by an installed plugin counts for its `[tool]` tables only,
+    and folders the blockbuster package looks through while it patches the standard
+    library are not taken for what the test reads (FastAPI: 8 tests instead of 5,222);
+  - the settings read while the cases of a parametrized test are collected count for
+    the case named after them (pylint: 77 entries instead of 1,221);
+  - a change under `if __name__ == "__main__":` selects the tests that run the script,
+    not those that import the module (rich: 8 tests instead of 955);
+  - `pyproject.toml` settings that only shape the source archive (`[tool.flit.sdist]`)
+    and a `setup.py` that only calls `setup()`, added or deleted, no longer run the
+    full suite (click, more-itertools, yamllint);
+  - a value kept for later tests is given to those that read it by its name, not to
+    all that run a `getattr`, unless some code says that name in a string, and new
+    content of a file is not taken to change what `is_file()` or a listing said
+    (Sphinx: 213 entries instead of 1,217);
+  - what a forked child ran is known line by line, on Python 3.12 and later, instead
+    of counting as every line of what was loaded (pylint: a change to one checker runs
+    18 tests instead of 146).
 - More precise selection, as safe:
   - a changed constant (a version string) selects the tests that ran a line
     reading it, not every test that ran the function holding that line;
@@ -78,11 +106,6 @@ version can change behaviour or configuration.
     case named after it, found at collection, instead of every case (pylint's
     new `bad_dunder_name_py39`: 161 tests instead of 1,210); with no case of
     that name, the whole function runs as before;
-  - a test that forks and then starts another program (pexpect, `pty.spawn`,
-    `subprocess` with `preexec_fn`) counts what that program runs, measured on
-    its own, instead of every line of the project modules it had loaded, when
-    the fork ran no project code first (pytest's debugger tests: a docstring
-    change in the skipping plugin runs 26 tests instead of 65);
   - a selection keeps the outlines it does not need for the next twenty, and only
     writes the new ones.
 - The map records its commit with one `git status` after every run.

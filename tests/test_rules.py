@@ -74,6 +74,11 @@ def test_dependency_change_requires_full_suite(git_repo: GitRepo) -> None:
         # pytest, its plugins and the build tools: they change what the tests see.
         ('[tool.pytest-asyncio]\nmode = "auto"\n', True),
         ("[tool.setuptools]\npackages = []\n", True),
+        # What the source archive holds (click, more-itertools), not what is installed.
+        ('[tool.flit.sdist]\ninclude = ["docs/"]\n', False),
+        ('[tool.hatch.build.targets.sdist]\ninclude = ["docs/"]\n', False),
+        ('[tool.hatch.build.targets.wheel]\npackages = ["src/x"]\n', True),
+        ('[tool.flit]\nmodule = "y"\nsdist = {include = ["docs/"]}\n', True),
     ],
 )
 def test_only_pytest_and_build_tables_of_other_tools_count(addition: str, affects: bool) -> None:
@@ -331,6 +336,24 @@ def test_setup_py_counts_for_what_tests_see(
 ) -> None:
     # cookiecutter changed its author and its oldest Python in setup.py.
     assert setup_py_affects_tests(SETUP, after, installs_checked=installs_checked) is affects
+
+
+@pytest.mark.parametrize(
+    ("source", "affects"),
+    [
+        # yamllint kept one for older tools, with pyproject.toml saying everything.
+        ("# Kept for old versions\nfrom setuptools import setup\n\nsetup()\n", False),
+        ("import setuptools\n\nif __name__ == '__main__':\n    setuptools.setup()\n", False),
+        ("from setuptools import setup\n\nsetup(version='1.0')\n", False),
+        ("from setuptools import setup\n\nsetup(packages=['pkg'])\n", True),
+        ("import os\nfrom setuptools import setup\n\nsetup()\n", True),
+        (SETUP, True),
+    ],
+)
+def test_a_setup_py_that_says_nothing_can_come_and_go(source: str, affects: bool) -> None:
+    assert setup_py_affects_tests(source, None) is affects
+    assert setup_py_affects_tests(None, source) is affects
+    assert setup_py_affects_tests(None, None)
 
 
 def test_a_readme_read_with_a_with_block_is_metadata_too() -> None:

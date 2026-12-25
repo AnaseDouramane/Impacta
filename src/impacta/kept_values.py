@@ -26,6 +26,7 @@ from impacta.import_time import ImportTimeTracer, TracedChange
 from impacta.imports import ImportStatement, absolute_module
 from impacta.keeping import (
     CALLS,
+    FILE_FINDERS,
     FILE_READERS,
     LACKING,
     MEMBER,
@@ -179,6 +180,7 @@ class KeptValues:
     _cached: set[Place] = field(default_factory=set)  # functions that do not run each time
     _altered_names: set[tuple[str, str]] = field(default_factory=set)
     _readers: int = 0
+    _finders: int = 0  # those of the readers for whom a file came or went
     _starters: int = 0
 
     def trace(
@@ -188,13 +190,15 @@ class KeptValues:
         readers: Collection[str],
         starters: Collection[str] = (),
         chosen: Collection[str] = (),
+        finders: Collection[str] = (),
     ) -> dict[str, str]:
         """The tests that a kept value takes a change to, with why, beside those ``chosen``.
 
         The value is made by changed ``lines``, by ``affected`` ones (the same
         as before, but they read something else now), from a changed file
-        (``readers`` are the tests that read one), or by a program that may use
-        changed files (``starters`` are the tests that ran one).
+        (``readers`` are the tests that read one, ``finders`` those of them that
+        looked where one came or went), or by a program that may use changed files
+        (``starters`` are the tests that ran one).
         """
         found: dict[str, str] = {}
         outside = bool(readers or starters)
@@ -206,6 +210,7 @@ class KeptValues:
         if not left:
             return found
         self._readers = self._tests.as_bits(readers)
+        self._finders = self._tests.as_bits(finders)
         self._starters = self._tests.as_bits(starters) | self._readers
         sources = self._sources()
         starts = self._start(lines, affected, sources)
@@ -353,8 +358,10 @@ class KeptValues:
                     tests &= runs.running(source.path, lines, body)
                 if not tests:
                     continue
-                if tests & self._readers and use.name in FILE_READERS:
+                if use.name in FILE_READERS:
                     step.reached |= tests & self._readers
+                elif use.name in FILE_FINDERS:
+                    step.reached |= tests & self._finders
                 if tests & self._starters and _starts_program(use, source, project):
                     step.reached |= tests & self._starters
                 for target in self._targets(use, lines, source, owner, body, runs, project):
@@ -469,7 +476,12 @@ class KeptValues:
             return self._reading(source, {keeper.name})
         if keeper.kind in (CALLS, MEMBER) and keeper.owner is not None:
             # Asked first of more tests than there are: who reads the class takes long to tell.
-            given = others and others & self._of(self._trace().readers_of(keeper.name))
+            # A getattr(...) of any name would make a reader of most tests: it counts
+            # when some code says this name in a string.
+            trace = self._trace()
+            given = others and others & self._of(
+                trace.readers_of(keeper.name, spelled=not trace.is_said(keeper.name))
+            )
             return given and given & self._reading(source, {keeper.owner})
         given = others & self._runs.running(source.path, keeper.bits)
         if keeper.state:

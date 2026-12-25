@@ -37,7 +37,7 @@ from impacta.noncode import runtime_changes
 from impacta.ordering import order_tests
 from impacta.references import find_references, mentions, reference_names
 from impacta.results import TestResult
-from impacta.rules import is_in_scope
+from impacta.rules import is_in_scope, tool_settings_changed
 from impacta.select import SelectedTest
 from impacta.selectors import (
     CoverageSelector,
@@ -239,6 +239,7 @@ def _select(
                 for c in line_changes
                 if not is_ignored(c.new_path or c.old_path or "", config.ignore)
             ]
+            released = analysis.trace_releases(store, line_changes)
             context = SelectionContext(
                 config=config,
                 changes=changes,
@@ -250,12 +251,11 @@ def _select(
             traced = analysis.trace_fallbacks(
                 store, line_changes, coverage.fallback_files, coverage.signatures
             )
-            for nodeid, reasons in traced.items():
-                for reason in reasons:
-                    coverage.add(nodeid, reason)
-            for nodeid, reasons in analysis.trace_state_writes(store, line_changes).items():
-                for reason in reasons:
-                    coverage.add(nodeid, reason)
+            written = analysis.trace_state_writes(store, line_changes)
+            for found_so in (traced, written, released):
+                for nodeid, reasons in found_so.items():
+                    for reason in reasons:
+                        coverage.add(nodeid, reason)
             in_diff = {c.old_path for c in line_changes} | {c.new_path for c in line_changes}
             needs_static = [
                 change
@@ -608,14 +608,18 @@ def _trace_references(
     config = analysis.config
     language = analysis.language
     searched = language.source_files(config.root, (*config.source_paths, *config.test_paths))
+    # Who read these is known: only code that says the file's name may be one more.
+    seen = _seen_read(config, set(selection.non_code_changes) - (added or set()))
     selection.references = find_references(
-        config.root, selection.non_code_changes, searched, config.test_paths
+        config.root, selection.non_code_changes, searched, config.test_paths, seen
     )
     selected = {test.path: list(test.reasons) for test in selection.tests}
     test_files = {str(path) for path in language.test_files(config.root, config.test_paths)}
     for changed, files in selection.references.items():
         # A Python file is imported, and followed through the imports instead.
-        if not files and not changed.endswith(".py") and _under_any(changed, config.test_paths):
+        if files or changed in seen or changed.endswith(".py"):
+            continue
+        if _under_any(changed, config.test_paths):
             files.extend(_nearest_tests(changed, test_files))
     known = _known_tests(config)
     for changed, files in selection.references.items():
@@ -653,6 +657,14 @@ def _trace_references(
     ]
 
 
+def _seen_read(config: Config, paths: Collection[str]) -> set[str]:
+    """Those of ``paths`` that some test was seen reading: the map knows which ones did."""
+    if not paths or not config.map_path.is_file():
+        return set()
+    with CoverageMap.open(config) as store:
+        return set(paths).intersection(store.files_read())
+
+
 def _folders_of(manifest: Manifest) -> set[str]:
     folders = {"."}
     for path in manifest:
@@ -663,19 +675,27 @@ def _folders_of(manifest: Manifest) -> set[str]:
     return folders
 
 
+@dataclass
+class _Seen:
+    """The tests seen using something changed while they ran."""
+
+    readers: set[str]  # they read a file, looked for it or listed its folder
+    finders: set[str]  # those for whom a file came or went, not only its content
+    starters: set[str]  # they ran a program that may have
+
+
 def _trace_touches(
     selection: EngineSelection,
     store: CoverageMap,
     changes: Sequence[ChangedFile],
     unaltered: Collection[str],
     analysis: Analysis,
-) -> tuple[set[str], set[str]]:
+) -> _Seen:
     """Add the tests seen reading a changed file, or listing a folder that gained or lost one.
 
     This is what the tests did, recorded while they ran: a path built at run
     time, a folder walked for cases, a file a fixture loads. What a module did
-    on import counts for every test that uses the module. Returns the tests that
-    read something changed, and those that ran a program which may have.
+    on import counts for every test that uses the module.
     """
     config = analysis.config
     touched: dict[str, set[str]] = {kind: set() for kind in touches.KINDS}
@@ -684,6 +704,10 @@ def _trace_touches(
     for change in changes:
         for path in {change.path, change.old_path or change.path}:
             touched[touches.READ].add(path)
+            if PurePosixPath(path).name == touches.PYPROJECT and tool_settings_changed(
+                store.baseline_text(path), _read_text(config.root, path)
+            ):
+                touched[touches.READ].add(path + touches.TOOL_TABLES)
             parents = [str(folder) for folder in PurePosixPath(path).parents]
             touched[touches.TREE].update(parents)
             if change.status not in ("added", "deleted", "renamed"):
@@ -727,14 +751,16 @@ def _trace_touches(
         for nodeid, why in sorted(_fold_into_wider(selected).items())
     ]
     programs = {kind: touched.pop(kind) for kind in (touches.TREE, touches.CODE)}
-    return set(store.tests_touching(touched)), set(store.tests_touching(programs))
+    readers = set(store.tests_touching(touched))
+    touched[touches.READ] &= touched[touches.SEEN]
+    return _Seen(readers, set(store.tests_touching(touched)), set(store.tests_touching(programs)))
 
 
 def _trace_kept_values(
     selection: EngineSelection,
     store: CoverageMap,
     line_changes: Sequence[FileLineChanges],
-    seen: tuple[Collection[str], Collection[str]],
+    seen: _Seen,
     read_before: Reader,
     analysis: Analysis,
 ) -> None:
@@ -745,9 +771,10 @@ def _trace_kept_values(
         if change.old_path is None or source is None:
             continue
         lines[change.old_path] = change.old_lines - analysis.language.docstring_lines(source)
-    readers, starters = seen
     selected = {test.path: list(test.reasons) for test in selection.tests}
-    traced = analysis.trace_kept_values(store, lines, readers, starters, selected)
+    traced = analysis.trace_kept_values(
+        store, lines, seen.readers, seen.starters, selected, seen.finders
+    )
     if not traced:
         return
     for nodeid, reason in traced.items():
@@ -851,7 +878,7 @@ def _tests_for_data_file(
         by_function.setdefault(nodeid.split("[", 1)[0], []).append(nodeid)
     chosen: list[str] = []
     for function, ids in by_function.items():
-        cases = [nodeid for nodeid in ids if _names_case(nodeid, stem)]
+        cases = [nodeid for nodeid in ids if stem in touches.case_names(nodeid)]
         if new and not cases and any("[" in nodeid for nodeid in ids):
             # A new case, most likely (the data file was added): the run looks for it
             # by name, and takes the whole function if it finds none (see
@@ -859,14 +886,6 @@ def _tests_for_data_file(
             cases = [f"{function}[{stem}]"]
         chosen.extend(cases if cases else [function])
     return chosen
-
-
-def _names_case(nodeid: str, stem: str) -> bool:
-    """Whether a parametrized id names ``stem`` as one of its parameters."""
-    _, bracket, params = nodeid.partition("[")
-    if not bracket:
-        return False
-    return stem in re.split(r"[\[\]\-/\\.]+", params.rstrip("]"))
 
 
 def _ask_model(
@@ -1178,6 +1197,8 @@ def _add_loaders(
             continue
         module = language.module_for_path(path, config)
         is_test = language.is_test_file(PurePosixPath(path))
+        if not change.old_lines | change.new_lines:
+            continue  # comments, or a release number and nothing else
         if not analysis.loads_differently(before, source, alone=is_test and module is None):
             continue
         ran = set(store.tests_covering(change.old_path or path, _every_line(before)))

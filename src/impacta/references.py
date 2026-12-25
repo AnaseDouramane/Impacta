@@ -5,7 +5,7 @@ from __future__ import annotations
 import ast
 import os
 import re
-from collections.abc import Iterable
+from collections.abc import Collection, Iterable
 from fnmatch import fnmatch
 from pathlib import Path, PurePosixPath
 
@@ -47,6 +47,7 @@ def find_references(
     changed: Iterable[str],
     candidates: Iterable[PurePosixPath],
     test_paths: Iterable[str] = (),
+    known: Collection[str] = (),
 ) -> dict[str, list[str]]:
     """Map each changed file to the candidate files whose source mentions its name.
 
@@ -56,6 +57,9 @@ def find_references(
     the distinctive directories it sits in below them: tests often name a
     fixture directory (``custom-extension-pre``) and let the code find the
     files inside. A plain word (``data``, ``unit``) would match too much.
+
+    A folder says nothing more of the ``known`` ones, seen read while the tests
+    ran: which tests use what is in it was seen too.
     """
     roots = [PurePosixPath(t) for t in test_paths if t not in ("", ".")]
     changed = list(changed)
@@ -92,6 +96,9 @@ def find_references(
         # can be looked for instead.
         names = [file.name] if _distinctive(file.stem) or not folders else []
         found = mentioning(path, names) if names else []
+        if path in known:
+            references[path] = found
+            continue
         # Every folder counts: code that walks a parent folder (pylint's
         # functional tests) reaches the files of all the folders below it.
         # Code that names the file itself is enough. A path that goes on into

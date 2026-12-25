@@ -35,8 +35,10 @@ pytest plugin. Before each test it switches the *context* lines are recorded und
 test's node id, so every executed line is recorded against the test that ran it.
 On Python 3.12 and later the plugin sees the lines itself, through `sys.monitoring`:
 only the project's functions that ran in a test are watched again in the next one, and
-nothing is written to disk before the end. On Python 3.11, and in child processes,
-coverage.py's tracer does it. Which files count is coverage.py's judgement in both.
+nothing is written to disk before the end, except by a forked child, which can be
+stopped at any moment and puts each line down as it runs. On Python 3.11, and in the
+programs a test starts, coverage.py's tracer does it. Which files count is
+coverage.py's judgement in both.
 Lines that run outside any test, which is mostly module-level code executed at
 import, are kept apart, and so is the setup of session and module fixtures, which
 then counts for every test that uses them.
@@ -133,6 +135,23 @@ What ran decides the rest. A value that tests share is made by a few of them, th
 that ask. When more than ten tests made one, the changed code counts if most of them ran
 it, or if it is at most three certain calls away from the function that keeps the value.
 A test that makes an object is taken to use its own, not one that another test filled.
+
+## Changes that carry nothing further
+
+Two kinds of change are followed on their own, because by name they would reach almost
+every test and change what almost none of them does:
+
+- **A type named only in annotations.** `def find(self) -> Item` does the same whatever
+  became of `Item`, unless something reads the annotation. The function counts as changed
+  when it, its class or a subclass is given to code outside the project: a decorator, a
+  base class, an argument. Otherwise the change goes to the tests that ran a line reading
+  annotations (`get_type_hints`, `inspect.signature`, `singledispatch`) or name one.
+- **A release number.** When all that changed in a file is a string such as
+  `__version__ = "1.4.0"`, Impacta follows the number and the text made with it, and tells
+  code that looks into it (a comparison, a method, an index) from code that hands it on
+  (an argument to a library, a header, an f-string). Tests that ran the first kind, that
+  read the number, or whose files say the old one are selected. When code run on import
+  looks into it, the change is followed like any other.
 
 ## Registrations
 
@@ -255,6 +274,7 @@ added by implementing the required methods and registering it with
 | `importing.py` | Python: give each test the lines run by importing the modules it uses |
 | `bindings.py`, `import_time.py`, `test_changes.py`, `registering.py` | Python: following names |
 | `kept_values.py`, `keeping.py`, `calling.py` | Python: values one test makes and others are given |
+| `hints.py`, `release.py` | Python: changes that carry nothing further |
 | `touches.py` | Python: files a test reads, lists or looks for |
 | `sensitive.py` | Files and lines likely to hold secrets |
 | `store.py`, `status.py`, `results.py` | The SQLite map, its freshness, run results |

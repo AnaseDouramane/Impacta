@@ -886,6 +886,17 @@ class CoverageMap:
                 found.setdefault(str(nodeid), []).append(TOUCH_REASONS[kind].format(path))
         return found
 
+    def files_read(self) -> list[str]:
+        """Every file some test was seen reading."""
+        rows = self.connection.execute(
+            "SELECT DISTINCT path FROM touch WHERE kind = ?", (touches.READ,)
+        )
+        return sorted(str(path) for (path,) in rows)
+
+    def tests_reading(self, path: str) -> list[str]:
+        """The tests seen reading a file."""
+        return sorted(self.tests_touching({touches.READ: [path]}))
+
     def modules_touching(self, touched: Mapping[str, Iterable[str]]) -> dict[str, set[str]]:
         """Modules that touched one of the paths, given by kind, on import, and which."""
         found: dict[str, set[str]] = {}

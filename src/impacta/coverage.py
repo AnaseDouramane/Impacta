@@ -273,7 +273,6 @@ def clear_work_dir(work_dir: Path) -> None:
         *work_dir.glob("run-only.json"),
         *work_dir.glob(f"{REPORT}.*"),
         *work_dir.glob(f"{IMPORT_REPORT}.*"),
-        *work_dir.glob("fork-exec-*"),
         *work_dir.glob(f"{touches.REPORT}.*"),
         *work_dir.glob(f"*{recorder.REPORT}.*"),
     ]:

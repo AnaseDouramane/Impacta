@@ -271,11 +271,12 @@ def setup_py_affects_tests(
     The arguments of ``setup()`` that are package metadata do not count, nor,
     with ``installs_checked``, the declared dependencies; neither does module
     code that only computes them (reading the version from a file). Anything
-    else does, and so does a file that cannot be parsed.
+    else does, and so does a file that cannot be parsed. A file that only calls
+    ``setup()``, for tools that ask for one, says nothing: it can come and go.
     """
-    if before is None or after is None:
+    if before is None and after is None:
         return True
-    old, new = _setup_shape(before, installs_checked), _setup_shape(after, installs_checked)
+    old, new = (_setup_shape(text or "", installs_checked) for text in (before, after))
     return old is None or new is None or old != new
 
 
@@ -296,6 +297,7 @@ def _setup_shape(source: str, installs_checked: bool) -> str | None:
     body = list(tree.body)
     if body and isinstance(body[0], ast.Expr) and isinstance(body[0].value, ast.Constant):
         body = body[1:]  # the module docstring
+    body = [statement for statement in body if not _is_bare_setup(statement)]
     # Module code whose only use was a dropped argument (a version read from a
     # file, a list of requirements) is dropped with it.
     while True:
@@ -321,9 +323,28 @@ def _setup_shape(source: str, installs_checked: bool) -> str | None:
     return "\n".join(ast.dump(statement, include_attributes=False) for statement in body)
 
 
+def _is_bare_setup(statement: object) -> bool:
+    """Whether a statement is ``setup()``, or ``if __name__ == "__main__":`` and it."""
+    import ast
+
+    if isinstance(statement, ast.If) and not statement.orelse:
+        named = [n.id for n in ast.walk(statement.test) if isinstance(n, ast.Name)]
+        return named == ["__name__"] and all(map(_is_bare_setup, statement.body))
+    if not isinstance(statement, ast.Expr) or not isinstance(statement.value, ast.Call):
+        return False
+    call = statement.value
+    return ast.unparse(call.func) in ("setup", "setuptools.setup") and not (
+        call.args or call.keywords
+    )
+
+
 def _binds_only_unread(statement: object, read: set[str]) -> bool:
     import ast
 
+    if isinstance(statement, ast.Import | ast.ImportFrom):
+        bound = {(a.asname or a.name).partition(".")[0] for a in statement.names}
+        module = getattr(statement, "module", None) or statement.names[0].name
+        return module.partition(".")[0] in ("setuptools", "distutils") and not bound & read
     if isinstance(statement, ast.FunctionDef | ast.AsyncFunctionDef):
         return statement.name not in read
     if isinstance(statement, ast.Assign | ast.AnnAssign):
@@ -411,6 +432,28 @@ def _tool_affects_tests(name: str) -> bool:
     return "pytest" in lowered or lowered in _BUILD_TOOLS
 
 
+def tool_settings_changed(before: str | None, after: str | None) -> bool:
+    """Whether a pyproject.toml change touches the settings of some tool a run may load.
+
+    Asked for the plugins seen reading the file for their own settings. pytest's
+    and the build tools' are ``pyproject_affects_tests``'s to judge.
+    """
+    if before is None or after is None:
+        return True
+    try:
+        old, new = tomllib.loads(before).get("tool"), tomllib.loads(after).get("tool")
+    except tomllib.TOMLDecodeError:
+        return True
+
+    def settings(tables: Any) -> Any:
+        if not isinstance(tables, dict):
+            return tables or {}
+        known = _OTHER_TOOLS | _BUILD_TOOLS
+        return {name: table for name, table in tables.items() if name.lower() not in known}
+
+    return bool(settings(old) != settings(new))
+
+
 def _table(data: dict[str, Any], keys: tuple[str, ...]) -> dict[str, Any] | None:
     for key in keys:
         value = data.get(key)
@@ -444,9 +487,27 @@ def _relevant(data: dict[str, Any], installs_checked: bool = False) -> dict[str,
         if isinstance(poetry, dict):
             skip = _POETRY_METADATA | (_POETRY_DEPENDENCIES if installs_checked else set())
             relevant["tool"]["poetry"] = {k: v for k, v in poetry.items() if k not in skip}
+        for table in _SOURCE_ARCHIVE:
+            _leave_out(relevant["tool"], table)
         if not relevant["tool"]:
             del relevant["tool"]
     return relevant
+
+
+# What goes into the archive of the sources: nothing the tests import is made from it.
+_SOURCE_ARCHIVE = (("flit", "sdist"), ("hatch", "build", "targets", "sdist"))
+
+
+def _leave_out(data: dict[str, Any], keys: tuple[str, ...]) -> None:
+    """Drop the table at ``keys``, and those left empty above it, from copies of them."""
+    first, *rest = keys
+    if first not in data:
+        return
+    if rest and isinstance(data[first], dict):
+        data[first] = dict(data[first])
+        _leave_out(data[first], tuple(rest))
+    if not rest or data[first] == {}:
+        del data[first]
 
 
 def conftest_scopes(changes: Iterable[ChangedFile]) -> dict[PurePosixPath, str]:

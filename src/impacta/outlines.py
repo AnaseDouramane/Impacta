@@ -18,12 +18,13 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
+from impacta import hints
 from impacta.bindings import reads
 from impacta.calling import Part, Summary, summary
 from impacta.keeping import Keeper, keepers
 from impacta.parsing import parse
 
-OUTLINE_VERSION = 15
+OUTLINE_VERSION = 16
 # An outline is dropped when so many saves passed without using it: which ones a
 # selection needs depends on the change, and the next may need the others.
 KEPT_UNUSED = 20
@@ -54,6 +55,8 @@ class Outline:
     requests: frozenset[str]
     keepers: tuple[Keeper, ...] = ()  # its functions that keep the value they make
     summary: Summary = field(default_factory=Summary)
+    hint_lines: frozenset[int] = frozenset()  # see impacta.hints
+    handed: frozenset[tuple[str, str]] = frozenset()
     worked_out: dict[object, Any] = field(default_factory=dict, compare=False, repr=False)
 
 
@@ -97,6 +100,8 @@ def outline_of(tree: ast.Module) -> Outline:
         frozenset(requests),
         tuple(keepers(tree)),
         summary(tree),
+        hints.reading_lines(tree),
+        hints.handed(tree),
     )
 
 
@@ -227,6 +232,8 @@ def _encode(outline: Outline) -> dict[str, Any]:
             ]
             for keeper in outline.keepers
         ],
+        "h": sorted(outline.hint_lines),
+        "n": [list(pair) for pair in sorted(outline.handed)],
     }
 
 
@@ -257,4 +264,6 @@ def _decode(raw: dict[str, Any]) -> Outline:
             )
             for kind, owner, name, first, last, stores, decides, state, many, in_object in raw["k"]
         ),
+        hint_lines=frozenset(raw["h"]),
+        handed=frozenset((str(called), str(name)) for called, name in raw["n"]),
     )

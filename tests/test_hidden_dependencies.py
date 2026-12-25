@@ -199,6 +199,243 @@ def test_settings_a_root_conftest_reads_while_pytest_starts(git_repo: GitRepo) -
     assert "tests/test_limit.py::test_limit" in _selected(repo)
 
 
+SETTINGS = """\
+[project]
+name = "pkg"
+version = "0"
+dependencies = []
+
+[tool.pytest.ini_options]
+pythonpath = ["."]
+testpaths = ["tests"]
+
+[tool.tables]
+wide = true
+"""
+
+
+@pytest.mark.parametrize(
+    ("old", "new", "seen"),
+    [
+        ("wide = true", "wide = false", True),
+        ("dependencies = []", 'dependencies = ["tables"]', False),
+        ('version = "0"', 'version = "1"', False),
+    ],
+)
+def test_an_installed_plugin_reads_only_the_tool_tables(
+    git_repo: GitRepo,
+    tmp_path_factory: pytest.TempPathFactory,
+    monkeypatch: pytest.MonkeyPatch,
+    old: str,
+    new: str,
+    seen: bool,
+) -> None:
+    site = tmp_path_factory.mktemp("site")
+    (site / "tables.py").write_text(
+        "from pathlib import Path\n\n\n"
+        "def pytest_configure(config):\n    (Path.cwd() / 'pyproject.toml').read_text()\n"
+    )
+    monkeypatch.setenv("PYTHONPATH", str(site))
+    monkeypatch.setenv("PYTEST_PLUGINS", "tables")
+    repo = _project(git_repo, {"pyproject.toml": SETTINGS})
+    repo.write("pyproject.toml", SETTINGS.replace(old, new))
+    assert _selected(repo) == ({"tests/test_unrelated.py::test_unrelated"} if seen else set())
+
+
+def test_a_test_that_reads_pyproject_sees_every_change(git_repo: GitRepo) -> None:
+    test = (
+        "import tomllib\n\n\n"
+        "def test_version():\n"
+        "    with open('pyproject.toml', 'rb') as handle:\n"
+        "        assert tomllib.load(handle)['project']['version']\n"
+    )
+    repo = _project(git_repo, {"pyproject.toml": SETTINGS, "tests/test_version.py": test})
+    repo.write("pyproject.toml", SETTINGS.replace('version = "0"', 'version = "1"'))
+    assert _selected(repo) == {"tests/test_version.py::test_version"}
+
+
+def test_a_folder_opened_only_for_the_type_of_the_answer(
+    git_repo: GitRepo, tmp_path_factory: pytest.TempPathFactory, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    site = tmp_path_factory.mktemp("site")
+    (site / "blockbuster").mkdir()
+    (site / "blockbuster/__init__.py").write_text("")
+    (site / "blockbuster/blockbuster.py").write_text(
+        "import os\n\n\n"
+        "def _get_os_wrapped_functions():\n"
+        "    with os.scandir() as entries:\n        return type(entries)\n"
+    )
+    monkeypatch.setenv("PYTHONPATH", str(site))
+    repo = _project(
+        git_repo,
+        {
+            "tests/test_blocking.py": "import os\n\n"
+            "from blockbuster.blockbuster import _get_os_wrapped_functions\n\n\n"
+            "def test_type():\n    assert _get_os_wrapped_functions()\n\n\n"
+            "def test_folder():\n    assert os.listdir()\n"
+        },
+    )
+    repo.write("notes.txt", "new\n")
+    assert _selected(repo) == {"tests/test_blocking.py::test_folder"}
+
+
+def test_a_change_in_a_main_block_is_seen_by_who_runs_the_script(git_repo: GitRepo) -> None:
+    script = (
+        "from pkg.table import row\n\n\n"
+        "def show():\n    return row(1)\n\n\n"
+        "if __name__ == '__main__':\n    print('one')\n    print(show())\n"
+    )
+    repo = _project(
+        git_repo,
+        {
+            "pkg/table.py": "def row(n):\n    return [n]\n",
+            "pkg/script.py": script,
+            "tests/test_script.py": "import runpy\n\n"
+            "from pkg.script import show\n\n\n"
+            "def test_show():\n    assert show() == [1]\n\n\n"
+            "def test_run():\n    runpy.run_path('pkg/script.py', run_name='__main__')\n",
+        },
+    )
+    repo.write("pkg/script.py", script.replace("print('one')", "print('two')"))
+    assert _selected(repo) == {"tests/test_script.py::test_run"}
+
+
+def test_a_data_file_is_known_by_who_reads_it(git_repo: GitRepo) -> None:
+    repo = _project(
+        git_repo,
+        {
+            "tests/shapes_folder/round.txt": "round\n",
+            "tests/shapes_folder/square.txt": "square\n",
+            "tests/test_shapes.py": "from pathlib import Path\n\n"
+            "SHAPES = Path(__file__).parent / 'shapes_folder'\n\n\n"
+            "def read(kind):\n    return (SHAPES / f'{kind}.txt').read_text()\n\n\n"
+            "def test_round():\n    assert read('round')\n\n\n"
+            "def test_square():\n    assert read('square')\n",
+            "tests/test_folder.py": "def test_folder():\n    assert 'shapes_folder'\n",
+        },
+    )
+    repo.write("tests/shapes_folder/round.txt", "very round\n")
+    assert _selected(repo) == {"tests/test_shapes.py::test_round"}
+    repo.write("tests/shapes_folder/oval.txt", "oval\n")  # no test read it yet
+    assert "tests/test_folder.py" in {n.split("::")[0] for n in _selected(repo)}
+
+
+CASES = """\
+from pathlib import Path
+
+import pytest
+
+FOLDER = Path(__file__).parent / "cases"
+
+
+class Case:
+    def __init__(self, path):
+        self.name = path.stem
+        settings = path.with_suffix(".cfg")
+        self.settings = settings.read_text() if settings.exists() else ""
+
+
+@pytest.mark.parametrize(
+    "case", [Case(p) for p in sorted(FOLDER.glob("*.txt"))], ids=lambda case: case.name
+)
+def test_case(case):
+    assert case.settings != "wrong"
+
+
+def test_every():
+    assert FOLDER
+"""
+
+
+def test_the_settings_of_one_case(git_repo: GitRepo) -> None:
+    files = {f"tests/cases/{name}.txt": f"{name}\n" for name in ("first", "second", "third")}
+    settings = {f"tests/cases/{name}.cfg": "fast\n" for name in ("first", "second")}
+    repo = _project(git_repo, {**files, **settings, "tests/test_cases.py": CASES})
+    others = {"tests/test_cases.py::test_every"}  # it may use what the file read
+    repo.write("tests/cases/first.cfg", "slow\n")
+    assert _selected(repo) == others | {"tests/test_cases.py::test_case[first]"}
+    repo.write("tests/cases/first.cfg", "fast\n")
+    repo.write("tests/cases/third.cfg", "fast\n")
+    assert "tests/test_cases.py::test_case[third]" in _selected(repo)
+    assert "tests/test_cases.py::test_case[second]" not in _selected(repo)
+
+
+def test_a_file_named_like_a_case_may_serve_them_all(git_repo: GitRepo) -> None:
+    test = (
+        "from pathlib import Path\n\nimport pytest\n\n"
+        "SETTINGS = Path('tests/config.txt').read_text()\n\n\n"
+        "@pytest.mark.parametrize('kind', ['config', 'other'])\n"
+        "def test_kind(kind):\n    assert SETTINGS != kind\n"
+    )
+    repo = _project(git_repo, {"tests/config.txt": "a\n", "tests/test_kinds.py": test})
+    repo.write("tests/config.txt", "b\n")
+    selected = _selected(repo)
+    assert "tests/test_kinds.py::test_kind" in {n.split("[")[0] for n in selected}
+    assert selected != {"tests/test_kinds.py::test_kind[config]"}
+
+
+BOX = """\
+import functools
+
+from pkg.make import value
+
+
+class Box:
+    number = 1
+
+    @functools.cached_property
+    def content(self):
+        return value(self.number)
+
+
+BOX = Box()
+
+
+def member(name):
+    return getattr(BOX, name)
+"""
+
+
+@pytest.mark.parametrize("said", [False, True])
+def test_a_kept_value_read_by_a_name_in_a_string(git_repo: GitRepo, said: bool) -> None:
+    name = "content" if said else "number"
+    repo = _project(
+        git_repo,
+        {
+            "pkg/make.py": "def value(number):\n    return number\n",
+            "pkg/box.py": BOX,
+            "tests/test_a.py": "from pkg.box import BOX\n\n\n"
+            "def test_first():\n    assert BOX.content == 1\n",
+            "tests/test_b.py": "from pkg.box import member\n\n\n"
+            f"def test_member():\n    assert member('{name}') == 1\n",
+        },
+    )
+    repo.write("pkg/make.py", "def value(number):\n    return number * 2\n")
+    expected = {"tests/test_a.py::test_first"}
+    assert _selected(repo) == expected | ({"tests/test_b.py::test_member"} if said else set())
+
+
+def test_a_kept_answer_on_which_files_there_are(git_repo: GitRepo) -> None:
+    # Sphinx keeps modules it found with is_file(): new content changes no such answer.
+    repo = _project(
+        git_repo,
+        {
+            "pkg/find.py": "import functools\nfrom pathlib import Path\n\n\n"
+            "def path(kind):\n    return Path(f'tests/{kind}.txt')\n\n\n"
+            "@functools.cache\ndef has(kind):\n    return path(kind).is_file()\n",
+            "tests/data.txt": "one\n",
+            "tests/test_a.py": "from pkg.find import has, path\n\n\n"
+            "def test_first():\n    assert has('data')\n    assert path('data').read_text()\n",
+            "tests/test_b.py": "from pkg.find import has\n\n\n"
+            "def test_second():\n    assert has('data')\n",
+        },
+    )
+    repo.write("tests/data.txt", "two\n")
+    assert _selected(repo) == {"tests/test_a.py::test_first"}
+    (repo.root / "tests/data.txt").unlink()
+    assert {"tests/test_a.py::test_first", "tests/test_b.py::test_second"} <= _selected(repo)
+
+
 # What Hypothesis's plugin does once the tests are collected: it reads every
 # module the tests imported, looking for constants to try.
 READS_EVERY_MODULE = """\

@@ -33,7 +33,7 @@ MEMBER = "member"  # a cached method or property: one value for each object
 STATE = "state"  # a function that fills a global, a class or an object the first time
 LACKING = "lacking"  # a __getattr__ that sets what the object lacked: it is not asked again
 
-# Calls that take a value from a file or a folder.
+# Calls that say what is in a file, and those that only say which files there are.
 FILE_READERS = frozenset(
     {
         "open",
@@ -47,9 +47,17 @@ FILE_READERS = frozenset(
         "get_source",
         "getsource",
         "files",
+        "scandir",
+        "stat",
+        "getsize",
+        "getmtime",
+        "connect",
+    }
+)
+FILE_FINDERS = frozenset(
+    {
         "iterdir",
         "listdir",
-        "scandir",
         "glob",
         "iglob",
         "rglob",
@@ -61,10 +69,6 @@ FILE_READERS = frozenset(
         "is_dir",
         "isfile",
         "isdir",
-        "stat",
-        "getsize",
-        "getmtime",
-        "connect",
     }
 )
 # Calls that start a program, which may read files too. ``run`` and ``call`` are

@@ -10,7 +10,9 @@ known to cause one, what Impacta does about each, and what you can do.
 | --- | --- | --- | --- |
 | Dynamic imports | `importlib.import_module(f"plugins.{name}")` | Not in the import graph; caught by coverage only if a test ran that path when the map was built. Renaming or deleting such a module runs the full suite | Rebuild the map; add the test to `always-run` |
 | Modules loaded with `__import__` | `__import__(name)` with a name built at run time | What the module runs on import counts only for the first test that loads it (`importlib.import_module` counts for every test that asks) | Use `importlib.import_module`; add the test to `always-run` |
-| Files read where Impacta does not look | A C extension opens a data file itself; a program that is not Python reads one nobody names on its command line | Files are recorded when Python opens, lists or looks for them (`open`, `os.open`, `os.stat`, `os.listdir`, `os.scandir` and what is built on them), in the test's process or in a Python process it starts, and when a test hands them to another program by name. Files opened by native code, or with `io.FileIO`, are not | `always-run` for those tests; full runs in CI catch it |
+| A new release number | `__version__` goes from 1.4.0 to 1.5.0, and a test compares the text of a report that holds it without naming the number | Selected: the tests that read the constant, that run a line looking into it (a comparison, `split`), that are given it by a function, or whose code or data files say the old number. Not selected: those that only ran a line passing it on, to a log, a header or a file | Full runs in CI catch it; `always-run` |
+| Annotations read by code Impacta does not know | A library that finds a class by itself, without being given it, and reads its annotations | A type named only in annotations counts when the class or function is given to code outside the project (a decorator, a base class, a call), and for the tests that run or name what reads annotations (`get_type_hints`, `inspect.signature`) | `always-run`; full runs in CI catch it |
+| Files read where Impacta does not look | A C extension opens a data file itself; a program that is not Python reads one nobody names on its command line | Files are recorded when Python opens, lists or looks for them (`open`, `os.open`, `os.stat`, `os.listdir`, `os.scandir` and what is built on them), in the test's process or in a Python process it starts, and when a test hands them to another program by name. Files opened by native code, or with `io.FileIO`, are not. A file no test was seen reading counts for the tests that name it or its folder; once some test was seen reading it, naming the folder no longer counts | `always-run` for those tests; full runs in CI catch it |
 | Code no test ran when it was recorded | A new branch inside an existing function, reached only by a new test | The new test file is selected because it changed; an old test reaching the branch only through new code is not until it runs again | `pytest --impacta-all` now and then; full runs in CI catch it |
 | State outside the code | Environment variables, databases, network services | Invisible | `always-run` for those tests, or the full suite |
 | A test that depends on another one | A test passes only because an earlier test left a row behind, or took the first value of a shared generator | A change to a function that modifies module state in place (appends to a module's list, fills its dict, rebinds a `global`) selects the tests that read that state, and a change to code behind a value kept for other tests selects those tests (next row). Other shared state (a database, the position of a generator) is not seen: a run points out a failure nothing in the change explains, and `impacta check-order TEST` finds the test it depends on; from then on selecting either runs both | Run `impacta check-order` when Impacta points one out; full runs in CI find the rest |
@@ -32,10 +34,10 @@ known to cause one, what Impacta does about each, and what you can do.
   installed packages with the map's.
 - Code a test runs in a child process (`subprocess`, `multiprocessing` with spawn or
   forkserver, a server started by a fixture) is measured and attributed to that test,
-  or to the tests using the fixture. A child made with fork (the default start method
-  on Linux before Python 3.14) is not measured, because its pool can stop it at any
-  moment: a test that forks counts as running every line of the project modules it
-  had loaded, so any change to them selects it.
+  or to the tests using the fixture. So is a child made with fork (the default start
+  method on Linux before Python 3.14), on Python 3.12 and later. On Python 3.11 it is
+  not, because its pool can stop it at any moment: a test that forks counts as running
+  every line of the project modules it had loaded, so any change to them selects it.
 - In a monorepo, a package tracks the sibling packages installed in editable mode
   (a uv workspace, `pip install -e ../core`): a change there selects the tests that
   run it.
@@ -92,10 +94,9 @@ how to run it on your own repositories, which is the measurement that matters.
 - **One coverage tracer at a time.** With `pytest-cov` (or `coverage run`) measuring
   the same run, Impacta still selects but cannot update its map for that run.
 - **Some changes select far too much.** Nothing is missed, but nothing is saved either.
-  Replaying real history found three such commits: one of SQLAlchemy selects all of its
-  29,116 tests, one of rich all 955, and one of LangChain core that only deletes generated
-  documentation 2,782 of 2,817. An earlier version selected 72, 8 and 3. The cause is not
-  known yet.
+  Replaying real history found one of SQLAlchemy that selects all of its 29,116 tests,
+  where an earlier version selected 72. The cause is not known yet. Changes to code most
+  tests run, such as a default setting every object reads, select most of them too.
 - **Overhead.** Building the map runs the suite with per-test coverage, which is slower
   than a plain run. Selected runs also record coverage to keep the map up to date.
 - **Flaky tests** are detected (both outcomes on the same code) and flagged, not fixed.

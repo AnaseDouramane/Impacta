@@ -16,7 +16,7 @@ from __future__ import annotations
 
 import ast
 import re
-from collections.abc import Collection, Iterable, Iterator
+from collections.abc import Callable, Collection, Iterable, Iterator
 from contextlib import suppress
 from dataclasses import dataclass, field
 from typing import cast
@@ -507,9 +507,21 @@ class ModuleUse:
     names: set[str] = field(default_factory=set)  # names it rebinds from them, at import
     attributes: set[str] = field(default_factory=set)  # class members it rebinds
     at_import: bool = False  # code outside any function reads one
+    hinted: bool = False  # one is named in an annotation, and nothing made of it
 
 
-def uses(tree: ast.Module, matcher: Matcher, *, strict: bool = True) -> ModuleUse:
+# Whether something may read the annotations of a function or of a class: given the
+# class, and the function in it, if any.
+HintsSeen = Callable[[str | None, str | None], bool]
+
+
+def uses(
+    tree: ast.Module,
+    matcher: Matcher,
+    *,
+    strict: bool = True,
+    hints_seen: HintsSeen | None = None,
+) -> ModuleUse:
     """Functions of ``tree`` that read changed bindings, and what it rebinds from them.
 
     A function that reads one in its body is a reader. One that reads it in its
@@ -517,13 +529,13 @@ def uses(tree: ast.Module, matcher: Matcher, *, strict: bool = True) -> ModuleUs
     class whose body reads one. A module-level statement that reads one rebinds
     whatever it binds; one that binds nothing raises ``Untraceable``, unless
     ``strict`` is false: then it only sets ``at_import``. Test files are read that
-    way, since whatever they do at import time stays within the file.
+    way, since whatever they do at import time stays within the file. An annotation
+    that names one rebinds nothing when ``hints_seen`` says that nobody reads it.
     """
     use = ModuleUse()
     if matcher:
-        _uses_in_block(
-            tree.body, matcher, use, owner=None, strict=strict, mutable=_module_locals(tree)
-        )
+        seen = hints_seen or (lambda owner, name: True)
+        _uses_in_block(tree.body, matcher, use, None, seen, strict, _module_locals(tree))
     return use
 
 
@@ -532,9 +544,9 @@ def _uses_in_block(
     matcher: Matcher,
     use: ModuleUse,
     owner: str | None,
-    *,
-    strict: bool = True,
-    mutable: Collection[str] = (),
+    hints_seen: HintsSeen,
+    strict: bool,
+    mutable: Collection[str],
 ) -> None:
     for statement in statements:
         if isinstance(statement, ast.Import | ast.ImportFrom):
@@ -549,12 +561,17 @@ def _uses_in_block(
                 except Untraceable:
                     if strict:
                         raise
-            _uses_in_block(statement.orelse, matcher, use, owner, strict=strict, mutable=mutable)
+            _uses_in_block(statement.orelse, matcher, use, owner, hints_seen, strict, mutable)
             continue
         if isinstance(statement, ast.FunctionDef | ast.AsyncFunctionDef):
             if any(matcher.matches(part) for part in _header_parts(statement)):
-                use.at_import = True
-                _rebind(use, _function_names(statement, owner), owner)
+                if any(matcher.matches(part) for part in _run_parts(statement)) or hints_seen(
+                    owner, statement.name
+                ):
+                    use.at_import = True
+                    _rebind(use, _function_names(statement, owner), owner)
+                else:
+                    use.hinted = True
             body = _body_lines(statement)
             if body and any(matcher.matches(child) for child in statement.body):
                 reads = frozenset(read_lines(statement.body, matcher, owner=statement))
@@ -567,7 +584,7 @@ def _uses_in_block(
                 _rebind(use, {statement.name}, owner)
             members = len(use.attributes)
             _uses_in_block(
-                statement.body, matcher, use, statement.name, strict=strict, mutable=mutable
+                statement.body, matcher, use, statement.name, hints_seen, strict, mutable
             )
             if len(use.attributes) > members:
                 _rebind(use, {statement.name}, owner)
@@ -581,10 +598,18 @@ def _uses_in_block(
                     if strict:
                         raise
             _uses_in_block(
-                list(_children(statement)), matcher, use, owner, strict=strict, mutable=mutable
+                list(_children(statement)), matcher, use, owner, hints_seen, strict, mutable
             )
             continue
         if not matcher.matches(statement):
+            continue
+        if (
+            isinstance(statement, ast.AnnAssign)
+            and (statement.value is None or not matcher.matches(statement.value))
+            and not matcher.matches(statement.target)
+            and not hints_seen(owner, None)
+        ):
+            use.hinted = True
             continue
         use.at_import = True
         if not strict:
@@ -660,7 +685,10 @@ def _visit_block(
                 _docstring_changed(result, statement, {statement.name}, owner)
             _visit_block(statement.body, wanted, result, scope, owner=statement.name)
             continue
-        if isinstance(statement, ast.If) and is_type_checking(statement.test):
+        if isinstance(statement, ast.If) and (
+            is_type_checking(statement.test) or _only_as_script(statement.test)
+        ):
+            # Never run by an import; a test that runs the file as a script ran the lines.
             _visit_block(statement.orelse, wanted, result, scope, owner)
             continue
         if isinstance(statement, ast.If | ast.Try | ast.With | ast.For | ast.While):
@@ -1079,16 +1107,22 @@ def _children(statement: ast.stmt) -> Iterator[ast.stmt]:
         yield from handler.body
 
 
-def _header_parts(function: ast.FunctionDef | ast.AsyncFunctionDef) -> list[ast.AST]:
+def _run_parts(function: ast.FunctionDef | ast.AsyncFunctionDef) -> list[ast.AST]:
+    """The parts of a function's header whose value it keeps: decorators and defaults."""
     args = function.args
     defaults = [*args.defaults, *(d for d in args.kw_defaults if d is not None)]
+    return [*function.decorator_list, *defaults]
+
+
+def _header_parts(function: ast.FunctionDef | ast.AsyncFunctionDef) -> list[ast.AST]:
+    args = function.args
     annotations = [
         a.annotation
         for a in (*args.posonlyargs, *args.args, *args.kwonlyargs, args.vararg, args.kwarg)
         if a is not None and a.annotation is not None
     ]
     returns = [function.returns] if function.returns is not None else []
-    return [*function.decorator_list, *defaults, *annotations, *returns]
+    return [*_run_parts(function), *annotations, *returns]
 
 
 def _first_line(statement: ast.stmt) -> int:

@@ -37,7 +37,7 @@ import pytest
 from impacta import touches
 from impacta.importing import IMPORT_CONTEXT, ImportReport
 from impacta.installed import Copy, SourceFinder, find_copies, unmeasured, write_report
-from impacta.recorder import Recorder, available
+from impacta.recorder import Recorder, available, fork_measured
 
 ENV_DATA_FILE = "IMPACTA_COVERAGE_DATA"
 ENV_SOURCES = "IMPACTA_COVERAGE_SOURCES"
@@ -122,8 +122,9 @@ def start() -> None:
         "run:disable_warnings",
         ["no-data-collected", "module-not-imported", "module-not-measured"],
     )
-    global _owner, _child_config, _root
+    global _owner, _child_config, _root, _folder
     _owner = os.getpid()
+    _folder = Path(data_file).parent
     _root = os.path.abspath(_project_root())
     _watch_files(Path(data_file))
     if os.environ.get(ENV_CHILDREN) != "0":
@@ -133,7 +134,9 @@ def start() -> None:
         _note_multiprocessing_children()
     if hasattr(os, "register_at_fork") and not _fork_hook:
         os.register_at_fork(
-            before=_count_fork, after_in_child=_measure_forked_child, after_in_parent=_note_forked
+            before=_before_fork,
+            after_in_child=_after_fork_in_child,
+            after_in_parent=_after_fork_in_parent,
         )
         _fork_hook.append(True)
     _watch_imports()
@@ -452,6 +455,7 @@ def _attach_touches() -> None:
         for name in touches.contexts()
         if name.startswith(COLLECT_CONTEXT)
     }
+    cases = _files_of_cases(collected)
     for nodeid, entry in _results.items():
         found: touches.Touched = {}
         fixtures = entry.get("fixtures", ())
@@ -464,26 +468,76 @@ def _attach_touches() -> None:
         # new files, which run as new tests, and changes no existing one.
         for key, seen in collected.items():
             if not key or nodeid.startswith(f"{key}::") or nodeid.startswith(f"{key.rstrip('/')}/"):
-                touches.merge(found, {k: v for k, v in seen.items() if k != touches.LIST})
+                own = {k: v for k, v in seen.items() if k != touches.LIST}
+                if owners := cases.get((key, nodeid.partition("[")[0])):
+                    mine = touches.case_names(nodeid)
+                    others = {path for path, case in owners.items() if case not in mine}
+                    own |= {k: own.get(k, set()) - others for k in (touches.READ, touches.SEEN)}
+                touches.merge(found, own)
         if found:
             entry["touched"] = {kind: sorted(paths) for kind, paths in sorted(found.items())}
+
+
+def _files_of_cases(
+    collected: dict[str, touches.Touched],
+) -> dict[tuple[str, str], dict[str, str]]:
+    """The files read while collecting that belong to one case of a test, with its name.
+
+    pylint's test_functional is parametrized over the files of a folder, and reads the
+    settings of each case to make it: ``match_class.rc`` is for the case ``match_class``
+    alone. One such file may well serve every case; several, each named after its own, do not.
+    """
+    named: dict[str, set[str]] = {}
+    for nodeid in _results:
+        function, bracket, _ = nodeid.partition("[")
+        if bracket:
+            named.setdefault(function, set()).update(touches.case_names(nodeid))
+    found = {}
+    for function, names in named.items():
+        file = function.partition("::")[0]
+        seen = collected.get(file, {})
+        paths = {*seen.get(touches.READ, ()), *seen.get(touches.SEEN, ())}
+        owners = {path: stem for path in paths if (stem := touches.stem(path)) in names}
+        if len(set(owners.values())) > 1:
+            found[file, function] = owners
+    return found
 
 
 _fork_hook: list[bool] = []
 
 
-def _note_forked() -> None:
-    _note_fork(_forks[0])
+# The fork being made, or made last: the process and how many it made. Parent and
+# child both see it.
+_fork = [0, 0]
+_followed: Recorder | None = None  # in a forked child whose lines are kept
+_folder: Path | None = None  # where the run leaves what it measured
 
 
-def _note_fork(number: int = -1) -> None:
+def _fork_name() -> str:
+    return "-".join(map(str, _fork))
+
+
+def _before_fork() -> None:
+    _fork[:] = [os.getpid(), _fork[1] + 1]
+    recorder = _recorder or _followed
+    if recorder is not None:
+        recorder.forking()
+
+
+def _after_fork_in_parent() -> None:
+    if _followed is not None:
+        _followed.forked(_fork_name())
+    else:
+        _note_fork(_fork_name())
+
+
+def _note_fork(name: str = "") -> None:
     """Remember the project files loaded when the running test forked.
 
-    The forked child is not measured (see ``_measure_forked_child``), so the
-    test is taken to run every line of every project module it had loaded: any
-    change to them selects it. Wide for that test, never a miss, unless the
-    child turns out to run no project code at all (see ``_watch_for_exec``):
-    ``number`` names the fork for that check, -1 when there is no fork to check.
+    A forked child whose lines could not be kept (see ``_after_fork_in_child``) may
+    have run any of them: the test is taken to run every line of every project
+    module it had loaded, so any change to them selects it. Wide for that test,
+    never a miss. ``name`` is the fork's, to ask for its lines at the end.
     """
     if _coverage is None or os.getpid() != _owner or not _current:
         return
@@ -501,7 +555,7 @@ def _note_fork(number: int = -1) -> None:
     entry["forked"] = sorted(files)
     forks = entry.setdefault("forks", [])
     if isinstance(forks, list):
-        forks.append(number)
+        forks.append(name)
 
 
 def _note_multiprocessing_children() -> None:
@@ -523,139 +577,46 @@ def _note_multiprocessing_children() -> None:
     _fork_hook.append(True)
 
 
-def _measure_forked_child() -> None:
-    """Stop measuring in a process forked by a test (multiprocessing with fork, os.fork).
+def _after_fork_in_child() -> None:
+    """Measure on its own a process a test forked (multiprocessing with fork, os.fork).
 
-    The child inherits the tracer and coverage.py's open SQLite connection to
-    the parent's data file: writing through it would corrupt that file. The
-    inherited measurement stops without saving. Measuring the child on its own
-    needs a SIGTERM handler to save its data, and a pool that stops its
-    workers with SIGTERM could then wait forever on one of them: the lines a
-    forked child runs are left out (a spawned one, or a subprocess, is measured).
+    With ``sys.monitoring``, each line is on disk as soon as it runs: a pool may stop
+    its workers with SIGTERM, and a child may become another program (pexpect), which
+    is measured as any program a test starts.
+
+    coverage.py cannot do that (Python 3.11). The child inherits its open SQLite
+    connection to the parent's data file, and writing through it would corrupt that
+    file; a file of its own would need a SIGTERM handler to be saved, and a pool could
+    then wait forever for a worker. The measurement stops without saving, and what the
+    child runs is not known.
     """
-    global _coverage, _recorder
-    if _coverage is None or os.getpid() == _owner:
+    global _coverage, _recorder, _followed
+    if os.getpid() == _owner:
         return
     measuring, _coverage = _coverage, None
-    recorder, _recorder = _recorder, None
-    with contextlib.suppress(Exception):
-        if recorder is not None:
-            recorder.abandon()
-        measuring._auto_save = False  # the parent's data is not the child's to save
-        measuring.stop()
-    with contextlib.suppress(Exception):
-        _watch_for_exec()
-
-
-# Forks so far, counted before each one: parent and child both see the number.
-_forks = [0]
-
-
-# In a forked child being watched: what to call if it forks again.
-_forking_again: list[Any] = []
-
-
-def _count_fork() -> None:
-    _forks[0] += 1
-    for dirty in _forking_again:
-        dirty()  # a fork of the child is measured by nobody
-
-
-def _exec_marker(number: int, owner: int) -> Path | None:
-    data_file = os.environ.get(ENV_DATA_FILE)
-    if not data_file:
-        return None
-    return Path(data_file).parent / f"fork-exec-{owner}-{number}"
-
-
-def _watch_for_exec() -> None:
-    """In a forked child: leave a mark if it starts another program before any project code.
-
-    pexpect, and anything else that forks to start a program, forks and then
-    calls ``os.exec*``: the program it starts is measured on its own (coverage
-    starts in any Python started under a test), and the fork ran none of the
-    project. The parent then need not count every project line for the test.
-    Project code the child runs first (a function starting or resuming, or a
-    line of a project function the fork left on the stack), a failed start
-    followed by project code, or a fork of the child: no mark. A child of
-    subprocess with ``preexec_fn`` is marked at once, as it starts its program
-    right after that function, without a Python call to watch. Needs
-    sys.monitoring (Python 3.12+); without it, no mark is ever left.
-    """
-    monitoring = getattr(sys, "monitoring", None)
-    marker = _exec_marker(_forks[0], _owner)
-    if monitoring is None or marker is None:
+    recorder, _recorder = _recorder or _followed, None
+    _followed = None
+    if measuring is not None:
+        with contextlib.suppress(Exception):
+            measuring._auto_save = False  # the parent's data is not the child's to save
+            measuring.stop()
+    if recorder is None:
         return
-    tool = next((t for t in (4, 3, 2) if monitoring.get_tool(t) is None), None)
-    if tool is None:
-        return
-    roots = [str(Path(source)) + os.sep for source in _sources]
-    own = str(Path(__file__).resolve())
-    ran: list[bool] = []
-    events = monitoring.events
-
-    def in_project(filename: str) -> bool:
-        return filename != own and any(f"{filename}{os.sep}".startswith(root) for root in roots)
-
-    def dirty() -> None:
-        if not ran:
-            ran.append(True)
-            monitoring.set_events(tool, 0)
-            with contextlib.suppress(OSError):
-                marker.unlink(missing_ok=True)
-
-    def on_start(code: Any, offset: int, *exception: object) -> object:
-        if in_project(code.co_filename):
-            dirty()
-        return monitoring.DISABLE
-
-    def on_line(code: Any, line: int) -> object:
-        dirty()
-        return monitoring.DISABLE
-
-    monitoring.use_tool_id(tool, "impacta-fork")
-    for event in (events.PY_START, events.PY_RESUME, events.PY_THROW):
-        monitoring.register_callback(tool, event, on_start)
-    monitoring.register_callback(tool, events.LINE, on_line)
-    monitoring.set_events(tool, events.PY_START | events.PY_RESUME | events.PY_THROW)
-    forked_from: Any = sys._getframe(2)  # past this function and the fork hook
-    frame = forked_from
-    while frame is not None:
-        if in_project(frame.f_code.co_filename):
-            monitoring.set_local_events(tool, frame.f_code, events.LINE)
-        frame = frame.f_back
-    _forking_again[:] = [dirty]
-
-    code = getattr(forked_from, "f_code", None)
-    if code is not None and (code.co_name, Path(code.co_filename).name) == (
-        "_execute_child",
-        "subprocess.py",
-    ):
+    if _current and _folder is not None:
         with contextlib.suppress(OSError):
-            marker.touch()  # removed again if preexec_fn runs project code
-        return
-
-    def marking(original: Any) -> Any:
-        def exec_after_marking(*args: Any, **kwargs: Any) -> Any:
-            if not ran:
-                with contextlib.suppress(OSError):
-                    marker.touch()  # removed again if the start fails and project code runs
-            return original(*args, **kwargs)
-
-        return exec_after_marking
-
-    for name in ("execv", "execve", "execvp", "execvpe", "execl", "execle", "execlp", "execlpe"):
-        original = getattr(os, name, None)
-        if original is not None:
-            setattr(os, name, marking(original))
+            recorder.follow_fork(_folder, _fork_name())
+            _followed = recorder
+            return
+    recorder.abandon()
 
 
-def _forks_that_exec(forks: object) -> bool:
-    """Whether every fork a test made ran another program before any project code."""
-    if not isinstance(forks, list) or not forks:
-        return False
-    markers = [_exec_marker(number, _owner) for number in forks]
-    return all(marker is not None and marker.exists() for marker in markers)
+def _forks_measured(forks: object) -> bool:
+    """Whether the lines of every process a test forked were kept."""
+    return (
+        isinstance(forks, list)
+        and _folder is not None
+        and all(fork_measured(_folder, name) for name in forks)
+    )
 
 
 @pytest.hookimpl(tryfirst=True)
@@ -969,9 +930,7 @@ def finish() -> None:
     if report_path and _results:
         _attach_touches()
         for entry in _results.values():
-            if _forks_that_exec(entry.pop("forks", None)):
-                # Every fork started another program, which was measured: the
-                # test need not count every line of what it had loaded.
+            if _forks_measured(entry.pop("forks", None)):
                 entry.pop("forked", None)
         # With pytest-xdist, the controller and every worker write their own file.
         target = Path(f"{report_path}.{pid}")

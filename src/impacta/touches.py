@@ -37,6 +37,11 @@ TREE = "tree"  # a folder handed to a program that is not measured
 CODE = "code"  # any code of the project: a Python child that could not be measured
 KINDS = (READ, LIST, SEEN, TREE, CODE)
 
+PYPROJECT = "pyproject.toml"
+# Added to the path of a pyproject.toml read by an installed plugin on its own
+# account: it looks for its settings, in a [tool] table, and at nothing else.
+TOOL_TABLES = " [tool]"
+
 Touched = dict[str, set[str]]  # kind -> paths relative to the project
 
 REPORT = "touched.jsonl"  # what processes other than the measuring one noted
@@ -129,6 +134,21 @@ def read_reports(folder: Path) -> dict[str, Touched]:
                 continue
             found.setdefault(str(name), {}).setdefault(str(kind), set()).add(str(path))
     return found
+
+
+def case_names(nodeid: str) -> set[str]:
+    """What the id of a case says it is about: ``match_class`` in ``test_it[match_class-3]``."""
+    _, bracket, parameters = nodeid.partition("[")
+    if not bracket:
+        return set()
+    return {name for name in _BETWEEN_NAMES.split(parameters.rstrip("]")) if len(name) > 2}
+
+
+def stem(path: str) -> str:
+    return path.rpartition("/")[2].rpartition(".")[0]
+
+
+_BETWEEN_NAMES = re.compile(r"[\[\]\-/\\.]+")
 
 
 def merge(into: Touched, more: Mapping[str, Any]) -> None:
@@ -263,6 +283,11 @@ _MACHINERY = {
 }
 
 
+# Functions that make a call to see what it returns, not what is there: blockbuster
+# opens a folder to learn the type of what os.scandir gives.
+_PROBES = {("blockbuster.blockbuster", "_get_os_wrapped_functions")}
+
+
 def _by_machinery() -> bool:
     frame: Any = sys._getframe(1)
     while frame is not None:
@@ -273,9 +298,34 @@ def _by_machinery() -> bool:
             and top not in _PLUMBING
             and not name.startswith("importlib.resources")  # for whoever asks for the resource
         ):
-            return top in _MACHINERY
+            return top in _MACHINERY or (name, frame.f_code.co_name) in _PROBES
         frame = frame.f_back
     return False
+
+
+def _by_a_plugin() -> bool:
+    """Whether only installed code is running, in the process of the tests: none of
+    the project's, nor of its tests, asked for what is being read."""
+    if os.getpid() != _owner or threading.current_thread() is not threading.main_thread():
+        return False
+    frame: Any = sys._getframe(1)
+    while frame is not None:
+        file = str(frame.f_code.co_filename)
+        # "<...>" is the import system, or code made from a string: its caller tells.
+        if not file.startswith("<") and _of_the_project(file):
+            return False
+        frame = frame.f_back
+    return True
+
+
+def _of_the_project(file: str) -> bool:
+    if _copies and _copies.find(file) is not None:
+        return True
+    return os.path.join(_getcwd(), file).startswith(_root) and not file.startswith(_installed)
+
+
+# The environment the tests run in, often kept inside the project (.venv).
+_installed = os.path.join(sys.prefix, "")
 
 
 def _guarded(note: Callable[..., None]) -> Callable[..., None]:
@@ -361,6 +411,8 @@ def _note(kind: str, path: str | None) -> bool:
     # Who asks comes last, as the dearest check, and only for the project's own files.
     if path is None or _by_machinery():
         return False
+    if kind == READ and path.rpartition("/")[2] == PYPROJECT and _by_a_plugin():
+        path += TOOL_TABLES
     _add(context, kind, path)
     if importing:
         _add(IMPORT_CONTEXT + importing, kind, path)
