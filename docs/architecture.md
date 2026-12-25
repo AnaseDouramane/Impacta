@@ -39,6 +39,9 @@ nothing is written to disk before the end, except by a forked child, which can b
 stopped at any moment and puts each line down as it runs. On Python 3.11, and in the
 programs a test starts, coverage.py's tracer does it. Which files count is
 coverage.py's judgement in both.
+When something else measures those programs too (`pytest-cov`, `patch = subprocess`),
+its configuration stays as it is, with Impacta's plugin added: the plugin records on its
+own, line by line as for a forked child.
 Lines that run outside any test, which is mostly module-level code executed at
 import, are kept apart, and so is the setup of session and module fixtures, which
 then counts for every test that uses them.

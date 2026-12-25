@@ -13,7 +13,8 @@ lines of a function, so each set of lines is worked out once.
 
 A forked child (``multiprocessing``, ``os.fork``) may be stopped at any moment, as a
 pool stops its workers, or become another program: it puts each line down as it runs
-it, in a file mapped in memory, which stays whatever becomes of the process.
+it, in a file mapped in memory, which stays whatever becomes of the process. So does a
+Python program a test starts, when something else measures it too.
 """
 
 from __future__ import annotations
@@ -45,7 +46,34 @@ Judge = Callable[[str, FrameType], "str | None"]
 
 
 def available() -> bool:
-    return hasattr(sys, "monitoring")
+    """Whether this Python can record, beside coverage.py or anything else that measures."""
+    monitoring: Any = getattr(sys, "monitoring", None)
+    return monitoring is not None and len(_free_tools(monitoring)) >= 2
+
+
+def _free_tools(monitoring: Any) -> list[int]:
+    return [tool for tool in _TOOLS if monitoring.get_tool(tool) is None]
+
+
+def recorder_of(measuring: Any) -> Recorder | None:
+    """A recorder, started, of the files a ``coverage.Coverage`` would measure.
+
+    Its rules on sources, packages and installed libraries are the same either way:
+    it is only started, for it to work them out, and stopped. None when it cannot be
+    asked, or when this Python cannot record.
+    """
+    judge = getattr(measuring, "_should_trace", None)
+    if judge is None or not available():
+        return None
+    measuring.start()
+    measuring.stop()
+
+    def measured(filename: str, frame: FrameType) -> str | None:
+        found = judge(filename, frame)
+        return str(found.source_filename) if found.trace else None
+
+    recorder = Recorder(measured)
+    return recorder if recorder.start() else None
 
 
 class Recorder:
@@ -69,7 +97,7 @@ class Recorder:
     def start(self) -> bool:
         """Start recording; False when every tool number is taken."""
         monitoring: Any = sys.monitoring  # type: ignore[attr-defined,unused-ignore]
-        free = [tool for tool in _TOOLS if monitoring.get_tool(tool) is None]
+        free = _free_tools(monitoring)
         if len(free) < 2:
             return False
         # Two of them: one sees each code object start once, to find the project's;
@@ -181,7 +209,7 @@ class Recorder:
             self._kept.add([fork])
 
     def follow_fork(self, folder: Path, fork: str) -> None:
-        """In a forked child: put each line down as it runs, under the context of the fork.
+        """In a child process: put each line down as it runs, under the current context.
 
         A line that ran since the last switch, before the fork, is not seen again:
         it is the parent's, under the same context. Raises ``OSError`` when there is
@@ -254,8 +282,8 @@ class Recorder:
 
 # In what a forked child ran, a line is a number: its file's, then its own.
 _LINE_BITS = 20
-_ROOM = 1 << 16  # lines in one mapped file
-_MOST_FILES = 16  # mapped files for one child
+_ROOM = 1 << 12  # lines in the first mapped file; each one after has twice as many
+_MOST_FILES = 9  # mapped files for one child: two million lines
 
 
 class _ForkedLines:
@@ -290,7 +318,7 @@ class _ForkedLines:
             room = self._room
             cells, free = room
             place = next(free)
-            if place < _ROOM:
+            if place < len(cells):
                 try:
                     cells[place] = cell
                 except ValueError:  # no room for such a number
@@ -314,7 +342,7 @@ class _ForkedLines:
     def _more_room(self) -> tuple[memoryview, Iterator[int]]:
         if self._made == _MOST_FILES:
             raise OSError("too many lines")
-        size = _ROOM * array("I").itemsize
+        size = (_ROOM << self._made) * array("I").itemsize
         with Path(f"{self._path}.{self._made}").open("x+b") as file:
             # Written, not only sized: a full disk says so here, and does not stop
             # the process when a line is put down.

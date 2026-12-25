@@ -141,6 +141,8 @@ goes stale and never needs rebuilding. It works the way pytest does:
 - `-k`, `-m`, paths and `-x` narrow a run as usual; affected tests left out are owed a
   run and are selected next time;
 - `pytest-xdist` (`-n 4`) works, and so does `--lf`;
+- `pytest-cov` measures the same run as usual (Python 3.12 and later). When only some tests
+  run, its report is of those, and `--cov-fail-under` waits for a full run;
 - failing tests run first, and keep running until they pass;
 - with nothing affected, pytest exits with 0.
 
@@ -234,8 +236,8 @@ enabled = false
 - A test whose outcome depends on another test running first (state left behind)
   cannot be seen in coverage. Impacta points out failures nothing in the change
   explains, and `impacta check-order` finds the pair so they always run together.
-- With `pytest-cov` measuring the same run, Impacta still selects but cannot update
-  its map (one coverage tracer at a time).
+- On Python 3.11, with `pytest-cov` measuring the same run, Impacta still selects but
+  cannot update its map (one coverage tracer at a time): add `--no-cov`.
 
 The full list of known false negatives, and what to do about each, is in
 [docs/limitations.md](docs/limitations.md).

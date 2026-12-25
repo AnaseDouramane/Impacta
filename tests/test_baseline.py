@@ -30,8 +30,11 @@ def test_scan_without_git_skips_tool_and_environment_directories(tmp_path: Path)
     _write(tmp_path, "pkg.egg-info/PKG-INFO", "Name: pkg\n")
     _write(tmp_path, "__pycache__/app.cpython-313.pyc", "")
     _write(tmp_path, ".impacta/map.sqlite", "")
+    _write(tmp_path, ".coverage", "")  # written again by each run that measures
+    _write(tmp_path, ".coverage.host.123.abc", "")
+    _write(tmp_path, ".coveragerc", "[run]\n")
     manifest = scan(tmp_path, skip=[".impacta"])
-    assert set(manifest) == {"src/app.py"}
+    assert set(manifest) == {"src/app.py", ".coveragerc"}
 
 
 def test_scan_follows_gitignore_in_a_repository(git_repo: GitRepo) -> None:

@@ -197,16 +197,6 @@ def test_named_environments_keep_separate_maps(plain: Path) -> None:
     assert (plain / ".impacta/map-one.sqlite").is_file()
 
 
-def test_selects_only_alongside_pytest_cov(plain: Path) -> None:
-    pytest.importorskip("pytest_cov")
-    _run(plain, "--impacta")
-    _edit(plain / "src/shop/money.py", "cents / 100:.2f", "cents / 100:,.2f")
-    result = _run(plain, "--impacta", "--cov=src", "-p", "no:randomly")
-    assert "pytest-cov is measuring" in result.stdout
-    assert "2 passed" in result.stdout
-    assert "2 passed" in _run(plain, "--impacta").stdout  # the map was left as it was
-
-
 @pytest.mark.skipif(not hasattr(os, "fork"), reason="needs os.fork")
 def test_tests_that_fork_do_not_break_the_map(plain: Path) -> None:
     (plain / "tests/test_fork.py").write_text(

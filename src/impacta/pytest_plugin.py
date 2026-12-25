@@ -42,6 +42,7 @@ ENV_SELECTION = "IMPACTA_SELECTION"
 ENV_MAIN_PID = "IMPACTA_MAIN_PID"
 WORK_DIR = "pytest"
 _EVERYTHING = "__all__"
+FIRST_RUN = "impacta: no coverage map yet; running the tests once to record it"
 
 
 @dataclass
@@ -58,6 +59,7 @@ class _Session:
     exitstatus: int | None = None
     deselected: int = 0
     kept: int | None = None  # tests collected and selected, when this process collected
+    partial_coverage: str = ""  # what to know of pytest-cov's report, when it is not the suite's
     missing: list[str] = field(default_factory=list)
     lines: list[str] = field(default_factory=list)
 
@@ -169,13 +171,16 @@ def _begin(early_config: pytest.Config) -> _Session:
     note = ""
     if start.reasons == [NO_MAP]:
         run_all = True
-        note = "impacta: no coverage map yet; running the tests once to record it"
+        note = FIRST_RUN
     elif selection is not None and selection.needs_full_suite:
         run_all = True
     work_dir = session_dir(project.store_path / WORK_DIR)
     measuring, why_not = _can_measure(early_config)
     if not measuring:
-        note = f"impacta: {why_not}; selecting only, the map is not updated"
+        note = (
+            f"impacta: {why_not}; with Python {sys.version_info[0]}.{sys.version_info[1]} only one "
+            "of the two can measure, and the map stays as it is"
+        )
     session = _Session(
         project=project,
         start=start,
@@ -205,18 +210,18 @@ def _begin(early_config: pytest.Config) -> _Session:
             coverage_plugin.ENV_COLLECTION: str(work_dir / "collection.json"),
         }
     # Set in the environment so that pytest-xdist workers, started later, see it too.
-    os.environ.pop(coverage_plugin.ENV_RUN_ONLY, None)  # left by an outer impacta run
+    for left in (coverage_plugin.ENV_RUN_ONLY, coverage_plugin.ENV_PARTIAL):
+        os.environ.pop(left, None)  # by an outer impacta run
     os.environ.update(env)
     return session
 
 
 def _can_measure(config: pytest.Config) -> tuple[bool, str]:
-    """Whether this run can record coverage: one tracer at a time."""
+    """Whether this run can record coverage beside what else measures it, and why not."""
     import coverage
 
-    namespace = config.known_args_namespace
-    if getattr(namespace, "cov_source", None):
-        return False, "pytest-cov is measuring coverage in this run"
+    from impacta.coverage_plugin import beside_others, beside_pytest_cov
+
     current = coverage.Coverage.current()
     if current is not None and _measured_as_a_child():
         # This pytest runs inside a test of another Impacta run, which measures
@@ -225,16 +230,18 @@ def _can_measure(config: pytest.Config) -> tuple[bool, str]:
             current.stop()
             current.save()
         current = coverage.Coverage.current()
-    if current is not None:
-        return False, "coverage.py is already measuring this run"
-    return True, ""
+    with_pytest_cov = beside_pytest_cov(config)
+    if beside_others() or (current is None and not with_pytest_cov):
+        return True, ""
+    if with_pytest_cov:
+        return False, "pytest-cov is measuring this run (add --no-cov to update the map)"
+    return False, "coverage.py is already measuring this run"
 
 
 def _measured_as_a_child() -> bool:
-    from impacta import coverage_plugin
+    from impacta.touches import CHILD_CONFIG, COVERAGE_PROCESS_START
 
-    started = os.environ.get(coverage_plugin.COVERAGE_PROCESS_START, "")
-    return Path(started).name == coverage_plugin.CHILD_CONFIG
+    return Path(os.environ.get(COVERAGE_PROCESS_START, "")).name == CHILD_CONFIG
 
 
 def _measure(config: pytest.Config) -> None:
@@ -243,6 +250,16 @@ def _measure(config: pytest.Config) -> None:
     if not config.pluginmanager.is_registered(coverage_plugin):
         config.pluginmanager.register(coverage_plugin, "impacta.coverage_plugin")
     coverage_plugin.start()
+
+
+@pytest.hookimpl(trylast=True)
+def pytest_sessionstart(session: pytest.Session) -> None:
+    state = session.config.stash.get(_SESSION, None)
+    if state is not None and state.selection is not None and not state.run_all:
+        from impacta.coverage_plugin import report_on_some_tests
+
+        none = not state.selection.tests
+        state.partial_coverage = report_on_some_tests(session.config, none=none)
 
 
 def pytest_collection_modifyitems(
@@ -309,7 +326,7 @@ def pytest_report_collectionfinish(config: pytest.Config, items: list[pytest.Ite
         return []
     lines = [state.note] if state.note else []
     selection = state.selection
-    if selection is None or state.start is None or state.note.startswith("impacta: no coverage"):
+    if selection is None or state.start is None or state.note == FIRST_RUN:
         if not lines:
             lines.append("impacta: running every test and recording what they execute")
         return lines
@@ -332,12 +349,15 @@ def pytest_report_collectionfinish(config: pytest.Config, items: list[pytest.Ite
     return lines
 
 
+@pytest.hookimpl(trylast=True)  # after pytest-cov's report
 def pytest_terminal_summary(terminalreporter: object, config: pytest.Config) -> None:
     state = config.stash.get(_SESSION, None)
     if state is not None:
         from impacta.coverage_plugin import report_missing
 
         report_missing(terminalreporter, state.missing)
+        if state.partial_coverage:
+            _say(config, f"impacta: {state.partial_coverage}")
 
 
 def pytest_report_header(config: pytest.Config) -> list[str]:

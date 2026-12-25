@@ -9,6 +9,11 @@ version can change behaviour or configuration.
 
 ### Added
 
+- `pytest-cov` and `coverage run` can measure the same run (Python 3.12 and later): the map
+  is recorded beside them, in the programs a test starts too, and their report is the one
+  they give alone. A project with `--cov` in its `addopts` never got a map before, and ran
+  every test each time. When only some tests run, `--cov-fail-under` is left for full runs,
+  and with nothing to run no report is made.
 - Code a test runs in a child process (`subprocess`, `multiprocessing` with spawn
   or forkserver, a server started by a fixture) is measured and attributed to that
   test. So is what a forked child runs, on Python 3.12 and later: each line is kept
@@ -180,6 +185,10 @@ version can change behaviour or configuration.
 
 ### Fixed
 
+- `impacta run` and `impacta map build` stopped with an internal error on Python 3.11 in a
+  project with `--cov` in its `addopts`; they leave `pytest-cov` out now.
+- `--no-cov` was not taken into account: the map was not updated.
+- `.coverage` no longer counts as a changed file in a project without git.
 - A test that takes `sys._getframe` away for a while, as attrs' suite does, no longer
   ends the recording run.
 - Code added inside a function could select no test at all: beside a blank line, a

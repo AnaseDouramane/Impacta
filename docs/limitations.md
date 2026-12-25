@@ -91,8 +91,10 @@ how to run it on your own repositories, which is the measurement that matters.
 - **On Windows**, a process ended with `terminate()` cannot save what it ran: a
   multiprocessing child counts as running every line of the project modules the test
   had loaded, and a server a fixture stops that way is not attributed.
-- **One coverage tracer at a time.** With `pytest-cov` (or `coverage run`) measuring
-  the same run, Impacta still selects but cannot update its map for that run.
+- **One coverage tracer at a time on Python 3.11.** With `pytest-cov` (or `coverage run`)
+  measuring the same run, `pytest --impacta` still selects but cannot update its map for
+  that run: add `--no-cov`. The `impacta` commands leave `pytest-cov` out by themselves.
+  On Python 3.12 and later both measure, the programs a test starts included.
 - **Some changes select far too much.** Nothing is missed, but nothing is saved either.
   Replaying real history found one of SQLAlchemy that selects all of its 29,116 tests,
   where an earlier version selected 72. The cause is not known yet. Changes to code most

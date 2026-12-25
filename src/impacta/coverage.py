@@ -26,6 +26,7 @@ from impacta.coverage_plugin import (
     ENV_CHILDREN,
     ENV_COLLECTION,
     ENV_DATA_FILE,
+    ENV_PARTIAL,
     ENV_REPORT,
     ENV_ROOT,
     ENV_RUN_ONLY,
@@ -184,6 +185,7 @@ def run_with_coverage(
     env[ENV_REPORT] = str(report_file)
     env[ENV_COLLECTION] = str(collection_file)
     env.pop(ENV_RUN_ONLY, None)
+    env[ENV_PARTIAL] = "1" if tests else ""
     targets = list(tests)
     if any("::" in test for test in tests):
         # Ask pytest for the files, and keep the tests in the plugin: see ENV_RUN_ONLY.

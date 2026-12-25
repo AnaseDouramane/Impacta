@@ -29,7 +29,8 @@ is how the two compare as pytest plugins. The testmon column comes from its
 | With `-k`, a node id or `--lf` | still selects within what you asked for; affected tests left out run next time | selection is turned off (`--testmon-noselect` is forced) |
 | A run stopped by `-x` | tests it never reached run next time | |
 | New Python or package version | runs the full suite once; `--impacta-env` keeps separate maps | separate data per environment with `--testmon-env` |
-| Under a debugger or `coverage run` | selects, without updating the map | selects, without collecting (`--testmon-nocollect` is forced) |
+| With `pytest-cov` | both measure, branches included; `--cov-fail-under` is left for full runs (Python 3.12 and later) | both measure, but it stops with an error when branch coverage is on (2.4.2) |
+| Under `coverage run` | both measure (Python 3.12 and later) | selects, without collecting (`--testmon-nocollect` is forced) |
 | Rerun on save | built in: `impacta watch` | with pytest-watch |
 | Why a test was selected | every test comes with its reason | |
 | Code at import time (imports, constants, decorators) | followed by the names it rebinds | the whole module counts as changed |

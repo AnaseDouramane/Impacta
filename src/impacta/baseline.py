@@ -187,6 +187,14 @@ def _all_files(root: Path, skipped: set[str], outside: Iterable[str]) -> Iterato
 
 
 def _project_files(root: Path, skipped: set[str]) -> Iterator[str]:
+    for path in _listed_files(root, skipped):
+        name = path.rpartition("/")[2]
+        # What coverage.py leaves, written again by each run that measures.
+        if name != ".coverage" and not name.startswith(".coverage."):
+            yield path
+
+
+def _listed_files(root: Path, skipped: set[str]) -> Iterator[str]:
     try:
         # Run in root, ls-files lists paths relative to it, even in a subdirectory of the repo.
         output = run_git(root, "ls-files", "--cached", "--others", "--exclude-standard", "-z")

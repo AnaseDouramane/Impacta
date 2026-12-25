@@ -28,16 +28,23 @@ import sys
 import threading
 from collections.abc import Iterable, Sequence
 from pathlib import Path
-from types import FrameType
 from typing import Any
 
 import coverage
 import pytest
 
 from impacta import touches
+from impacta.coverage_child import with_plugin
 from impacta.importing import IMPORT_CONTEXT, ImportReport
 from impacta.installed import Copy, SourceFinder, find_copies, unmeasured, write_report
-from impacta.recorder import Recorder, available, fork_measured
+from impacta.recorder import Recorder, available, fork_measured, recorder_of
+from impacta.touches import (
+    CHILD_CONFIG,
+    CHILD_PLUGIN,
+    COVERAGE_PROCESS_CONFIG,
+    COVERAGE_PROCESS_START,
+    ENV_CONTEXT,
+)
 
 ENV_DATA_FILE = "IMPACTA_COVERAGE_DATA"
 ENV_SOURCES = "IMPACTA_COVERAGE_SOURCES"
@@ -49,20 +56,16 @@ ENV_ROOT = "IMPACTA_ROOT"
 # keeps the matching tests here: an id pytest cannot find (a test deleted since
 # the map was recorded) then selects nothing instead of failing the run.
 ENV_RUN_ONLY = "IMPACTA_RUN_ONLY"
+# Set when a run is of some of the tests only.
+ENV_PARTIAL = "IMPACTA_PARTIAL"
 # Coverage context of a wider fixture's setup. Node ids never start with "@".
 FIXTURE_CONTEXT = "@fixture:"
-# The context a Python child process records under: the test (or fixture) that
-# started it. Read by the child's coverage configuration.
-ENV_CONTEXT = "IMPACTA_CONTEXT"
 # Set to "0" to leave child processes unmeasured (measure-children = false).
 ENV_CHILDREN = "IMPACTA_MEASURE_CHILDREN"
 # "ctrace" measures with coverage.py's C tracer even where sys.monitoring exists.
 ENV_CORE = "IMPACTA_COVERAGE_CORE"
-# coverage.py's own start-up hook (a .pth file it installs) measures any Python
-# process started while this names a configuration file.
-COVERAGE_PROCESS_START = "COVERAGE_PROCESS_START"
-CHILD_CONFIG = "child-coverage.toml"
-CHILD_PLUGIN = "impacta.coverage_child"
+# Tells pytest-cov's own start-up hook, up to its version 6, to measure a child.
+_PYTEST_COV_CHILD = "COV_CORE_DATAFILE"
 
 _coverage: coverage.Coverage | None = None  # set while measuring
 _recorder: Recorder | None = None  # what sees the lines, instead of coverage.py's tracer
@@ -129,7 +132,7 @@ def start() -> None:
     _watch_files(Path(data_file))
     if os.environ.get(ENV_CHILDREN) != "0":
         _child_config = _write_child_config(Path(data_file), sources)
-        touches.child_variables = (COVERAGE_PROCESS_START, ENV_CONTEXT)
+        touches.measuring_children = True
     if os.name == "nt" and not _fork_hook:
         _note_multiprocessing_children()
     if hasattr(os, "register_at_fork") and not _fork_hook:
@@ -144,33 +147,20 @@ def start() -> None:
         _note_requested_fixtures()
         _requests_noted.append(True)
     _judge_files_outside_loop(_coverage)
-    _coverage.start()
-    _use_recorder(_coverage)
-
-
-def _use_recorder(measuring: Any) -> None:
-    """Record lines with ``sys.monitoring`` where there is one, instead of with coverage.py.
-
-    coverage.py stays, stopped, to say which files are measured: its rules on
-    sources, packages and installed libraries are the same either way.
-    """
+    # Lines are recorded with ``sys.monitoring`` where there is one, instead of with
+    # coverage.py, which stays, stopped, to say which files are measured.
     global _recorder
-    if os.environ.get(ENV_CORE) == "ctrace" or not available():
-        return
-    judge = getattr(measuring, "_should_trace", None)
-    if judge is None:
-        return
-    measuring.stop()
+    _recorder = recorder_of(_coverage) if beside_others() else None
+    if _recorder is None:
+        _coverage.start()
 
-    def measured(filename: str, frame: FrameType) -> str | None:
-        found = judge(filename, frame)
-        return str(found.source_filename) if found.trace else None
 
-    recorder = Recorder(measured)
-    if recorder.start():
-        _recorder = recorder
-    else:
-        measuring.start()
+def beside_others() -> bool:
+    """Whether what the tests run can be recorded while something else measures it too.
+
+    coverage.py's tracer, all there is on Python 3.11, is one to a process.
+    """
+    return os.environ.get(ENV_CORE) != "ctrace" and available()
 
 
 def _add_installed_copies(data_file: Path, sources: Sequence[str]) -> list[str]:
@@ -256,8 +246,9 @@ def _write_child_config(data_file: Path, sources: Sequence[str]) -> str:
         "root": root,
         "skip": list(_unwatched(data_file, root)),
         "folder": str(data_file.parent),
-        "variables": [COVERAGE_PROCESS_START, ENV_CONTEXT],
     }
+    _child_settings.clear()
+    _child_settings.update(settings, record=True, sources=list(sources))
     tables = {"run": run, CHILD_PLUGIN: settings}
     # A JSON string, list or boolean is written the same in TOML.
     text = "\n".join(
@@ -284,12 +275,65 @@ def _switch(context: str) -> None:
         return
     # Only while a test or fixture runs: processes started between tests
     # (pytest-xdist's workers) are not measured this way.
-    if context:
-        os.environ[ENV_CONTEXT] = context
-        os.environ[COVERAGE_PROCESS_START] = _child_config
-    else:
+    if not context:
         os.environ.pop(ENV_CONTEXT, None)
-        os.environ.pop(COVERAGE_PROCESS_START, None)
+        _give_back()
+        return
+    if not _borrowed:
+        _borrowed.update({name: os.environ.get(name) for name in _PROCESS_VARIABLES})
+    os.environ[ENV_CONTEXT] = context
+    shared = _shared_config(*_borrowed.values(), pytest_cov=bool(os.environ.get(_PYTEST_COV_CHILD)))
+    if shared is None:
+        os.environ[COVERAGE_PROCESS_START] = _child_config
+    elif shared:
+        os.environ[COVERAGE_PROCESS_CONFIG] = shared
+
+
+_PROCESS_VARIABLES = (COVERAGE_PROCESS_START, COVERAGE_PROCESS_CONFIG)
+_borrowed: dict[str, str | None] = {}  # what they held before the test, while it runs
+_child_settings: dict[str, Any] = {}  # Impacta's plugin's, beside another measurement
+
+
+def _give_back() -> None:
+    """Leave the variables children are measured by as they were before the test."""
+    for name, value in _borrowed.items():
+        if value is None:
+            os.environ.pop(name, None)
+        else:
+            os.environ[name] = value
+    _borrowed.clear()
+
+
+@functools.lru_cache(maxsize=8)
+def _shared_config(started: str | None, config: str | None, *, pytest_cov: bool) -> str | None:
+    """How children are measured when something else measures them too; None when nothing
+    does, and empty when Impacta cannot join in.
+
+    One configuration starts coverage.py in a child: the user's stays as it is
+    (``patch = subprocess``, or their own COVERAGE_PROCESS_START), with Impacta's
+    plugin in it, which records on its own. pytest-cov's hook, up to its version 6,
+    needs no variable of these: the configuration is then one that measures nothing.
+    """
+    if started is None and config is None and not pytest_cov:
+        return None
+    try:
+        from coverage.config import CoverageConfig
+
+        if config is not None:
+            theirs = CoverageConfig.deserialize(config)
+        elif started is not None:
+            theirs = coverage.Coverage(config_file=started).config
+        else:
+            nothing = coverage.Coverage(
+                data_file=os.environ[ENV_DATA_FILE], data_suffix=True, config_file=False, omit=["*"]
+            )
+            nothing.set_option("run:core", "ctrace")
+            theirs = nothing.config
+        return with_plugin(theirs, _child_settings)
+    except Exception:
+        # Another coverage.py than the ones known: theirs is left alone, and a test
+        # that starts Python is taken to run any code (``touches._is_measured``).
+        return ""
 
 
 def _measure(context: str) -> None:
@@ -622,7 +666,65 @@ def _forks_measured(forks: object) -> bool:
 @pytest.hookimpl(tryfirst=True)
 def pytest_load_initial_conftests(early_config: pytest.Config) -> None:
     # Start before conftest files are imported, so their imports are measured too.
+    if os.environ.get(ENV_DATA_FILE) and not beside_others():
+        _leave_out_pytest_cov(early_config)
     start()
+
+
+def beside_pytest_cov(config: pytest.Config) -> bool:
+    options = config.known_args_namespace
+    if getattr(options, "no_cov", False):
+        return False
+    # Its plugin is there once it has started, and has emptied a --cov without a value.
+    return bool(getattr(options, "cov_source", None)) or config.pluginmanager.has_plugin("_cov")
+
+
+def _leave_out_pytest_cov(config: pytest.Config) -> None:
+    """Do as if ``--no-cov`` were given: of two tracers, one has to go, and the map is
+    what this run is for. pytest-cov may have started already."""
+    if not beside_pytest_cov(config):
+        return
+    config.known_args_namespace.no_cov = True
+    controller = getattr(config.pluginmanager.get_plugin("_cov"), "cov_controller", None)
+    if controller is not None:
+        controller.cov.stop()
+    _notes.append("pytest-cov is left out of this run: Python 3.11 can only measure once")
+
+
+_notes: list[str] = []
+
+
+def pytest_report_header(config: pytest.Config) -> list[str]:
+    return [f"impacta: {note}" for note in _notes]
+
+
+def report_on_some_tests(config: pytest.Config, *, none: bool = False) -> str:
+    """Tell pytest-cov that this run is not of the whole suite; returns what to say of it.
+
+    A few tests cover little of the project: with ``--cov-fail-under`` every selected
+    run would fail, the more so the less there is to run. With no test at all there is
+    nothing to report.
+    """
+    options: Any = getattr(config.pluginmanager.get_plugin("_cov"), "options", None)
+    if options is None or not beside_pytest_cov(config):
+        return ""
+    said = "" if none else "the coverage report is of the selected tests only"
+    if none:
+        options.cov_report = {}
+    if getattr(options, "cov_fail_under", None):
+        options.cov_fail_under = None
+        if said:
+            said += "; --cov-fail-under is for full runs"
+    return said
+
+
+@pytest.hookimpl(trylast=True)  # pytest-cov's threshold is there by then
+def pytest_sessionstart(session: pytest.Session) -> None:
+    if os.environ.get(ENV_PARTIAL) and (said := report_on_some_tests(session.config)):
+        _said.append(said)
+
+
+_said: list[str] = []
 
 
 def pytest_configure(config: pytest.Config) -> None:
@@ -781,8 +883,11 @@ def report_missing(terminal: object, gone: list[str]) -> None:
         writer(line, yellow=True)
 
 
-def pytest_terminal_summary(terminalreporter: object) -> None:
+@pytest.hookimpl(trylast=True)  # after pytest-cov's report
+def pytest_terminal_summary(terminalreporter: Any) -> None:
     report_missing(terminalreporter, _missing)
+    for said in _said:
+        terminalreporter.write_line(f"impacta: {said}")
 
 
 def pytest_collectreport(report: pytest.CollectReport) -> None:
@@ -946,7 +1051,7 @@ def finish() -> None:
         Path(f"{collection_path}.{pid}").write_text(json.dumps(payload), encoding="utf-8")
     if os.getpid() == _owner:
         os.environ.pop(ENV_CONTEXT, None)
-        os.environ.pop(COVERAGE_PROCESS_START, None)
+        _give_back()
     if _coverage is None:
         return
     data_file = os.environ.get(ENV_DATA_FILE)

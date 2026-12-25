@@ -194,7 +194,7 @@ def test_more_lines_than_one_file_holds(project: Project, monkeypatch: pytest.Mo
     project.branch(0)
     assert [_lines(bits) for _, _, bits in read(project.folder)] == [{9, 10, 11, 20, 22}]
     assert fork_measured(project.folder, "1-1")
-    monkeypatch.setattr("impacta.recorder._MOST_FILES", 3)
+    monkeypatch.setattr("impacta.recorder._MOST_FILES", 2)
     project.triple(1)  # the last place, then one line too many
     project.through_a_string()
     assert not fork_measured(project.folder, "1-1")

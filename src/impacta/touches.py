@@ -26,6 +26,7 @@ import re
 import shlex
 import sys
 import threading
+from base64 import b64decode
 from collections.abc import Callable, Iterator, Mapping
 from pathlib import Path
 from typing import Any
@@ -49,9 +50,19 @@ IMPORT_CONTEXT = "@import:"
 
 context = ""  # what is noted belongs to it; nothing is noted without one
 importing = ""  # the project module being imported, by path
-# The environment variables a child process needs to be measured; none when
-# children are left alone (measure-children = false).
-child_variables: tuple[str, ...] = ()
+measuring_children = False  # false when they are left alone (measure-children = false)
+
+# Shared with impacta.coverage_plugin, which needs pytest.
+# The context a Python child process records under: the test (or fixture) that
+# started it. Read by the child's coverage configuration.
+ENV_CONTEXT = "IMPACTA_CONTEXT"
+# coverage.py's own start-up hook (a .pth file it installs) measures any Python
+# process started while the first names a configuration file, or the second holds
+# one; the second wins. With "patch = subprocess" coverage.py sets it itself.
+COVERAGE_PROCESS_START = "COVERAGE_PROCESS_START"
+COVERAGE_PROCESS_CONFIG = "COVERAGE_PROCESS_CONFIG"
+CHILD_CONFIG = "child-coverage.toml"
+CHILD_PLUGIN = "impacta.coverage_child"
 
 _found: dict[str, Touched] = {}
 _root = ""  # the project root, with a trailing separator
@@ -489,13 +500,9 @@ def _seen_program(*args: Any, **kwargs: Any) -> None:
     if program is not None:
         pieces.insert(0, os.fsdecode(program))
     python = _python_of(pieces)
-    measured = (
-        python is not None
-        and bool(child_variables)
-        and all(name in env for name in child_variables)
-    )
+    measured = python is not None and measuring_children and _is_measured(env)
     paths = list(_project_paths(pieces, folder))
-    if python is not None and child_variables:
+    if python is not None and measuring_children:
         interpreter, options = python
         if os.path.dirname(interpreter) != os.path.dirname(sys.executable):
             search = str(env.get("PYTHONPATH", "")).split(os.pathsep)
@@ -514,6 +521,32 @@ def _seen_program(*args: Any, **kwargs: Any) -> None:
                 _note(TREE, path)
         elif not (measured and path.endswith(".py")):  # coverage tells which lines it ran
             _note(READ, path)
+
+
+def _is_measured(env: Mapping[Any, Any]) -> bool:
+    """Whether a Python process given these variables records what it runs for Impacta."""
+    if ENV_CONTEXT not in env:
+        return False
+    config = env.get(COVERAGE_PROCESS_CONFIG)
+    if config is None:
+        started = os.fsdecode(env.get(COVERAGE_PROCESS_START) or "")
+        return os.path.basename(started) == CHILD_CONFIG
+    return holds_plugin(os.fsdecode(config))
+
+
+@functools.lru_cache(maxsize=8)
+def holds_plugin(config: str) -> bool:
+    """Whether a configuration coverage.py packed into a variable loads Impacta's plugin."""
+    try:
+        return CHILD_PLUGIN.encode() in b64decode(config)
+    except ValueError:
+        return False
+
+
+def any_code() -> None:
+    """Say that what runs now may run any code of the project, and is not measured."""
+    if context:
+        _add(context, CODE, ".")
 
 
 def _words(command: Any) -> list[str]:
