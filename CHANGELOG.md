@@ -50,6 +50,8 @@ version can change behaviour or configuration.
 - Faster selection on big changes: following import-time changes through the
   modules reads each module once (rich's typing update: 133 s to 9 s), and the
   map's coverage of a file is read once per selection.
+- The first selection after a recording is faster: what it needs to know of each file is
+  worked out while pytest runs the suite (LangChain core: 0.9 seconds instead of 4.9).
 - Fewer tests selected on the changes that selected the most:
   - a type named only in annotations (`def complete(self) -> list[Item]`) no longer
     counts as changing the function, its class and all that uses it, unless something
@@ -76,7 +78,10 @@ version can change behaviour or configuration.
     (Sphinx: 213 entries instead of 1,217);
   - what a forked child ran is known line by line, on Python 3.12 and later, instead
     of counting as every line of what was loaded (pylint: a change to one checker runs
-    18 tests instead of 146).
+    18 tests instead of 146);
+  - a value set in the body of a class goes to the tests that read it by its name, as a
+    method does, not to all that use the class, and a file named in one (a template) goes
+    to them too (Django REST framework: 246 tests instead of 929).
 - More precise selection, as safe:
   - a changed constant (a version string) selects the tests that ran a line
     reading it, not every test that ran the function holding that line;

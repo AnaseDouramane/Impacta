@@ -212,6 +212,16 @@ class Analysis(ABC):
         """Tests that read state a changed function modifies, with their reasons."""
         return {}
 
+    def tests_reading_lines(
+        self, store: CoverageMap, path: str, lines: set[int], names: Collection[str]
+    ) -> list[str] | None:
+        """Tests that read what ``lines`` of a file, run when it loads, make of ``names``.
+
+        ``lines`` say one of these names of a file: a constant or an attribute holding
+        it. None when it cannot be told, and any test using the file may.
+        """
+        return None
+
     def trace_kept_values(
         self,
         store: CoverageMap,

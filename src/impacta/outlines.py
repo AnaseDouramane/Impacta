@@ -14,6 +14,9 @@ import hashlib
 import json
 import os
 import tempfile
+import threading
+from collections.abc import Iterable, Iterator
+from contextlib import contextmanager, suppress
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
@@ -23,7 +26,9 @@ from impacta.bindings import reads
 from impacta.calling import Part, Summary, summary
 from impacta.keeping import Keeper, keepers
 from impacta.parsing import parse
+from impacta.references import python_files
 
+OUTLINES = "outlines.json"  # in the store
 OUTLINE_VERSION = 16
 # An outline is dropped when so many saves passed without using it: which ones a
 # selection needs depends on the change, and the next may need the others.
@@ -267,3 +272,35 @@ def _decode(raw: dict[str, Any]) -> Outline:
         hint_lines=frozenset(raw["h"]),
         handed=frozenset((str(called), str(name)) for called, name in raw["n"]),
     )
+
+
+@contextmanager
+def worked_out_meanwhile(path: Path, root: Path, folders: Iterable[str]) -> Iterator[None]:
+    """Work out the outlines of the files in ``folders`` while the block waits.
+
+    The first selection after a recording needs them all, which takes seconds on a big
+    project. What is not done when the block ends is left to that selection: the block
+    does not wait for the rest, nor fails for it.
+    """
+    if (os.cpu_count() or 1) < 2:
+        yield  # the tests need the only processor
+        return
+    ended = threading.Event()
+
+    def work() -> None:
+        cache = OutlineCache(path)
+        with suppress(OSError, RecursionError):
+            for file in python_files(root, folders):
+                if ended.is_set():
+                    break
+                with suppress(OSError, UnicodeDecodeError):
+                    cache.get((root / file).read_text(encoding="utf-8"))
+            cache.save()
+
+    worker = threading.Thread(target=work, name="impacta-outlines", daemon=True)
+    worker.start()
+    try:
+        yield
+    finally:
+        ended.set()
+        worker.join()

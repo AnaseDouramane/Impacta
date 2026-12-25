@@ -67,8 +67,15 @@ class Bindings:
     added: dict[tuple[str, str], ast.FunctionDef | ast.AsyncFunctionDef] = field(
         default_factory=dict
     )
+    # Values set in the body of a class, by class and name.
+    values: set[tuple[str, str]] = field(default_factory=set)
     # Names imported only under ``if TYPE_CHECKING:``, which no running code can read.
     unrun: set[str] = field(default_factory=set)
+
+    def rebind(self, owner: str, name: str) -> None:
+        """Take a class for another one, for the value of ``name`` in its body."""
+        self.names.add(owner)
+        self.attributes.add(name)
 
 
 def changed_bindings(source: str, lines: Iterable[int], other: str | None = None) -> Bindings:
@@ -135,6 +142,7 @@ def compare(old: Bindings, new: Bindings) -> Bindings:
         bases=old.bases | new.bases,
         methods=dict(old.methods),
         added=dict(new.methods),
+        values=old.values | new.values,
     )
     for owner, name in new.signatures.keys() - old.signatures.keys():
         # Its lines before the change are unknown: follow it by name instead.
@@ -148,6 +156,7 @@ class _Scope:
     functions: dict[str, ast.FunctionDef | ast.AsyncFunctionDef]
     known: set[str] = field(default_factory=set)  # statements as they are on the other side
     whole_file: bool = False  # imports are compared over the whole file
+    inner: set[str] = field(default_factory=set)  # classes in the body of another
 
 
 def exported_names(source: str) -> set[str] | None:
@@ -683,6 +692,8 @@ def _visit_block(
                 }
             elif _docstring_lines(statement) & wanted:
                 _docstring_changed(result, statement, {statement.name}, owner)
+            if owner is not None:
+                scope.inner.add(statement.name)
             _visit_block(statement.body, wanted, result, scope, owner=statement.name)
             continue
         if isinstance(statement, ast.If) and (
@@ -704,7 +715,17 @@ def _visit_block(
             if not scope.whole_file:
                 result.imports.update(import_origins(statement))
             continue
-        _bind(result, bound_names(statement, scope.locals), owner)
+        names = bound_names(statement, scope.locals)
+        plain = (
+            isinstance(statement, ast.Assign | ast.AnnAssign)
+            and owner not in scope.inner
+            # What a call makes may take note of the class it is in.
+            and not any(isinstance(node, ast.Call) for node in ast.walk(statement))
+        )
+        if owner is not None and plain:
+            result.values |= {(owner, name) for name in names}
+        else:
+            _bind(result, names, owner)
 
 
 def _docstring_changed(

@@ -131,6 +131,7 @@ class ImportTimeTracer:
     # What is given by name to code outside the project, which may read annotations;
     # None in it when the project's own reads them on import.
     _handed: set[str | None] | None = None
+    _data: list[str] | None = None  # the text of the other files the tests read
 
     def trace(
         self,
@@ -174,6 +175,10 @@ class ImportTimeTracer:
             came = bindings.added.get((class_name, name))
             if not self._method(path, class_name, name, went, came, called):
                 bindings.names.add(class_name)
+        sources = [old[0]] if new is None else [old[0], new[0]]
+        for class_name, name in sorted(bindings.values):
+            if not self._class_value(class_name, name, sources, called):
+                bindings.rebind(class_name, name)
         for (owner, name), function in bindings.signatures.items():
             if not self.store.tests_covering(path, _body_of(function)):
                 # No test runs it: whoever calls it can only be found by name.
@@ -188,7 +193,6 @@ class ImportTimeTracer:
                 traced.add(nodeid, f"runs {function.name}(), whose definition changed in {path}")
         rebound = {module: set(bindings.names)}
         if bindings.decorators or bindings.bases:
-            sources = [old[0]] if new is None else [old[0], new[0]]
             tables = self._tables(module, sources, bindings)
             for other, registered in tables.names.items():
                 rebound.setdefault(other, set()).update(registered)
@@ -253,6 +257,79 @@ class ImportTimeTracer:
         for nodeid in found.tests:
             traced.add(nodeid, reason)
         return True
+
+    def _class_value(
+        self, class_name: str, name: str, sources: Iterable[str], traced: TracedChange
+    ) -> bool:
+        """Add the tests that read a value set in the body of a class; False to follow the class.
+
+        It is read by its name, as a method is called by its own. Unless Python reads
+        it, or a library the class is given to, or code run on import.
+        """
+        if (
+            _is_special(name)
+            or name in _ASKED_FOR
+            or self._extends_elsewhere(class_name)
+            or self._hints_seen(class_name, None)
+            or self._is_built_from(class_name)
+            or any(_reads_in_class_body(source, class_name, name) for source in sources)
+            or self._is_in_data(name)
+            or self._is_read_on_import(name)
+        ):
+            return False
+        found = self._asking_for(name, class_name)
+        if found is None:
+            return False
+        reason = f"reads {class_name}.{name}, which changed"
+        for file, lines in found.lines.items():
+            traced.lines.setdefault(file, set()).update(lines)
+            for nodeid in self.store.tests_covering(file, lines):
+                traced.add(nodeid, reason)
+        for nodeid in found.tests:
+            traced.add(nodeid, reason)
+        return True
+
+    def _is_built_from(self, class_name: str) -> bool:
+        """Whether what the class body holds makes something else of the class: a data
+        class's fields, the members of an enumeration."""
+        below, above = self._family(class_name)
+        if not above.isdisjoint(_BUILT_FROM_BODY):
+            return True
+        return any(
+            outline is not None
+            and any(
+                called.lstrip(".") in _BUILT_FROM_BODY and given in below
+                for called, given in outline.handed
+            )
+            for outline in (self._outline(str(info.path)) for info in self.graph.modules.values())
+        )
+
+    def _is_in_data(self, name: str) -> bool:
+        """Whether a file the tests read, a template say, holds the name of an attribute."""
+        if self._data is None:
+            texts = (
+                self.store.baseline_text(path)
+                for path in sorted(self.store.files_read())
+                if not path.endswith(".py")
+            )
+            self._data = [text for text in texts if text]
+        return any(name in text for text in self._data)
+
+    def _is_read_on_import(self, name: str) -> bool:
+        """Whether code outside any function reads an attribute of this name."""
+        matcher = Matcher(attributes={name}, spelled=True)
+        files = [str(info.path) for info in self.graph.modules.values()]
+        files += [str(file) for file in self.test_files if not is_test_file(file)]
+        for path in files:
+            outline = self._outline(path)
+            if outline is None or not matcher.may_match_reads(outline.reads):
+                continue
+            tree = self._tree(path)
+            if tree is None:
+                continue
+            if self._uses_of(("file", path), tree, matcher, strict=False).at_import:
+                return True
+        return False
 
     def _asking_for(self, name: str, class_name: str) -> TracedChange | None:
         """The tests and the lines of the library that may ask a ``class_name`` for ``name``.
@@ -848,6 +925,14 @@ _PLAIN_BASES = frozenset(
         *("Enum", "EnumMeta", "Flag", "IntEnum", "IntFlag", "StrEnum"),
     }
 )
+# Bases and decorators that make something of all the values in a class's body.
+_BUILT_FROM_BODY = frozenset(
+    {
+        *("Enum", "EnumMeta", "Flag", "IntEnum", "IntFlag", "StrEnum", "NamedTuple", "TypedDict"),
+        *("dataclass", "dataclass_transform", "attrs", "define", "frozen", "mutable", "s"),
+        *("Structure", "Union", "type"),
+    }
+)
 # Decorators that leave a method to be called by its name.
 _PLAIN_DECORATORS = frozenset(
     {
@@ -871,6 +956,25 @@ _PLAIN_TAKERS = frozenset(
 
 # What a test gives a class to, that asks nothing of its annotations.
 _OF_PYTEST = frozenset({"approx", "fixture", "param", "parametrize", "raises", "warns"})
+
+
+def _reads_in_class_body(source: str, class_name: str, name: str) -> bool:
+    """Whether the body of a class reads a name it sets, while the class is made."""
+    with suppress(SyntaxError):
+        for node in parse(source).body:
+            if not isinstance(node, ast.ClassDef) or node.name != class_name:
+                continue
+            pending: list[ast.AST] = list(node.body)
+            while pending:
+                part = pending.pop()
+                if isinstance(part, ast.Name) and (part.id, type(part.ctx)) == (name, ast.Load):
+                    return True
+                if isinstance(part, ast.FunctionDef | ast.AsyncFunctionDef):
+                    # Its decorators and defaults; the body runs later, and sees no such name.
+                    pending += [*part.decorator_list, part.args]
+                else:
+                    pending.extend(ast.iter_child_nodes(part))
+    return False
 
 
 def _is_wrapped(method: ast.FunctionDef | ast.AsyncFunctionDef) -> bool:
@@ -1253,7 +1357,7 @@ def changed_tests_by_name(
         )
     except (Untraceable, SyntaxError):
         return None
-    names = set(bindings.names)
+    names = bindings.names | {owner for owner, _ in bindings.values}
     if any(_is_hook(name) for name in names):
         return None
     # An edited helper or fixture body rebinds its name, whether the edit added

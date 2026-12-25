@@ -60,11 +60,13 @@ def lines_of(text: str) -> set[int]:
 
 
 def added(source: str, lines: set[int], other: str | None = None) -> Bindings:
-    """What the lines rebind when the change adds them, a method by its class and name."""
+    """What the lines rebind when the change adds them, a member by its class and name."""
     found = compare(Bindings(), changed_bindings(source, lines, other=other))
     for class_name, name in found.added:
         found.names.add(class_name)
         found.attributes |= set() if name.startswith("__") else {name}
+    for class_name, name in found.values:
+        found.rebind(class_name, name)
     return found
 
 
@@ -84,7 +86,9 @@ def test_changed_bindings_name_what_a_statement_binds(marker: str, names: set[st
 
 
 def test_class_members_are_attributes() -> None:
-    assert changed_bindings(SOURCE, lines_of("sides = 4")).attributes == {"sides"}
+    value = changed_bindings(SOURCE, lines_of("sides = 4"))
+    assert (value.values, value.names, value.attributes) == ({("Shape", "sides")}, set(), set())
+    assert added(SOURCE, lines_of("sides = 4")).attributes == {"sides"}
     assert added(SOURCE, lines_of("def area")).attributes == {"area"}
     assert added(SOURCE, lines_of("def __init__")).attributes == set()
 

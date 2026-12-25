@@ -436,6 +436,128 @@ def test_a_kept_answer_on_which_files_there_are(git_repo: GitRepo) -> None:
     assert {"tests/test_a.py::test_first", "tests/test_b.py::test_second"} <= _selected(repo)
 
 
+VIEWS = """\
+import functools
+from pathlib import Path
+
+HERE = Path(__file__).parent
+
+
+@functools.cache
+def load(name):
+    return (HERE / name).read_text()
+
+
+class Page:
+    template = "page.html"
+
+    def render(self):
+        return load(self.template)
+
+    def title(self):
+        return "a page"
+
+
+class Letter(Page):
+    template = "letter.html"
+"""
+
+
+def test_a_file_named_in_a_class_goes_to_who_reads_the_name(git_repo: GitRepo) -> None:
+    # Django REST framework's renderers name their templates, and Django keeps them:
+    # the second test to render one opens no file.
+    repo = _project(
+        git_repo,
+        {
+            "pkg/views.py": VIEWS,
+            "pkg/page.html": "page\n",
+            "pkg/letter.html": "letter\n",
+            "tests/test_views.py": "from pkg.views import Letter, Page\n\n\n"
+            "def test_page():\n    assert Page().render()\n\n\n"
+            "def test_page_again():\n    assert Page().render() != ''\n\n\n"
+            "def test_title():\n    assert Page().title() == 'a page'\n\n\n"
+            "def test_letter_title():\n    assert Letter().title() == 'a page'\n",
+        },
+    )
+    repo.write("pkg/page.html", "another page\n")
+    file = "tests/test_views.py"
+    assert _selected(repo) == {f"{file}::test_page", f"{file}::test_page_again"}
+
+
+def _class_value_change(git_repo: GitRepo, before: str, after: str, using: str) -> set[str]:
+    """The tests selected when ``before`` becomes ``after`` in a class that three tests use."""
+    repo = _project(
+        git_repo,
+        {
+            "pkg/shapes.py": before,
+            "tests/test_shapes.py": "from pkg import shapes\n\n\n"
+            f"def test_reads():\n    assert {using}\n\n\n"
+            "def test_other():\n    assert shapes.Shape().name() == 'shape'\n",
+        },
+    )
+    repo.write("pkg/shapes.py", after)
+    return {test.rpartition("::")[2] for test in _selected(repo)}
+
+
+SHAPE = """\
+import enum
+from dataclasses import dataclass
+from html.parser import HTMLParser
+
+
+class Shape:
+    sides = 4
+
+    def name(self):
+        return "shape"
+
+    def area(self):
+        return self.sides
+"""
+
+
+@pytest.mark.parametrize(
+    ("line", "using"),
+    [
+        ("sides = 5", "shapes.Shape().area()"),
+        ("sides = 5", "shapes.Shape.sides"),
+        ("sides = 5", "getattr(shapes.Shape, 'sides')"),
+        ("sides = 5", "getattr(shapes.Shape, 'si' + 'des', 1) or 'sides'"),
+    ],
+)
+def test_a_class_value_goes_to_who_reads_it(git_repo: GitRepo, line: str, using: str) -> None:
+    after = SHAPE.replace("sides = 4", line)
+    assert _class_value_change(git_repo, SHAPE, after, using) == {"test_reads"}
+
+
+@pytest.mark.parametrize(
+    ("old", "new"),
+    [
+        ("shapes.Shape().area()", "vars(shapes.Shape)"),  # given to what may read it all
+        ("class Shape:", "@dataclass\nclass Shape:"),  # its fields
+        ("class Shape:", "class Shape(HTMLParser):"),  # a library may read it
+        ("    def name", "    twice = sides * 2\n\n    def name"),  # read while made
+        ("sides = 4", "sides = int(4)"),  # what a call makes may know its class
+    ],
+)
+def test_a_class_value_others_may_read_goes_to_who_uses_the_class(
+    git_repo: GitRepo, old: str, new: str
+) -> None:
+    before = SHAPE.replace(old, new)
+    after = before.replace("sides = 4", "sides = 5").replace("int(4)", "int(5)")
+    using = "shapes.Shape().area()".replace(old, new)
+    chosen = _class_value_change(git_repo, before, after, using)
+    assert chosen >= {"test_reads", "test_other"} or chosen == {"test_shapes.py"}
+
+
+def test_a_class_value_of_a_test_helper_goes_to_the_tests_using_it(git_repo: GitRepo) -> None:
+    helper = "class Helper:\n    size = 1\n\n\n"
+    tests = "def test_reads():\n    assert Helper.size\n\n\ndef test_other():\n    assert True\n"
+    repo = _project(git_repo, {"tests/test_helper.py": helper + tests})
+    repo.write("tests/test_helper.py", helper.replace("1", "2") + tests)
+    assert _selected(repo) == {"tests/test_helper.py::test_reads"}
+
+
 # What Hypothesis's plugin does once the tests are collected: it reads every
 # module the tests imported, looking for constants to try.
 READS_EVERY_MODULE = """\

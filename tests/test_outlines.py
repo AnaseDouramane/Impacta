@@ -2,10 +2,13 @@
 
 import ast
 import hashlib
+import time
 from pathlib import Path
 
+import pytest
+
 from impacta.bindings import reads
-from impacta.outlines import KEPT_UNUSED, OutlineCache, outline_of
+from impacta.outlines import KEPT_UNUSED, OutlineCache, outline_of, worked_out_meanwhile
 
 SOURCE = """
 import os.path as osp
@@ -80,3 +83,33 @@ def test_outlines_are_kept_by_content(tmp_path: Path) -> None:
     kept = OutlineCache(path)._load()
     assert hashlib.sha256(SOURCE.encode()).hexdigest() not in kept
     assert len(kept) == KEPT_UNUSED + 1
+
+
+def test_outlines_are_worked_out_while_something_else_runs(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr("os.cpu_count", lambda: 2)
+    path = tmp_path / "store" / "outlines.json"
+    (tmp_path / "pkg").mkdir()
+    (tmp_path / "pkg/one.py").write_text(SOURCE)
+    (tmp_path / "pkg/two.py").write_text("def broken(:\n")
+    (tmp_path / "pkg/three.py").write_bytes(b"x = '\xff'\n")
+    with worked_out_meanwhile(path, tmp_path, ["pkg"]):
+        deadline = time.monotonic() + 30
+        while not path.is_file() and time.monotonic() < deadline:
+            time.sleep(0.01)
+    assert list(OutlineCache(path)._load()) == [hashlib.sha256(SOURCE.encode()).hexdigest()]
+
+
+def test_the_outlines_wait_for_nobody(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    path = tmp_path / "outlines.json"
+    (tmp_path / "one.py").write_text(SOURCE)
+    monkeypatch.setattr("os.cpu_count", lambda: 1)  # the tests need it
+    with worked_out_meanwhile(path, tmp_path, ["."]):
+        pass
+    assert not path.exists()
+    # Where nothing can be written, the run goes on as if nothing happened.
+    monkeypatch.setattr("os.cpu_count", lambda: 2)
+    (tmp_path / "file").write_text("")
+    with worked_out_meanwhile(tmp_path / "file" / "outlines.json", tmp_path, ["."]):
+        time.sleep(0.05)

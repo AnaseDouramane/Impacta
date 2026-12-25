@@ -169,8 +169,10 @@ file before and after the change and finds the names whose binding changed:
   adding `reduce` to `from functools import partial` rebinds `reduce` alone;
 - an assignment rebinds its targets, a `def` or `class` its name, a method call on
   one of the module's objects (`MAPPING.update(...)`) that object;
-- a changed class attribute rebinds its class, which is how instances and subclasses
-  are reached;
+- a value set in the body of a class (`template = "page.html"`) is followed by its own
+  name, like a method. It rebinds the class when something else may use it: a library the
+  class extends or is given to, a decorator or base that makes something of the whole body
+  (`dataclass`, `Enum`), a template that names it, code run on import, a value a call made;
 - a method that comes or goes is followed by its own name: the tests that ran it, and
   those that reach code asking an object for it. It rebinds its class when code that does
   not show the name may call it: Python (`__eq__`), a library the class extends, a

@@ -639,10 +639,8 @@ def _trace_references(
                 continue
             reaching = _tests_reaching(file, changed, analysis)
             if reaching is not None:
-                for nodeid in reaching:
-                    selected.setdefault(nodeid, []).append(
-                        f"runs the lines of {file} that name {changed}"
-                    )
+                for nodeid, why in reaching.items():
+                    selected.setdefault(nodeid, []).append(why)
                 continue
             static = StaticSelector().select(
                 SelectionContext(
@@ -785,13 +783,13 @@ def _trace_kept_values(
     ]
 
 
-def _tests_reaching(file: str, changed: str, analysis: Analysis) -> list[str] | None:
-    """The tests that ran the lines of ``file`` naming ``changed``, if the map can tell.
+def _tests_reaching(file: str, changed: str, analysis: Analysis) -> dict[str, str] | None:
+    """The tests that got to the lines of ``file`` naming ``changed``, with why.
 
-    When every such line is inside a function, only a test running one of
-    them can build that name, so only those tests can reach the file through
-    this module. A name at module level (a constant, a default argument) is
-    read on import, and None sends the caller to every test using the module.
+    Inside a function, those that ran one of the lines. A name at module level (a
+    constant, a class attribute, a default argument) is followed to what reads it.
+    None when the map cannot tell, which sends the caller to every test using the
+    module.
     """
     config = analysis.config
     if not config.map_path.is_file():
@@ -809,9 +807,17 @@ def _tests_reaching(file: str, changed: str, analysis: Analysis) -> list[str] | 
         if not lines:
             return None  # the file named it only since the map: no lines to ask about
         bodies = analysis.function_body_lines(text)
-        if bodies is None or lines - bodies:
+        if bodies is None:
             return None
-        return sorted(store.tests_covering(file, lines))
+        why = f"runs the lines of {file} that name {changed}"
+        found = dict.fromkeys(sorted(store.tests_covering(file, lines & bodies)), why)
+        if lines - bodies:
+            reading = analysis.tests_reading_lines(store, file, lines - bodies, names)
+            if reading is None:
+                return None
+            why = f"reads what names {changed} in {file}"
+            found = {**dict.fromkeys(reading, why), **found}
+        return found
 
 
 def _fold_into_wider(selected: dict[str, list[str]]) -> dict[str, list[str]]:

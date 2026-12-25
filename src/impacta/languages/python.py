@@ -31,7 +31,7 @@ from impacta.importing import Layout
 from impacta.imports import absolute_module, parse_file
 from impacta.kept_values import KeptValues
 from impacta.languages import Analysis, ContentPair, Language
-from impacta.outlines import OutlineCache
+from impacta.outlines import OUTLINES, OutlineCache
 from impacta.parsing import definitions, parse
 from impacta.references import python_files
 from impacta.release import ReleaseTracer, new_release
@@ -409,7 +409,7 @@ class PythonAnalysis(Analysis):
         self.config = config
         discovery.use_test_files(config.test_files)
         self._cache = ImportCache(config.store_path / "imports.json") if cache else None
-        self._outlines = OutlineCache(config.store_path / "outlines.json") if cache else None
+        self._outlines = OutlineCache(config.store_path / OUTLINES) if cache else None
         self.parse: Parser = self._cache.parse if self._cache is not None else parse_file
         self._graph: DependencyGraph | None = None
         self._reaching: tuple[frozenset[str] | None, set[str]] = (None, set())
@@ -570,28 +570,16 @@ class PythonAnalysis(Analysis):
             return {}
         config = self.config
         root = config.root
-        read_source = self._reader_at_map(store)
-
-        def read_current(path: str) -> str | None:
-            return _read_file(root / path)
-
-        tracer = ImportTimeTracer(
-            graph=self.graph,
-            store=store,
-            read_source=read_source,
-            read_current=read_current,
-            test_files=python_files(root, config.test_paths),
-            outlines=self._outlines,
-        )
+        tracer = self._tracer(store)
         by_path = {change.old_path: change for change in line_changes if change.old_path}
         selected: dict[str, list[str]] = {}
         for path in sorted(pending):
             change = by_path.get(path)
             module = self.language.module_for_path(path, config)
-            old_source = read_source(path)
+            old_source = tracer.read_source(path)
             if change is None or module is None or old_source is None:
                 continue
-            new_source = read_current(change.new_path) if change.new_path else None
+            new_source = _read_file(root / change.new_path) if change.new_path else None
             new = (new_source, set(change.new_lines)) if new_source is not None else None
             try:
                 traced = tracer.trace(path, module, (old_source, set(change.old_lines)), new)
@@ -606,6 +594,37 @@ class PythonAnalysis(Analysis):
                 kept = selected.setdefault(nodeid, [])
                 kept.extend(reason for reason in reasons if reason not in kept)
         return selected
+
+    def _tracer(self, store: CoverageMap) -> ImportTimeTracer:
+        root = self.config.root
+        return ImportTimeTracer(
+            graph=self.graph,
+            store=store,
+            read_source=self._reader_at_map(store),
+            read_current=lambda path: _read_file(root / path),
+            test_files=python_files(root, self.config.test_paths),
+            outlines=self._outlines,
+        )
+
+    def tests_reading_lines(
+        self, store: CoverageMap, path: str, lines: set[int], names: Collection[str]
+    ) -> list[str] | None:
+        module = self.language.module_for_path(path, self.config)
+        source = store.baseline_text(path)
+        if module not in self.graph.modules or source is None:
+            return None
+        # As if the names were others: who can tell is who reads what is made of them.
+        text = source.splitlines(keepends=True)
+        for number in lines:
+            for name in names:
+                text[number - 1] = text[number - 1].replace(name, f"{name[:-1]}_{name[-1]}")
+        try:
+            traced = self._tracer(store).trace(
+                path, module, (source, lines), ("".join(text), lines)
+            )
+        except Untraceable:
+            return None
+        return sorted(traced.tests)
 
     def trace_state_writes(
         self, store: CoverageMap, line_changes: Sequence[FileLineChanges]

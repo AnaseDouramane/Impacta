@@ -37,6 +37,7 @@ from impacta.importing import REPORT as IMPORT_REPORT
 from impacta.imports import ImportStatement, parse_file
 from impacta.installed import REPORT, SourceFinder, read_reports
 from impacta.log import event, get_logger
+from impacta.outlines import OUTLINES, worked_out_meanwhile
 from impacta.recorder import union
 from impacta.results import Collection, CoverageRun, CoverageRunError, TestResult
 from impacta.store import CoverageSnapshot, StoreError
@@ -206,7 +207,8 @@ def run_with_coverage(
         *targets,
     ]
     logger.info(event("running tests with coverage", tests=len(tests) or "all"))
-    returncode, output = _run(command, config, env, timeout, cancel)
+    with worked_out_meanwhile(config.store_path / OUTLINES, config.root, measured):
+        returncode, output = _run(command, config, env, timeout, cancel)
     if returncode not in _USABLE_EXIT_CODES:
         raise CoverageRunError(f"pytest exited with code {returncode}:\n{output[-2000:]}")
     collection = read_collection(collection_file)
