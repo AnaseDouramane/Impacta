@@ -350,7 +350,7 @@ class ImportTimeTracer:
                     own.update(range(node.lineno, (node.end_lineno or node.lineno) + 1))
                     if node.name not in below:
                         searched += [(file, _body_of(m)) for m in _methods(node) if m.name == name]
-            lines = _lines_with(tree, _MemberLists(tree))
+            lines = _listing_lines(tree)
             if lines is not None:
                 # What stands beside a class is often given some other one.
                 here = self._outline(file)
@@ -361,12 +361,12 @@ class ImportTimeTracer:
         for info in self.graph.modules.values():
             file = str(info.path)
             if said.may_be_in(self.read_source(file) or ""):
-                searched.append((file, _lines_with(self._tree(file), said)))
+                searched.append((file, _lines_saying(self._tree(file), said)))
         for test_file in self.test_files:
             file = str(test_file)
             text = self.read_current(file) or ""
             if said.may_be_in(text) or any(word in text for word in _MemberLists.WORDS):
-                lines = _lines_with(self._tree(file, current=True), said, lists=True)
+                lines = _lines_saying(self._tree(file, current=True), said, lists=True)
                 if not is_test_file(test_file):
                     searched.append((file, lines))
                     continue
@@ -555,7 +555,7 @@ class ImportTimeTracer:
         library = [(str(info.path), False) for info in self.graph.modules.values()]
         return any(
             said.may_be_in((self.read_current if current else self.read_source)(path) or "")
-            and _lines_with(self._tree(path, current=current), said) != set()
+            and _lines_saying(self._tree(path, current=current), said) != set()
             for path, current in [*library, *((str(file), True) for file in self.test_files)]
         )
 
@@ -1014,12 +1014,8 @@ class _Said:
     def may_be_in(self, text: str) -> bool:
         return self._name in text or any(part in text for part in self._parts)
 
-    def __call__(self, node: ast.AST) -> bool:
-        return (
-            isinstance(node, ast.Constant)
-            and isinstance(node.value, str)
-            and self._said.search(node.value) is not None
-        )
+    def is_in(self, string: str) -> bool:
+        return self._said.search(string) is not None
 
 
 class _MemberLists:
@@ -1082,23 +1078,46 @@ def _methods(node: ast.ClassDef) -> list[ast.FunctionDef | ast.AsyncFunctionDef]
     return [m for m in node.body if isinstance(m, ast.FunctionDef | ast.AsyncFunctionDef)]
 
 
-def _lines_with(
-    tree: ast.Module | None, wanted: Callable[[ast.AST], bool], *, lists: bool = False
-) -> set[int] | None:
-    """The lines inside functions where a node is ``wanted``; None when one is outside them.
+def _lines_saying(tree: ast.Module | None, said: _Said, *, lists: bool = False) -> set[int] | None:
+    """The lines inside functions with a string that says a name; None when one is outside them.
 
     Docstrings and ``__all__`` say names no code asks an object for. ``lists``
     adds the lines that go through all a class has.
     """
-    listing = _MemberLists(tree) if tree is not None and lists else None
-    lines: set[int] = set()
-    pending: list[tuple[ast.AST, int]] = [(tree, 0)] if tree else []  # and its statement's line
+    if tree is None:
+        return set()
+    strings: list[tuple[str, set[int]]] | None = getattr(tree, "_impacta_said", None)
+    if strings is None:
+        strings = [
+            (node.value, lines)
+            for node, lines in _placed(tree)
+            if isinstance(node, ast.Constant) and isinstance(node.value, str)
+        ]
+        tree._impacta_said = strings  # type: ignore[attr-defined]
+    listing = _listing_lines(tree) if lists else set()
+    saying = [lines for string, lines in strings if said.is_in(string)]
+    if listing is None or not all(saying):
+        return None
+    return listing.union(*saying)
+
+
+def _listing_lines(tree: ast.Module) -> set[int] | None:
+    """The lines inside functions that go through all a class has; None when one is outside."""
+    if not hasattr(tree, "_impacta_listing"):
+        listing = _MemberLists(tree)
+        found = [lines for node, lines in _placed(tree) if listing(node)]
+        tree._impacta_listing = set().union(*found) if all(found) else None  # type: ignore[attr-defined]
+    lines: set[int] | None = tree._impacta_listing  # type: ignore[attr-defined]
+    return None if lines is None else set(lines)
+
+
+def _placed(tree: ast.Module) -> Iterator[tuple[ast.AST, set[int]]]:
+    """The nodes of a file but its docstrings and ``__all__``, each with its line and its
+    statement's when it stands in a function, or with none."""
+    pending: list[tuple[ast.AST, int]] = [(tree, 0)]  # and its statement's line
     while pending:
         node, statement = pending.pop()
-        if wanted(node) or (listing is not None and listing(node)):
-            if not statement:
-                return None
-            lines |= {statement, getattr(node, "lineno", statement)}
+        yield node, {statement, getattr(node, "lineno", statement)} if statement else set()
         for child in ast.iter_child_nodes(node):
             if isinstance(child, ast.Expr) and isinstance(child.value, ast.Constant):
                 continue
@@ -1109,7 +1128,6 @@ def _lines_with(
                 pending.append((child, child.lineno))
             else:
                 pending.append((child, statement))
-    return lines
 
 
 def _is_special(name: str) -> bool:

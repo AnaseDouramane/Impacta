@@ -57,6 +57,7 @@ _found: dict[str, Touched] = {}
 _root = ""  # the project root, with a trailing separator
 _skip: tuple[str, ...] = ()  # folders under it never recorded (Impacta's store, .git)
 _copies: Any = None  # a SourceFinder: installed copies of the project's files
+_getframe = sys._getframe  # kept here: a test may take it away for a while
 _owner = 0  # the process that keeps what it notes in memory
 _sink = ""  # where the others write it
 _written: set[tuple[str, str, str]] = set()
@@ -289,7 +290,7 @@ _PROBES = {("blockbuster.blockbuster", "_get_os_wrapped_functions")}
 
 
 def _by_machinery() -> bool:
-    frame: Any = sys._getframe(1)
+    frame: Any = _getframe(1)
     while frame is not None:
         name = str(frame.f_globals.get("__name__", ""))
         top = name.split(".", 1)[0]
@@ -308,7 +309,7 @@ def _by_a_plugin() -> bool:
     the project's, nor of its tests, asked for what is being read."""
     if os.getpid() != _owner or threading.current_thread() is not threading.main_thread():
         return False
-    frame: Any = sys._getframe(1)
+    frame: Any = _getframe(1)
     while frame is not None:
         file = str(frame.f_code.co_filename)
         # "<...>" is the import system, or code made from a string: its caller tells.

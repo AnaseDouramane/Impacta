@@ -31,6 +31,9 @@ from pathlib import Path
 from types import CodeType, FrameType
 from typing import Any
 
+# Kept here: a test may take it away for a while, to see its project do without.
+_getframe = sys._getframe
+
 REPORT = "lines.json"
 FORKED = f"forked-{REPORT}"
 # coverage.py's own (1) is left free: the tests may be those of a coverage tool.
@@ -81,7 +84,7 @@ class Recorder:
         follow, note = self._follow, self._ran.append
 
         def on_found(code: CodeType, offset: int) -> object:
-            if follow(code, sys._getframe(1)):
+            if follow(code, _getframe(1)):
                 monitoring.set_local_events(watcher, code, watched)
             return disable
 

@@ -695,3 +695,23 @@ def test_a_child_is_not_measured_with_sys_monitoring(plain: Path) -> None:
         encoding="utf-8",
     )
     assert "12 passed" in _run(plain, "--impacta").stdout
+
+
+def test_a_test_may_take_away_what_the_recording_stands_on(plain: Path) -> None:
+    # attrs checks that it does without sys._getframe, which other Pythons lack.
+    (plain / "src/shop/bare.py").write_text(
+        "def there(path):\n    return open(path).read()\n", encoding="utf-8"
+    )
+    (plain / "tests/test_bare.py").write_text(
+        "import sys\n\nfrom shop.bare import there\n\n\n"
+        "def test_bare(monkeypatch):\n"
+        "    monkeypatch.delattr(sys, '_getframe')\n"
+        "    assert there('pyproject.toml')\n",
+        encoding="utf-8",
+    )
+    result = _run(plain, "--impacta", "tests/test_bare.py")
+    assert "1 passed" in result.stdout, result.stdout + result.stderr
+    # What came after it in the test was recorded too.
+    _edit(plain / "src/shop/bare.py", "open(path).read()", "open(path).read() + ''")
+    result = _run(plain, "--impacta", "tests/test_bare.py")
+    assert "1 passed" in result.stdout, result.stdout + result.stderr

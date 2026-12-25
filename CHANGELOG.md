@@ -180,6 +180,8 @@ version can change behaviour or configuration.
 
 ### Fixed
 
+- A test that takes `sys._getframe` away for a while, as attrs' suite does, no longer
+  ends the recording run.
 - Code added inside a function could select no test at all: beside a blank line, a
   comment or the end of a branch no test took, the lines next to it said nothing about
   who gets there. The statement that follows in the same block now does, or the one
