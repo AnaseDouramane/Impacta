@@ -1,13 +1,15 @@
 import shutil
 import sys
+from collections import defaultdict
 from pathlib import Path
 
-import coverage
 import pytest
+from coverage.numbits import numbits_to_nums
 
 from impacta.config import load_config
 from impacta.coverage import (
     read_results,
+    recorded_lines,
     run_with_coverage,
     runs_whole_suite,
 )
@@ -15,9 +17,12 @@ from impacta.results import CoverageRunError
 
 
 def _contexts_by_line(data_file: Path, source_file: Path) -> dict[int, list[str]]:
-    data = coverage.CoverageData(basename=str(data_file))
-    data.read()
-    return data.contexts_by_lineno(str(source_file))
+    found: dict[int, list[str]] = defaultdict(list)
+    for context, measured, lines in recorded_lines(data_file):
+        if Path(measured) == source_file:
+            for line in numbits_to_nums(lines):
+                found[line].append(context)
+    return dict(found)
 
 
 def test_records_a_context_per_test(sample_project: Path) -> None:
@@ -39,9 +44,8 @@ def test_import_time_lines_use_a_context_naming_the_module(sample_project: Path)
 
 def test_runs_only_the_requested_tests(sample_project: Path) -> None:
     run = run_with_coverage(load_config(sample_project), ["tests/test_strings.py"])
-    data = coverage.CoverageData(basename=str(run.data_file))
-    data.read()
-    tests = {c for c in data.measured_contexts() if c and not c.startswith("@import:")}
+    contexts = {context for context, _, _ in recorded_lines(run.data_file)}
+    tests = {c for c in contexts if c and not c.startswith("@import:")}
     assert tests == {"tests/test_strings.py::test_slugify"}
 
 
@@ -50,7 +54,8 @@ def test_failing_tests_still_produce_data(sample_project: Path) -> None:
     test_file.write_text(test_file.read_text().replace("== 2000", "== 1"))
     run = run_with_coverage(load_config(sample_project), ["tests/test_money.py"])
     assert run.returncode == 1
-    assert run.data_file.exists()
+    lines = _contexts_by_line(run.data_file, sample_project / "src/shop/money.py")
+    assert "tests/test_money.py::test_to_cents_rounds" in lines[2]
 
 
 def test_broken_invocation_raises(sample_project: Path) -> None:

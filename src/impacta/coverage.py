@@ -12,15 +12,15 @@ import threading
 import time
 import warnings
 from collections import defaultdict
-from collections.abc import Callable, Mapping, Sequence
+from collections.abc import Callable, Iterator, Mapping, Sequence
 from dataclasses import replace
 from pathlib import Path
 
 import coverage
 from coverage.exceptions import CoverageWarning
-from coverage.numbits import numbits_union, nums_to_numbits
+from coverage.numbits import nums_to_numbits
 
-from impacta import touches
+from impacta import recorder, touches
 from impacta.config import Config
 from impacta.coverage_plugin import (
     ENV_CHILDREN,
@@ -37,6 +37,7 @@ from impacta.importing import REPORT as IMPORT_REPORT
 from impacta.imports import ImportStatement, parse_file
 from impacta.installed import REPORT, SourceFinder, read_reports
 from impacta.log import event, get_logger
+from impacta.recorder import union
 from impacta.results import Collection, CoverageRun, CoverageRunError, TestResult
 from impacta.store import CoverageSnapshot, StoreError
 
@@ -274,6 +275,7 @@ def clear_work_dir(work_dir: Path) -> None:
         *work_dir.glob(f"{IMPORT_REPORT}.*"),
         *work_dir.glob("fork-exec-*"),
         *work_dir.glob(f"{touches.REPORT}.*"),
+        *work_dir.glob(f"*{recorder.REPORT}.*"),
     ]:
         leftover.unlink()
 
@@ -438,39 +440,23 @@ def read_coverage_data(
             every_line[relative] = _all_lines(root / relative)
         return every_line[relative] or bits
 
-    relative_paths: dict[int, tuple[str, str | None]] = {}
-    # As a URI, with the characters that mean something in one (%, #, ?) quoted.
-    connection = sqlite3.connect(f"{data_file.resolve().as_uri()}?mode=ro", uri=True)
-    try:
-        for file_id, measured in connection.execute("SELECT id, path FROM file"):
-            relative_paths[int(file_id)] = (str(measured), in_project(str(measured)))
-        contexts = {
-            int(context_id): str(name)
-            for context_id, name in connection.execute("SELECT id, context FROM context")
-        }
-        rows = connection.execute("SELECT file_id, context_id, numbits FROM line_bits")
-        for file_id, context_id, numbits in rows:
-            measured, relative = relative_paths.get(int(file_id), ("", None))
-            if relative is None:
-                continue
-            context = contexts.get(int(context_id), "")
-            bits = ran(measured, bytes(numbits))
-            if context.startswith(IMPORT_CONTEXT):
-                module = importing[context.removeprefix(IMPORT_CONTEXT)]
-                module[relative] = numbits_union(module.get(relative, b""), bits)
-                continue
-            elif context.startswith(FIXTURE_CONTEXT):
-                target = fixtures[context.removeprefix(FIXTURE_CONTEXT)]
-            elif context:
-                target = by_test[context]
-            else:
-                target = import_time
-            earlier = target.get(relative)
-            target[relative] = numbits_union(earlier, bits) if earlier is not None else bits
-    except sqlite3.DatabaseError as exc:
-        raise CoverageRunError(f"cannot read coverage data {data_file}: {exc}") from exc
-    finally:
-        connection.close()
+    paths: dict[str, str | None] = {}
+    for context, measured, packed in recorded_lines(data_file):
+        if measured not in paths:
+            paths[measured] = in_project(measured)
+        relative = paths[measured]
+        if relative is None:
+            continue
+        bits = ran(measured, packed)
+        if context.startswith(IMPORT_CONTEXT):
+            target = importing[context.removeprefix(IMPORT_CONTEXT)]
+        elif context.startswith(FIXTURE_CONTEXT):
+            target = fixtures[context.removeprefix(FIXTURE_CONTEXT)]
+        elif context:
+            target = by_test[context]
+        else:
+            target = import_time
+        target[relative] = union(target.get(relative, b""), bits)
     layout = layout or Layout()
     report = ImportReport.read(data_file.parent)
     for path in report.names:
@@ -485,7 +471,7 @@ def read_coverage_data(
         parse=parse,
     )
     for file, bits in imported.own().items():
-        import_time[file] = numbits_union(import_time.get(file, b""), bits)
+        import_time[file] = union(import_time.get(file, b""), bits)
     # A module first imported inside a test or a fixture ran as part of it.
     for context in imported.contexts:
         ran_there = (
@@ -495,17 +481,17 @@ def read_coverage_data(
         )
         for loaded in imported.first_loaded(context):
             for file, bits in importing.get(loaded, {}).items():
-                ran_there[file] = numbits_union(ran_there.get(file, b""), bits)
+                ran_there[file] = union(ran_there.get(file, b""), bits)
     for nodeid, result in (results or {}).items():
         contexts_used = [FIXTURE_CONTEXT + name for name in result.fixtures]
         for file, line_sets in imported.for_test(nodeid, contexts_used).items():
             for bits in line_sets:
                 mine = by_test[nodeid].get(file)
-                by_test[nodeid][file] = numbits_union(mine, bits) if mine is not None else bits
+                by_test[nodeid][file] = union(mine, bits) if mine is not None else bits
         for name in result.fixtures:
             for file, bits in fixtures.get(name, {}).items():
                 mine = by_test[nodeid].get(file)
-                by_test[nodeid][file] = numbits_union(mine, bits) if mine is not None else bits
+                by_test[nodeid][file] = union(mine, bits) if mine is not None else bits
         # A forked child is not measured: it may run any line of what was loaded.
         for measured in result.forked:
             relative = in_project(measured)
@@ -518,7 +504,7 @@ def read_coverage_data(
             if whole is None:
                 continue
             mine = by_test[nodeid].get(relative)
-            by_test[nodeid][relative] = numbits_union(mine, whole) if mine is not None else whole
+            by_test[nodeid][relative] = union(mine, whole) if mine is not None else whole
     return CoverageSnapshot(
         by_test={nodeid: dict(files) for nodeid, files in by_test.items()},
         import_time=dict(import_time),
@@ -526,6 +512,29 @@ def read_coverage_data(
         unmeasured=missed,
         import_touched={module: report.touched.get(module, {}) for module in report.names},
     )
+
+
+def recorded_lines(data_file: Path) -> Iterator[tuple[str, str, bytes]]:
+    """Context, measured file and packed lines, from every process of a run.
+
+    The test process records them itself (``impacta.recorder``) or, on Python
+    3.11, with coverage.py, which always measures the child processes.
+    """
+    yield from recorder.read(data_file.parent)
+    if not data_file.is_file():
+        return
+    # As a URI, with the characters that mean something in one (%, #, ?) quoted.
+    connection = sqlite3.connect(f"{data_file.resolve().as_uri()}?mode=ro", uri=True)
+    try:
+        yield from connection.execute(
+            "SELECT context.context, file.path, line_bits.numbits FROM line_bits"
+            " JOIN file ON file.id = line_bits.file_id"
+            " JOIN context ON context.id = line_bits.context_id"
+        )
+    except sqlite3.DatabaseError as exc:
+        raise CoverageRunError(f"cannot read coverage data {data_file}: {exc}") from exc
+    finally:
+        connection.close()
 
 
 def _same_content(a: Path, b: Path) -> bool:

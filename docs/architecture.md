@@ -31,8 +31,12 @@ flowchart LR
 ## The coverage map
 
 The first `pytest --impacta` (or `impacta map build`) runs the suite with a small
-pytest plugin. Before each test it switches coverage.py's *dynamic context* to the
+pytest plugin. Before each test it switches the *context* lines are recorded under to the
 test's node id, so every executed line is recorded against the test that ran it.
+On Python 3.12 and later the plugin sees the lines itself, through `sys.monitoring`:
+only the project's functions that ran in a test are watched again in the next one, and
+nothing is written to disk before the end. On Python 3.11, and in child processes,
+coverage.py's tracer does it. Which files count is coverage.py's judgement in both.
 Lines that run outside any test, which is mostly module-level code executed at
 import, are kept apart, and so is the setup of session and module fixtures, which
 then counts for every test that uses them.
@@ -244,6 +248,7 @@ added by implementing the required methods and registering it with
 | --- | --- |
 | `languages/` | What depends on the language: `python.py` |
 | `coverage_plugin.py`, `coverage.py` | Python: run pytest with per-test contexts |
+| `recorder.py` | Python 3.12+: the lines each context runs, through `sys.monitoring` |
 | `reaching.py` | Python: the old lines that say which tests get to new code |
 | `installed.py` | Python: find installed copies of the project and compare them with its source |
 | `imports.py`, `graph.py`, `discovery.py`, `cache.py` | Python: the import graph |

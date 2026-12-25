@@ -455,6 +455,7 @@ def _record(state: _Session) -> Recorded:
     from impacta.cache import ImportCache
     from impacta.coverage import combine_data, read_collection, read_coverage_data, read_results
     from impacta.importing import Layout
+    from impacta.recorder import recorded
     from impacta.recording import finish_run
 
     assert state.start is not None
@@ -462,7 +463,7 @@ def _record(state: _Session) -> Recorded:
     combine_data(state.work_dir, data_file)
     results = read_results(state.work_dir / "results.json")
     collection = read_collection(state.work_dir / "collection.json")
-    if data_file.is_file():
+    if data_file.is_file() or recorded(state.work_dir):
         snapshot = read_coverage_data(
             data_file,
             state.project.root,

@@ -22,12 +22,11 @@ from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path, PurePosixPath
 
-from coverage.numbits import numbits_union
-
 from impacta.config import Config
 from impacta.discovery import is_test_file
 from impacta.graph import resolve_import
 from impacta.imports import ImportStatement, parse_file
+from impacta.recorder import union
 
 # Coverage context of a module's import. Node ids never start with "@".
 IMPORT_CONTEXT = "@import:"
@@ -154,7 +153,7 @@ class ImportedCode:
             elsewhere = self._from_elsewhere(module) if self.report.names else {}
             for file, bits in files.items():
                 if file not in elsewhere:
-                    found[file] = numbits_union(found.get(file, b""), bits)
+                    found[file] = union(found.get(file, b""), bits)
         return found
 
     def for_test(self, nodeid: str, fixtures: Iterable[str]) -> Mapping[str, tuple[bytes, ...]]:

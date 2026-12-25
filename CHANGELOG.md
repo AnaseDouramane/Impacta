@@ -40,6 +40,12 @@ version can change behaviour or configuration.
 
 ### Changed
 
+- Recording the map costs less than half as much on Python 3.12 and later. Impacta
+  watches the project's functions itself through `sys.monitoring`, instead of having
+  coverage.py look again at every library function in each test and write to its
+  database at each switch. The same lines are recorded for the same tests. Whole
+  suites with recording: click 9.5 s to 6.0 s (3.9 s without; pytest-testmon 9.0 s),
+  Django REST framework 9.4 s to 6.4 s (4.7 s without; pytest-testmon 8.6 s).
 - Faster selection on big changes: following import-time changes through the
   modules reads each module once (rich's typing update: 133 s to 9 s), and the
   map's coverage of a file is read once per selection.

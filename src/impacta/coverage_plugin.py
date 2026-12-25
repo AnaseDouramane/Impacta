@@ -28,6 +28,7 @@ import sys
 import threading
 from collections.abc import Iterable, Sequence
 from pathlib import Path
+from types import FrameType
 from typing import Any
 
 import coverage
@@ -36,6 +37,7 @@ import pytest
 from impacta import touches
 from impacta.importing import IMPORT_CONTEXT, ImportReport
 from impacta.installed import Copy, SourceFinder, find_copies, unmeasured, write_report
+from impacta.recorder import Recorder, available
 
 ENV_DATA_FILE = "IMPACTA_COVERAGE_DATA"
 ENV_SOURCES = "IMPACTA_COVERAGE_SOURCES"
@@ -62,7 +64,8 @@ COVERAGE_PROCESS_START = "COVERAGE_PROCESS_START"
 CHILD_CONFIG = "child-coverage.toml"
 CHILD_PLUGIN = "impacta.coverage_child"
 
-_coverage: coverage.Coverage | None = None
+_coverage: coverage.Coverage | None = None  # set while measuring
+_recorder: Recorder | None = None  # what sees the lines, instead of coverage.py's tracer
 _results: dict[str, dict[str, object]] = {}
 _items: set[str] = set()  # every test collected, deselected or not
 _files: dict[str, str] = {}  # test file -> "passed" or "failed" collection
@@ -82,11 +85,16 @@ def project_nodeid(nodeid: str, rootpath: Path | None = None) -> str:
     if not root or base is None:
         return nodeid
     file, sep, rest = nodeid.partition("::")
+    relative = _relative_to(root, base, file)
+    return nodeid if relative is None else f"{relative}{sep}{rest}"
+
+
+@functools.cache  # asked several times for each test, of few files
+def _relative_to(root: str, base: Path, file: str) -> str | None:
     try:
-        relative = Path(os.path.relpath(base / file, root)).as_posix()
+        return Path(os.path.relpath(base / file, root)).as_posix()
     except ValueError:  # another drive on Windows
-        return nodeid
-    return f"{relative}{sep}{rest}"
+        return None
 
 
 def start() -> None:
@@ -108,23 +116,11 @@ def start() -> None:
         config_file=False,
         branch=False,
     )
-    # The sys.monitoring core (Python 3.12 and later) reports each line only the
-    # first time it runs, then turns that event off: far cheaper than the C
-    # tracer, which sees every execution. Turning the events back on at each
-    # switch of context (see _switch) gives every test its own first time.
-    global _sysmon
-    _sysmon = _use_sysmon()
-    _coverage.set_option("run:core", "sysmon" if _sysmon else "ctrace")
+    _coverage.set_option("run:core", "ctrace")
     # With pytest-xdist the main process runs no test, and has nothing to report.
-    # Contexts do work with sys.monitoring here: events restart at every switch.
     _coverage.set_option(
         "run:disable_warnings",
-        [
-            "no-data-collected",
-            "no-sysmon-context",
-            "module-not-imported",
-            "module-not-measured",
-        ],
+        ["no-data-collected", "module-not-imported", "module-not-measured"],
     )
     global _owner, _child_config, _root
     _owner = os.getpid()
@@ -146,6 +142,32 @@ def start() -> None:
         _requests_noted.append(True)
     _judge_files_outside_loop(_coverage)
     _coverage.start()
+    _use_recorder(_coverage)
+
+
+def _use_recorder(measuring: Any) -> None:
+    """Record lines with ``sys.monitoring`` where there is one, instead of with coverage.py.
+
+    coverage.py stays, stopped, to say which files are measured: its rules on
+    sources, packages and installed libraries are the same either way.
+    """
+    global _recorder
+    if os.environ.get(ENV_CORE) == "ctrace" or not available():
+        return
+    judge = getattr(measuring, "_should_trace", None)
+    if judge is None:
+        return
+    measuring.stop()
+
+    def measured(filename: str, frame: FrameType) -> str | None:
+        found = judge(filename, frame)
+        return str(found.source_filename) if found.trace else None
+
+    recorder = Recorder(measured)
+    if recorder.start():
+        _recorder = recorder
+    else:
+        measuring.start()
 
 
 def _add_installed_copies(data_file: Path, sources: Sequence[str]) -> list[str]:
@@ -273,15 +295,12 @@ def _measure(context: str) -> None:
     if _coverage is None:
         return
     _measuring = context
+    if _recorder is not None:
+        _recorder.switch(context)
+        return
     # Coverage writes what it holds to its database here, possibly while async
     # code imports a module.
     _outside_loop(_coverage.switch_context, context)
-    if _sysmon:
-        # Lines already seen were turned off: the new context must see them again.
-        # (Turning the events of just the code that ran off and on again costs
-        # more: each object is instrumented twice, in Python, against once,
-        # lazily, in C.)
-        sys.monitoring.restart_events()  # type: ignore[attr-defined,unused-ignore]
 
 
 def _outside_loop(call: Any, *args: Any) -> Any:
@@ -316,7 +335,6 @@ def _judge_files_outside_loop(measuring: Any) -> None:
 
 
 _owner = 0  # the process that started measuring
-_sysmon = False  # measuring with sys.monitoring
 _measuring = ""  # the context lines are being recorded under
 _imports = ImportReport()
 _watching_imports: list[bool] = []
@@ -451,17 +469,6 @@ def _attach_touches() -> None:
             entry["touched"] = {kind: sorted(paths) for kind, paths in sorted(found.items())}
 
 
-def _use_sysmon() -> bool:
-    """Whether to measure with sys.monitoring: Python 3.12+, and not turned off."""
-    if os.environ.get(ENV_CORE) == "ctrace" or not hasattr(sys, "monitoring"):
-        return False
-    try:
-        from coverage import sysmon  # noqa: F401
-    except ImportError:
-        return False
-    return True
-
-
 _fork_hook: list[bool] = []
 
 
@@ -526,11 +533,14 @@ def _measure_forked_child() -> None:
     workers with SIGTERM could then wait forever on one of them: the lines a
     forked child runs are left out (a spawned one, or a subprocess, is measured).
     """
-    global _coverage
+    global _coverage, _recorder
     if _coverage is None or os.getpid() == _owner:
         return
     measuring, _coverage = _coverage, None
+    recorder, _recorder = _recorder, None
     with contextlib.suppress(Exception):
+        if recorder is not None:
+            recorder.abandon()
         measuring._auto_save = False  # the parent's data is not the child's to save
         measuring.stop()
     with contextlib.suppress(Exception):
@@ -950,7 +960,7 @@ def pytest_unconfigure(config: pytest.Config) -> None:
 
 def finish() -> None:
     """Stop measuring and write what this process saw. Safe to call twice."""
-    global _coverage, _finished
+    global _coverage, _recorder, _finished
     if _finished:
         return
     _finished = True
@@ -980,9 +990,15 @@ def finish() -> None:
         os.environ.pop(COVERAGE_PROCESS_START, None)
     if _coverage is None:
         return
-    _coverage.stop()
-    _coverage.save()
     data_file = os.environ.get(ENV_DATA_FILE)
+    if _recorder is not None:
+        _recorder.stop()
+        if data_file:
+            _recorder.write(Path(data_file).parent)
+        _recorder = None
+    else:
+        _coverage.stop()
+        _coverage.save()
     if data_file and _imports.names:
         for path in _imports.names:
             if seen := touches.of(IMPORT_CONTEXT + path):
