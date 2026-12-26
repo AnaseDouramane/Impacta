@@ -342,9 +342,6 @@ def test_code_inserted_at_the_end_of_a_block_is_not_the_next_definition() -> Non
     assert 12 in _old_lines(NESTED, added)
 
 
-@pytest.mark.skipif(
-    sys.platform == "win32", reason="Windows has no change time a program cannot set"
-)
 def test_code_only_a_type_checker_reads_stands_for_no_line() -> None:
     # humanize loads its modules when a test first uses them: that test ran the
     # line "if TYPE_CHECKING:", and an import added below it changes nothing for it.
@@ -357,6 +354,9 @@ def test_code_only_a_type_checker_reads_stands_for_no_line() -> None:
     assert _old_lines(old, old.replace("X = 1", block + "Y = 1\nX = 1")) == {7, 8}
 
 
+@pytest.mark.skipif(
+    sys.platform == "win32", reason="Windows has no change time a program cannot set"
+)
 def test_an_edit_that_keeps_size_and_modification_time_is_seen(tmp_path: Path) -> None:
     import os
 
